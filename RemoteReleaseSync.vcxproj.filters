@@ -89,8 +89,14 @@
   <ItemGroup>
     <ClCompile Include="src\syncplan.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\syncactivityindicator.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\processresources.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\resourceusagedialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\networkresources.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="src\syncplan.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\syncactivityindicator.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\processresources.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\resourceusagedialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\networkresources.h"><Filter>Header Files</Filter></ClInclude>
     <QtUic Include="src\mainwindow.ui"><Filter>Resource Files</Filter></QtUic>
     <QtUic Include="src\preferencesdialog.ui"><Filter>Resource Files</Filter></QtUic>
     <QtUic Include="src\remotedebugger.ui"><Filter>Resource Files</Filter></QtUic>

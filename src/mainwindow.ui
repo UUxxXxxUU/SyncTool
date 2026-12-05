@@ -552,6 +552,10 @@
             <property name="text"><string>运行 00:00:00</string></property>
             <property name="toolTip"><string>本次启动后的持续运行时长</string></property>
           </widget></item>
+          <item><widget class="QPushButton" name="resourceUsageButton">
+            <property name="text"><string>资源占用</string></property>
+            <property name="toolTip"><string>查看 SyncTool 和复制进程的 CPU、内存趋势</string></property>
+          </widget></item>
         </layout>
       </widget>
     </widget>

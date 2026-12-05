@@ -5,6 +5,8 @@
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
 #include "mainwindow.h"
+#include "networkresources.h"
+#include "processresources.h"
 #include "remotedebugger.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
@@ -723,6 +725,163 @@ private slots:
         if (!screenshots.isEmpty()) {
             QVERIFY(captureTaskbar("copy-taskbar-idle.png"));
         }
+#endif
+    }
+
+    void resourceMonitorSamplesOnlyWhileEnabled()
+    {
+#ifdef Q_OS_WIN
+        ProcessResourceMonitor monitor;
+        QCOMPARE(monitor.sample().application.workingSetBytes, qint64(-1));
+        const HANDLE handle = GetCurrentProcess();
+        QVERIFY(handle != nullptr);
+        {
+            ProcessResourceMonitor::CopyProcessRegistration tracked(
+                &monitor, reinterpret_cast<quintptr>(handle), QStringLiteral("copy.example"));
+            monitor.start();
+            const auto baseline = monitor.sample();
+            QCOMPARE(baseline.copyProcessCount, 1);
+            QCOMPARE(baseline.smbServers, QStringList{QStringLiteral("copy.example")});
+            QVERIFY(baseline.application.workingSetBytes > 0);
+            QVERIFY(baseline.copyProcesses.workingSetBytes > 0);
+            QCOMPARE(baseline.application.cpuPercent, -1.0);
+
+            QTest::qWait(25);
+            const auto current = monitor.sample();
+            QVERIFY(current.application.cpuPercent >= 0.0 && current.application.cpuPercent <= 100.0);
+            QVERIFY(current.copyProcesses.cpuPercent >= 0.0 && current.copyProcesses.cpuPercent <= 100.0);
+        }
+        const auto afterExit = monitor.sample();
+        QCOMPARE(afterExit.copyProcessCount, 0);
+        QCOMPARE(afterExit.copyProcesses.workingSetBytes, qint64(0));
+        QVERIFY(afterExit.smbServers.isEmpty());
+
+        {
+            ProcessResourceMonitor::CopyProcessRegistration shortCopy(
+                &monitor, reinterpret_cast<quintptr>(handle), QStringLiteral("short.example"));
+        }
+        QCOMPARE(monitor.sample().smbServers, QStringList{QStringLiteral("short.example")});
+        QVERIFY(monitor.sample().smbServers.isEmpty());
+
+        {
+            ProcessResourceMonitor::CopyProcessRegistration unavailable(&monitor, 0);
+            const auto sample = monitor.sample();
+            QCOMPARE(sample.copyProcessCount, 1);
+            QCOMPARE(sample.copyProcesses.workingSetBytes, qint64(-1));
+            QCOMPARE(sample.copyProcesses.cpuPercent, -1.0);
+        }
+
+        monitor.stop();
+        QCOMPARE(monitor.sample().application.workingSetBytes, qint64(-1));
+#else
+        QSKIP("Requires Windows process counters");
+#endif
+    }
+
+    void resourceNetworkMatchesTheSameTargetAfterNameRefresh()
+    {
+#ifdef Q_OS_WIN
+        NetworkResourceMonitor monitor;
+        const auto server = QStringLiteral("copy-host.");
+        const auto confirmed = QStringLiteral("confirmed-host");
+        const QHostAddress stale(QStringLiteral("198.18.1.5"));
+        const QHostAddress actual(QStringLiteral("192.0.2.42"));
+        const QHostAddress second(QStringLiteral("192.0.2.43"));
+        const QSet<quint32> wlan{19};
+        NetworkResourceMonitor::TcpInterfaceMap sockets;
+        sockets.insert(actual, wlan);
+
+        monitor.m_servers = QStringList{server, confirmed};
+        monitor.m_unconfirmedTargets = QStringList{server};
+        monitor.m_addresses.insert(server, QSet<QHostAddress>{stale});
+        monitor.m_addresses.insert(confirmed, QSet<QHostAddress>{second});
+        monitor.m_nextRefreshMs = 5000;
+        QVERIFY(NetworkResourceMonitor::matchTcpInterfaces(monitor.m_addresses.value(server), sockets).isEmpty());
+
+        monitor.applyNameRefresh(
+            "{\"Server\":\"COPY-HOST\",\"Addresses\":[\"192.0.2.42\"]}\n"
+            "{\"Server\":\"copy-host.\",\"Addresses\":[\"192.0.2.43\",\"invalid\"]}\n"
+            "{\"Server\":\"confirmed-host\",\"Addresses\":[\"198.18.1.5\"]}\n"
+            "{\"Server\":\"unrelated\",\"Addresses\":[\"198.18.1.5\"]}\n");
+        QCOMPARE(monitor.m_nextRefreshMs, qint64(0));
+        QCOMPARE(NetworkResourceMonitor::matchTcpInterfaces(monitor.m_addresses.value(server), sockets), wlan);
+        QCOMPARE(monitor.m_addresses.value(confirmed), QSet<QHostAddress>{second});
+        QVERIFY(!monitor.m_addresses.contains(QStringLiteral("unrelated")));
+        QVERIFY(!monitor.m_addresses.value(server).contains(stale));
+
+        sockets.insert(second, QSet<quint32>{44});
+        QVERIFY(NetworkResourceMonitor::matchTcpInterfaces(monitor.m_addresses.value(server), sockets).isEmpty());
+#else
+        QSKIP("Requires Windows SMB interface discovery");
+#endif
+    }
+
+    void resourcePanelStopsSamplingWhenMinimizedOrClosed()
+    {
+#ifdef Q_OS_WIN
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        auto *button = main->findChild<QPushButton *>("resourceUsageButton");
+        QVERIFY(button);
+        QVERIFY(!main->m_resourceUsageDialog);
+        button->click();
+        const QPointer<QDialog> dialog = main->m_resourceUsageDialog;
+        QVERIFY(dialog);
+        const QPointer<QTimer> timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
+        QVERIFY(timer);
+        QCOMPARE(timer->interval(), 1000);
+        QVERIFY(timer->isActive());
+
+        button->click();
+        QCOMPARE(main->m_resourceUsageDialog.data(), dialog.data());
+        dialog->showMinimized();
+        QTRY_VERIFY(dialog && timer && !timer->isActive());
+        dialog->showNormal();
+        QTRY_VERIFY(timer && timer->isActive());
+        main->hide();
+        QTRY_VERIFY(dialog.isNull());
+#else
+        QSKIP("Requires the Windows resource panel");
+#endif
+    }
+
+    void resourceGraphsShowSampleValuesAndIdleNetworkState()
+    {
+#ifdef Q_OS_WIN
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        auto *button = main->findChild<QPushButton *>("resourceUsageButton");
+        QVERIFY(button);
+        button->click();
+        const QPointer<QDialog> dialog = main->m_resourceUsageDialog;
+        QVERIFY(dialog);
+        auto *network = dialog->findChild<QLabel *>("resourceNetworkSummary");
+        auto *graph = dialog->findChild<QWidget *>("resourceMemoryGraph");
+        auto *timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
+        QVERIFY(network && graph && timer);
+        QVERIFY(dialog->findChild<QWidget *>("resourceNetworkGraph"));
+        QCOMPARE(network->text(), QStringLiteral("当前无 SMB 同步"));
+        QSignalSpy samples(timer, &QTimer::timeout);
+        QTRY_VERIFY(samples.count() > 0);
+        QVERIFY(!graph->grab().isNull());
+
+        auto *hover = graph->findChild<QLabel *>("resourceGraphHoverValue");
+        QVERIFY(hover);
+        for (int x = qMax(0, graph->width() - 150); x < graph->width() && !hover->isVisible(); ++x) {
+            QMouseEvent move(QEvent::MouseMove, QPointF(x, graph->height() / 2),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(graph, &move);
+        }
+        QVERIFY(hover->isVisible());
+        const QString hoverText = hover->text();
+        QVERIFY(hoverText.contains(QStringLiteral("MiB")));
+        QVERIFY(hoverText.contains(QStringLiteral("SyncTool")));
+        QVERIFY(hoverText.contains(QStringLiteral("robocopy")));
+        QVERIFY(hoverText.contains(QRegularExpression(QStringLiteral("\\d{2}:\\d{2}:\\d{2}"))));
+#else
+        QSKIP("Requires the Windows resource panel");
 #endif
     }
 

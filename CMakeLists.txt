@@ -49,6 +49,12 @@ add_executable(RemoteReleaseSync
     src/syncworker.h
     src/syncactivityindicator.cpp
     src/syncactivityindicator.h
+    src/processresources.cpp
+    src/processresources.h
+    src/resourceusagedialog.cpp
+    src/resourceusagedialog.h
+    src/networkresources.cpp
+    src/networkresources.h
     resources/app.qrc
 )
 
@@ -58,7 +64,7 @@ target_link_libraries(RemoteReleaseSync PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Q
 
 if (WIN32)
     target_sources(RemoteReleaseSync PRIVATE resources/app.rc)
-    target_link_libraries(RemoteReleaseSync PRIVATE Mpr Shell32 User32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32)
+    target_link_libraries(RemoteReleaseSync PRIVATE Mpr Shell32 User32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
 endif()
 
 if (QT_VERSION_MAJOR EQUAL 6)
@@ -80,6 +86,9 @@ if (SYNC_BUILD_TESTS)
         src/syncworker.cpp src/syncworker.h
         src/mainwindow.cpp src/mainwindow.h
         src/syncactivityindicator.cpp src/syncactivityindicator.h
+        src/processresources.cpp src/processresources.h
+        src/resourceusagedialog.cpp src/resourceusagedialog.h
+        src/networkresources.cpp src/networkresources.h
         src/shortcutmanager.cpp src/shortcutmanager.h
         src/synccompletiontoast.cpp src/synccompletiontoast.h src/synccompletiontoast.ui
         src/mainwindow.ui src/preferencesdialog.ui src/syncruledialog.ui src/usagetipsdialog.ui
@@ -89,7 +98,7 @@ if (SYNC_BUILD_TESTS)
     target_link_libraries(SyncToolTests PRIVATE Qt${QT_VERSION_MAJOR}::Test
         Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
     if (WIN32)
-        target_link_libraries(SyncToolTests PRIVATE Mpr Shell32 User32 Imm32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32)
+        target_link_libraries(SyncToolTests PRIVATE Mpr Shell32 User32 Imm32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
     endif()
     add_test(NAME SyncToolTests COMMAND SyncToolTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/SyncToolTests-$<CONFIG>.txt,txt"

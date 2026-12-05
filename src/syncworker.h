@@ -12,6 +12,8 @@
 #include <QJsonObject>
 #include <QStringList>
 
+class ProcessResourceMonitor;
+
 class SyncWorker : public QObject
 {
     Q_OBJECT
@@ -47,7 +49,8 @@ public:
     };
 
     SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes, bool performCopy,
-               QVector<SyncRule> rules = {}, QObject *parent = nullptr, QStringList exclusions = {});
+               QVector<SyncRule> rules = {}, QObject *parent = nullptr, QStringList exclusions = {},
+               std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {});
     void emitProgress(int percent, const QString &detail);
     void emitRecentFiles(const QStringList &files, const QString &title);
     void recordDiagnostic(const char *name, const QJsonObject &fields, bool warning = false);
@@ -108,4 +111,5 @@ private:
     QByteArray m_comparisonSignature;
     bool m_performCopy = false;
     std::shared_ptr<std::atomic<bool>> m_cancelled;
+    std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
 };

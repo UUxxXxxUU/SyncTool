@@ -2,6 +2,7 @@
 
 #include "syncworker.h"
 #include "diagnostics.h"
+#include "processresources.h"
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -403,10 +404,33 @@ bool connectShare(const QString &fullPath, const QString &username, const QStrin
     return false;
 }
 
+QString smbServerForDestination(const QString &destination)
+{
+    QString path = QDir::fromNativeSeparators(destination);
+    if (path.size() >= 3 && path.at(1) == QLatin1Char(':') && path.at(2) == QLatin1Char('/')) {
+        const QString drive = path.left(2);
+        const QString root = QDir::toNativeSeparators(path.left(3));
+        if (GetDriveTypeW(reinterpret_cast<const wchar_t *>(root.utf16())) != DRIVE_REMOTE)
+            return {};
+        wchar_t share[1024] = {};
+        DWORD length = static_cast<DWORD>(sizeof(share) / sizeof(share[0]));
+        if (WNetGetConnectionW(reinterpret_cast<const wchar_t *>(drive.utf16()), share, &length) != NO_ERROR)
+            return {};
+        path = QDir::fromNativeSeparators(QString::fromWCharArray(share));
+    }
+    if (path.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
+        path = QStringLiteral("//") + path.mid(8);
+    if (!path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("//?/")))
+        return {};
+    const int shareSeparator = path.indexOf(QLatin1Char('/'), 2);
+    return shareSeparator > 2 ? path.mid(2, shareSeparator - 2).toLower() : QString();
+}
+
 // Copy only the planned files. Per-directory batches also support ../ rules and
 // overlapping filters without copying a file twice or widening the selected scope.
 bool runRobocopy(SyncWorker *worker, const QString &localBase,
-                 const QVector<PendingCopy> &pendingCopies, int threadCount, const QString &operationId, QString *error)
+                 const QVector<PendingCopy> &pendingCopies, int threadCount, const QString &operationId,
+                 ProcessResourceMonitor *resourceMonitor, const QString &smbServer, QString *error)
 {
     struct Batch { QString sourceDir; QString destinationDir; QVector<PendingCopy> files; };
     QVector<Batch> batches;
@@ -469,8 +493,12 @@ bool runRobocopy(SyncWorker *worker, const QString &localBase,
             *error = QString("无法启动 robocopy：%1").arg(process.errorString());
             return false;
         }
-        HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(process.processId()));
+        const qint64 processId = process.processId();
+        HANDLE handle = processId > 0
+            ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId)) : nullptr;
         struct HandleCloser { HANDLE handle; ~HandleCloser() { if (handle) CloseHandle(handle); } } closer{handle};
+        ProcessResourceMonitor::CopyProcessRegistration resourceRegistration(
+            resourceMonitor, reinterpret_cast<quintptr>(handle), smbServer);
         QByteArray output;
         const QString scope = QDir(localBase).relativeFilePath(batch.sourceDir);
         auto progress = [&]() {
@@ -601,7 +629,8 @@ SyncWorker::ComparisonSummary compareFiles(const QHash<QString, SyncWorker::Loca
 }
 
 SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes, bool performCopy,
-                       QVector<SyncRule> rules, QObject *parent, QStringList exclusions)
+                       QVector<SyncRule> rules, QObject *parent, QStringList exclusions,
+                       std::shared_ptr<ProcessResourceMonitor> resourceMonitor)
     : QObject(parent)
     , m_host(host)
     , m_releaseDir(releaseDir)
@@ -612,6 +641,7 @@ SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes
     , m_parentAction(Diagnostics::lastUserAction())
     , m_performCopy(performCopy)
     , m_cancelled(std::make_shared<std::atomic<bool>>(false))
+    , m_resourceMonitor(std::move(resourceMonitor))
 {
 }
 
@@ -896,7 +926,9 @@ void SyncWorker::process()
     emitProgress(0, QString("待同步 %1 个文件，robocopy %2 线程").arg(pendingCopies.size()).arg(threadCount));
 
     QString copyError;
-    const bool copyOk = runRobocopy(this, localRoot, pendingCopies, threadCount, m_operationId, &copyError);
+    const QString smbServer = m_resourceMonitor ? smbServerForDestination(remoteRoot) : QString();
+    const bool copyOk = runRobocopy(this, localRoot, pendingCopies, threadCount, m_operationId,
+                                   m_resourceMonitor.get(), smbServer, &copyError);
     if (finishIfCancelled()) return;
     if (!copyOk) {
         finishWithError(Error, "同步失败", copyError);

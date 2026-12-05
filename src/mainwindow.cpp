@@ -8,6 +8,8 @@
 #include "remotedebugger.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
+#include "processresources.h"
+#include "resourceusagedialog.h"
 #include "syncworker.h"
 #include "synccompletiontoast.h"
 #include "syncplan.h"
@@ -722,6 +724,10 @@ bool MainWindow::event(QEvent *event)
         || event->type() == QEvent::WindowStateChange) {
         updateUpdateIndicators();
     }
+    if ((event->type() == QEvent::Hide || (event->type() == QEvent::WindowStateChange && isMinimized()))
+        && m_resourceUsageDialog) {
+        m_resourceUsageDialog->close();
+    }
 #ifdef Q_OS_WIN
     if (event->type() == QEvent::Show) {
         QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
@@ -827,6 +833,8 @@ void MainWindow::realExit()
     }
 
     m_isClosing = true;
+    if (m_resourceUsageDialog)
+        m_resourceUsageDialog->close();
     m_syncCompletionToast->dismiss();
     stopUpdateChecks();
     setEnabled(false);
@@ -988,6 +996,12 @@ void MainWindow::setupUi()
     m_ui->ruleTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_ui->ruleTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     statusBar()->addPermanentWidget(m_ui->statusControls);
+#ifdef Q_OS_WIN
+    m_resourceMonitor = std::make_shared<ProcessResourceMonitor>();
+    connect(m_ui->resourceUsageButton, &QPushButton::clicked, this, &MainWindow::showResourceUsage);
+#else
+    m_ui->resourceUsageButton->hide();
+#endif
     const int workspaceHeight = height() - menuBar()->sizeHint().height() - statusBar()->sizeHint().height()
         - m_ui->rootLayout->contentsMargins().top() - m_ui->rootLayout->contentsMargins().bottom() - splitter->handleWidth();
     const int settingsHeight = qMin(m_ui->settingsContent->sizeHint().height() + 8, workspaceHeight * 2 / 3);
@@ -1206,6 +1220,21 @@ void MainWindow::updateUptime()
         .arg(seconds % 60, 2, 10, QLatin1Char('0'));
     const qint64 days = seconds / (24 * 3600);
     m_ui->uptimeLabel->setText(days > 0 ? QString("运行 %1 天 %2").arg(days).arg(clock) : "运行 " + clock);
+}
+
+void MainWindow::showResourceUsage()
+{
+    if (m_isClosing)
+        return;
+
+    if (!m_resourceUsageDialog)
+        m_resourceUsageDialog = createResourceUsageDialog(m_resourceMonitor, this);
+    if (!m_resourceUsageDialog)
+        return;
+
+    m_resourceUsageDialog->showNormal();
+    m_resourceUsageDialog->raise();
+    m_resourceUsageDialog->activateWindow();
 }
 
 void MainWindow::saveExclusions()
@@ -3270,7 +3299,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 
         auto *thread = new QThread(this);
         auto *worker = new SyncWorker(host, m_config.releaseDir, selectedTypes, performCopy,
-                                      m_config.syncRules, nullptr, m_config.excludedFilePatterns);
+                                      m_config.syncRules, nullptr, m_config.excludedFilePatterns, m_resourceMonitor);
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);

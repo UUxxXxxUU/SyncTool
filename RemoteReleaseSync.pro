@@ -18,7 +18,10 @@ SOURCES += \
     src/synccompletiontoast.cpp \
     src/syncplan.cpp \
     src/syncworker.cpp \
-    src/syncactivityindicator.cpp
+    src/syncactivityindicator.cpp \
+    src/processresources.cpp \
+    src/resourceusagedialog.cpp \
+    src/networkresources.cpp
 
 HEADERS += \
     src/appearance.h \
@@ -36,7 +39,10 @@ HEADERS += \
     src/synccompletiontoast.h \
     src/syncplan.h \
     src/syncworker.h \
-    src/syncactivityindicator.h
+    src/syncactivityindicator.h \
+    src/processresources.h \
+    src/resourceusagedialog.h \
+    src/networkresources.h
 
 RESOURCES += resources/app.qrc
 
@@ -51,4 +57,4 @@ FORMS += \
     src/updatedialog.ui
 
 win32:RC_FILE = resources/app.rc
-win32:LIBS += -lMpr -lShell32 -lUser32 -lVersion -lWintrust -lCrypt32 -lIphlpapi -lWs2_32 -lAdvapi32
+win32:LIBS += -lMpr -lShell32 -lUser32 -lVersion -lWintrust -lCrypt32 -lIphlpapi -lWs2_32 -lAdvapi32 -lPsapi

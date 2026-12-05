@@ -44,6 +44,7 @@ class QThread;
 class QTimer;
 QT_END_NAMESPACE
 
+class ProcessResourceMonitor;
 class SyncWorker;
 class ShortcutManager;
 class RecentCopyPreview;
@@ -129,6 +130,7 @@ private:
     void showHostnameHelp();
     void showNotice(const QString &title, const QString &message, bool warning, const QString &details = {});
     void updateUptime();
+    void showResourceUsage();
     void saveExclusions();
     void showExclusionsExample();
     void editSyncRule(bool editExisting);
@@ -256,6 +258,8 @@ private:
 
     QTableWidget *m_hostTable = nullptr;
     QTimer *m_pollTimer = nullptr;
+    std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
+    QPointer<QDialog> m_resourceUsageDialog;
     RecentCopyPreview *m_copyPreview = nullptr;
 
     QHash<QString, RowWidgets> m_rowWidgets;
