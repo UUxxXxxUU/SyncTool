@@ -42,6 +42,8 @@ struct ShortcutBinding
     }
 };
 
+enum class CopyEngine { Robocopy, Rclone, FastCopy };
+
 // 应用持久化配置。
 struct AppConfig
 {
@@ -60,4 +62,5 @@ struct AppConfig
     QStringList releaseDirHistory;
     QVector<ShortcutBinding> shortcuts;
     bool showShortcutFeedback = true;
+    CopyEngine copyEngine = CopyEngine::Robocopy;
 };

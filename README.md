@@ -11,6 +11,8 @@
 - 附加同步规则支持 `./image`、`../Lang`、多级相对路径和单个文件，可独立筛选类型或同步全部文件
 - 主窗口与自定义弹窗使用 `.ui` 布局，可在 Qt Designer 中编辑
 - 支持手动“立即同步”
+- 在偏好设置的「常规 → 同步 → 复制引擎」可切换 Robocopy、rclone 和 FastCopy 3.63。默认使用 Windows 自带的 Robocopy，发行包已附带开源 FastCopy 3.63。使用 rclone 时，将 rclone.exe 放在 SyncTool 同一目录或加入 Windows PATH。
+- 状态栏的「资源占用」面板可查看 SyncTool 和复制进程的 CPU、内存及同步所用 SMB 网卡的收发趋势。
 - 支持轮询本地目录变化后自动同步
 - 每台主机都有独立进度条和状态颜色
 - 同一轮实际复制完成后，在屏幕上方居中显示 3 秒半透明提示；多台主机合并显示，有失败时列出对应主机。托盘运行时同样有效，提示允许鼠标穿透并保持键盘焦点。
@@ -84,7 +86,7 @@ Qt 默认从 PATH 中的 `qmake.exe` 定位，Visual Studio 自动选择带 v142
 
 脚本不自动收集 OpenSSL 的额外运行依赖。例如本地测试使用的 OpenSSL 1.0.1g x64 DLL 依赖 `MSVCR100.dll`，目标电脑还需 Visual C++ 2010 x64 运行库；Universal CRT 和 v142 运行库不能替代它。正式分发前需补齐所选 DLL 的依赖并在干净电脑验证。
 
-脚本会加入 Crashpad、spdlog 和 fmt 许可。通过 `-RuntimeNoticesDir` 提供所部署 Qt 及其第三方组件、OpenSSL 的许可证和版权声明。如果该目录的同级存在 `THIRD-PARTY-NOTICES.md`，也会加入运行包，可在此文件记录对应 Qt 和 OpenSSL 的源码获取信息。打包目录单独保留与 EXE 匹配的 `RemoteReleaseSync.pdb`，供维护人员分析 Dump。
+发行包包含 [第三方组件清单](THIRD-PARTY-NOTICES.md)，以及 FastCopy、xxHash、Crashpad、mini_chromium、zlib、Qt-FramelessWindow、spdlog 和 fmt 的许可。FastCopy 在独立目录中提供与二进制对应的源码压缩包。通过 `-RuntimeNoticesDir` 提供实际部署的 Qt、Qt 第三方组件及 OpenSSL 的许可证和版权声明。其同级的 `THIRD-PARTY-NOTICES.md` 若存在，会作为 `RUNTIME-NOTICES.md` 随包提供。打包目录单独保留与 EXE 匹配的 `RemoteReleaseSync.pdb`，供维护人员分析 Dump。
 
 安装 GitHub CLI 并首次登录：
 

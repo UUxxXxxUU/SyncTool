@@ -7,6 +7,7 @@ param(
     [string]$QtMsBuildDir,
     [string]$InnoSetupDir,
     [string]$CrashpadSourceDir,
+    [string]$FastCopySourceDir,
     [string]$RuntimeNoticesDir,
     [switch]$Upload
 )
@@ -304,7 +305,7 @@ Get-ChildItem -LiteralPath $runtimeDir -Filter '*.dll' -File | ForEach-Object {
 foreach ($name in $sslFiles) {
     Copy-Item -LiteralPath (Join-Path $OpenSslDir $name) -Destination $stageDir
 }
-foreach ($name in @('LICENSE', 'README.md')) {
+foreach ($name in @('LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stageDir
 }
 foreach ($name in @('SyncToolCrashReporter.dll', 'crashpad_handler.exe', 'crashpad_wer.dll')) {
@@ -312,6 +313,11 @@ foreach ($name in @('SyncToolCrashReporter.dll', 'crashpad_handler.exe', 'crashp
     Assert-X64Binary $binary
     Copy-Item -LiteralPath $binary -Destination $stageDir
 }
+$fastCopyPackageDir = Join-Path $stageDir 'FastCopy'
+& (Join-Path $PSScriptRoot 'build-fastcopy.ps1') -MSBuildPath $msbuildPath -SourceDir $FastCopySourceDir -OutputDir $fastCopyPackageDir
+Assert-X64Binary (Join-Path $fastCopyPackageDir 'FastCopy.exe')
+Assert-File (Join-Path $fastCopyPackageDir 'FastCopy-3.63-source.zip')
+
 $licensesDir = Join-Path $stageDir 'LICENSES'
 New-Item -ItemType Directory -Path $licensesDir | Out-Null
 if ($RuntimeNoticesDir) {
@@ -319,13 +325,15 @@ if ($RuntimeNoticesDir) {
     Get-ChildItem -LiteralPath $RuntimeNoticesDir | Copy-Item -Destination $licensesDir -Recurse
 }
 Get-ChildItem -LiteralPath (Join-Path $crashpadBuildDir 'LICENSES') | Copy-Item -Destination $licensesDir
+Get-ChildItem -LiteralPath (Join-Path $projectRoot 'third_party\qt-runtime-notices') -File |
+    Copy-Item -Destination $licensesDir
 Copy-Item -LiteralPath (Join-Path $projectRoot 'third_party\spdlog\LICENSE') -Destination (Join-Path $licensesDir 'spdlog.txt')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'third_party\qt-frameless-window\LICENSE') -Destination (Join-Path $licensesDir 'qt-frameless-window.txt')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'third_party\spdlog\include\spdlog\fmt\bundled\fmt.license.rst') -Destination (Join-Path $licensesDir 'fmt.license.rst')
 if ($RuntimeNoticesDir) {
     $runtimeNotices = Join-Path (Split-Path -Parent $RuntimeNoticesDir) 'THIRD-PARTY-NOTICES.md'
     if (Test-Path -LiteralPath $runtimeNotices -PathType Leaf) {
-        Copy-Item -LiteralPath $runtimeNotices -Destination $stageDir
+        Copy-Item -LiteralPath $runtimeNotices -Destination (Join-Path $stageDir 'RUNTIME-NOTICES.md')
     }
 }
 Write-Host "Private symbols: $symbolsPath"

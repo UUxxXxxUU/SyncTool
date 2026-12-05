@@ -33,6 +33,16 @@
       </widget></item>
       <item><spacer name="intervalSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item>
      </layout></item>
+     <item><layout class="QHBoxLayout" name="copyEngineLayout">
+      <item><widget class="QLabel" name="copyEngineLabel">
+       <property name="text"><string>复制引擎：</string></property>
+       <property name="buddy"><cstring>copyEngineCombo</cstring></property>
+      </widget></item>
+      <item><widget class="QComboBox" name="copyEngineCombo">
+       <property name="toolTip"><string>FastCopy 3.63 随发行包提供。rclone.exe 可放在 SyncTool 同一目录或加入 Windows PATH。设置从下一轮复制开始生效。</string></property>
+      </widget></item>
+      <item><spacer name="copyEngineSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item>
+     </layout></item>
     </layout>
    </widget></item>
    <item><widget class="QGroupBox" name="startupGroup">

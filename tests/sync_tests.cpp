@@ -125,12 +125,12 @@ struct Run
     QVector<int> progress;
 };
 Run runWorker(const QString &source, const QString &target, const QStringList &types,
-              const QVector<SyncRule> &rules, bool copy = true)
+              const QVector<SyncRule> &rules, bool copy = true, CopyEngine engine = CopyEngine::Robocopy)
 {
     HostEntry host;
     host.id = "qa-host";
     host.sharePath = target;
-    SyncWorker worker(host, source, types, copy, rules);
+    SyncWorker worker(host, source, types, copy, rules, nullptr, {}, {}, engine);
     Run run;
     QObject::connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int state, int, const QString &, const QString &detail, const QString &tooltip) {
         run.state = state; run.detail = detail; run.tooltip = tooltip;
@@ -222,7 +222,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.10");
+        QApplication::setApplicationVersion("1.1.11");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -378,14 +378,20 @@ private slots:
         QCOMPARE(config.releaseDir, QString("D:/legacy/Release"));
         QCOMPARE(config.selectedFileTypes, QStringList({"exe", "dll"}));
         QVERIFY(config.syncRules.isEmpty());
+        QCOMPARE(int(config.copyEngine), int(CopyEngine::Robocopy));
+        config.copyEngine = CopyEngine::Rclone;
         config.selectedFileTypes.clear();
         config.syncRules = {{"../Lang", {"qm"}, true}, {"./image", {}, false}};
         QString error;
         QVERIFY(ConfigManager::save(configPath(), config, &error));
         const AppConfig reloaded = ConfigManager::load(configPath());
         QVERIFY(reloaded.selectedFileTypes.isEmpty());
+        QCOMPARE(int(reloaded.copyEngine), int(CopyEngine::Rclone));
         QVERIFY(reloaded.syncRules == config.syncRules);
         QCOMPARE(reloaded.hosts.first().sharePath, config.hosts.first().sharePath);
+        config.copyEngine = CopyEngine::FastCopy;
+        QVERIFY(ConfigManager::save(configPath(), config, &error));
+        QCOMPARE(int(ConfigManager::load(configPath()).copyEngine), int(CopyEngine::FastCopy));
     }
     void filteredCopyWithSiblingAndNestedRules()
     {
@@ -531,6 +537,70 @@ private slots:
         QCOMPARE(readFile(target() + "/app.exe"), QByteArray("UNC-EXE"));
         QCOMPARE(readFile(target() + "/../Lang/中文.qm"), QByteArray("UNC-LANG"));
     }
+    void rcloneCopiesOnlySelectedFilesAcrossDifferentRootPairs()
+    {
+#ifdef Q_OS_WIN
+        if (QStandardPaths::findExecutable("rclone.exe", {QCoreApplication::applicationDirPath()}).isEmpty()
+            && QStandardPaths::findExecutable("rclone.exe").isEmpty())
+            QSKIP("Requires a portable rclone.exe alongside the test executable or on PATH");
+
+        const QString destination = target() + "/Deployment";
+        const QString selected = "/subdir/#中文.exe";
+        const QString sibling = "/../Lang/中文.qm";
+        const QString extra = "/old-only.exe";
+        QVERIFY(writeFile(source() + selected, "NEW"));
+        QVERIFY(writeFile(source() + sibling, "LANGUAGE"));
+        QVERIFY(writeFile(source() + "/subdir/skip.txt", "UNSELECTED"));
+        QVERIFY(writeFile(destination + selected, "OLD-BUILD"));
+        QVERIFY(writeFile(destination + extra, "KEEP"));
+
+        const QVector<SyncRule> rules{{"../Lang", {"qm"}}};
+        const Run run = runWorker(source(), destination, {"exe"}, rules, true, CopyEngine::Rclone);
+        QVERIFY2(run.state == SyncWorker::InSync, qPrintable(run.detail));
+        QCOMPARE(run.success, 1);
+        QCOMPARE(readFile(destination + selected), QByteArray("NEW"));
+        QCOMPARE(readFile(destination + sibling), QByteArray("LANGUAGE"));
+        QCOMPARE(readFile(destination + extra), QByteArray("KEEP"));
+        QVERIFY(!QFileInfo::exists(destination + "/subdir/skip.txt"));
+        QVERIFY(run.copied.contains(QStringLiteral("subdir/#中文.exe")));
+        QVERIFY(run.copied.contains(QStringLiteral("../Lang/中文.qm")));
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
+    void fastCopyPreservesSelectedFilesAndDirectoryMapping()
+    {
+#ifdef Q_OS_WIN
+        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("FastCopy/FastCopy.exe");
+        if (!QFileInfo(program).isFile())
+            QSKIP("Requires the source-built FastCopy 3.63 companion");
+
+        const QString left = "/目录 A/中文.dll";
+        const QString right = "/目录 B/中文.dll";
+        const QString sibling = "/../Lang/见面.qm";
+        QVERIFY(writeFile(source() + left, "SOURCE-A"));
+        QVERIFY(writeFile(source() + right, "SOURCE-B"));
+        QVERIFY(writeFile(source() + sibling, "LANGUAGE"));
+        QVERIFY(writeFile(source() + "/目录 A/skip.txt", "UNSELECTED"));
+        QVERIFY(writeFile(target() + left, "OLD"));
+        QVERIFY(writeFile(target() + "/目录 A/keep.dll", "KEEP"));
+
+        const QVector<SyncRule> rules{{"../Lang", {"qm"}}};
+        const Run run = runWorker(source(), target(), {"dll"}, rules, true, CopyEngine::FastCopy);
+        QVERIFY2(run.state == SyncWorker::InSync, qPrintable(run.detail));
+        QCOMPARE(run.success, 1);
+        QCOMPARE(readFile(target() + left), QByteArray("SOURCE-A"));
+        QCOMPARE(readFile(target() + right), QByteArray("SOURCE-B"));
+        QCOMPARE(readFile(target() + sibling), QByteArray("LANGUAGE"));
+        QCOMPARE(readFile(target() + "/目录 A/keep.dll"), QByteArray("KEEP"));
+        QVERIFY(!QFileInfo::exists(target() + "/目录 A/skip.txt"));
+        QVERIFY(!QFileInfo::exists(target() + "/中文.dll"));
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
     void commandLengthBatches()
     {
         for (int index = 0; index < 240; ++index) {
@@ -878,7 +948,7 @@ private slots:
         const QString hoverText = hover->text();
         QVERIFY(hoverText.contains(QStringLiteral("MiB")));
         QVERIFY(hoverText.contains(QStringLiteral("SyncTool")));
-        QVERIFY(hoverText.contains(QStringLiteral("robocopy")));
+        QVERIFY(hoverText.contains(QStringLiteral("复制进程")));
         QVERIFY(hoverText.contains(QRegularExpression(QStringLiteral("\\d{2}:\\d{2}:\\d{2}"))));
 #else
         QSKIP("Requires the Windows resource panel");

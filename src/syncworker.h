@@ -50,7 +50,7 @@ public:
 
     SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes, bool performCopy,
                QVector<SyncRule> rules = {}, QObject *parent = nullptr, QStringList exclusions = {},
-               std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {});
+               std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {}, CopyEngine copyEngine = CopyEngine::Robocopy);
     void emitProgress(int percent, const QString &detail);
     void emitRecentFiles(const QStringList &files, const QString &title);
     void recordDiagnostic(const char *name, const QJsonObject &fields, bool warning = false);
@@ -112,4 +112,5 @@ private:
     bool m_performCopy = false;
     std::shared_ptr<std::atomic<bool>> m_cancelled;
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
+    CopyEngine m_copyEngine;
 };

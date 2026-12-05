@@ -1339,6 +1339,10 @@ void MainWindow::showPreferences()
     ui.autoSyncCheck->setChecked(m_config.autoSync);
     ui.startWithSystemCheck->setChecked(m_config.startWithSystem);
     ui.intervalSpin->setValue(m_config.scanIntervalSeconds);
+    ui.copyEngineCombo->addItem(QStringLiteral("Robocopy"), int(CopyEngine::Robocopy));
+    ui.copyEngineCombo->addItem(QStringLiteral("rclone"), int(CopyEngine::Rclone));
+    ui.copyEngineCombo->addItem(QStringLiteral("FastCopy 3.63"), int(CopyEngine::FastCopy));
+    ui.copyEngineCombo->setCurrentIndex(qMax(0, ui.copyEngineCombo->findData(int(m_config.copyEngine))));
     ui.checkUpdatesOnStartupCheck->setChecked(m_config.checkUpdatesOnStartup);
     ui.silentUpdateCheck->setChecked(m_config.silentUpdate);
     ui.logRetentionSpin->setValue(m_config.logRetentionDays);
@@ -1367,6 +1371,7 @@ void MainWindow::showPreferences()
         preferences.autoSync = ui.autoSyncCheck->isChecked();
         preferences.startWithSystem = ui.startWithSystemCheck->isChecked();
         preferences.scanIntervalSeconds = ui.intervalSpin->value();
+        preferences.copyEngine = static_cast<CopyEngine>(ui.copyEngineCombo->currentData().toInt());
         preferences.checkUpdatesOnStartup = ui.checkUpdatesOnStartupCheck->isChecked();
         preferences.silentUpdate = ui.silentUpdateCheck->isChecked();
         preferences.logRetentionDays = ui.logRetentionSpin->value();
@@ -1394,6 +1399,7 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     next.showShortcutFeedback = preferences.showShortcutFeedback;
     next.startWithSystem = preferences.startWithSystem;
     next.scanIntervalSeconds = qBound(1, preferences.scanIntervalSeconds, 3600);
+    next.copyEngine = preferences.copyEngine;
     next.checkUpdatesOnStartup = preferences.checkUpdatesOnStartup;
     next.silentUpdate = preferences.silentUpdate;
     next.logRetentionDays = qBound(0, preferences.logRetentionDays, 365);
@@ -3299,7 +3305,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 
         auto *thread = new QThread(this);
         auto *worker = new SyncWorker(host, m_config.releaseDir, selectedTypes, performCopy,
-                                      m_config.syncRules, nullptr, m_config.excludedFilePatterns, m_resourceMonitor);
+                                      m_config.syncRules, nullptr, m_config.excludedFilePatterns,
+                                      m_resourceMonitor, m_config.copyEngine);
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);

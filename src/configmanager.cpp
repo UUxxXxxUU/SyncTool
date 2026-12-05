@@ -60,6 +60,11 @@ AppConfig ConfigManager::load(const QString &filePath)
     }
     config.releaseDir = root.value("releaseDir").toString().trimmed();
     config.autoSync = root.value("autoSync").toBool(true);
+    const auto copyEngine = root.value("copyEngine").toString();
+    if (copyEngine == QStringLiteral("rclone"))
+        config.copyEngine = CopyEngine::Rclone;
+    else if (copyEngine == QStringLiteral("fastcopy"))
+        config.copyEngine = CopyEngine::FastCopy;
     config.showShortcutFeedback = root.value("showShortcutFeedback").toBool(true);
     config.startWithSystem = root.value("startWithSystem").toBool(false);
     config.checkUpdatesOnStartup = root.value("checkUpdatesOnStartup").toBool(false);
@@ -158,6 +163,9 @@ bool ConfigManager::save(const QString &filePath, const AppConfig &config, QStri
     root.insert("showShortcutFeedback", config.showShortcutFeedback);
     root.insert("releaseDir", config.releaseDir);
     root.insert("autoSync", config.autoSync);
+    const QString copyEngine = config.copyEngine == CopyEngine::FastCopy ? QStringLiteral("fastcopy")
+        : config.copyEngine == CopyEngine::Rclone ? QStringLiteral("rclone") : QStringLiteral("robocopy");
+    root.insert("copyEngine", copyEngine);
     root.insert("startWithSystem", config.startWithSystem);
     root.insert("checkUpdatesOnStartup", config.checkUpdatesOnStartup);
     root.insert("silentUpdate", config.silentUpdate);

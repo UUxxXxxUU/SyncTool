@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QDir>
 #include <QDirIterator>
@@ -13,14 +14,18 @@
 #include <QMetaEnum>
 #include <QUuid>
 #include <QMap>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QThread>
 #include <algorithm>
 #include <functional>
@@ -428,10 +433,12 @@ QString smbServerForDestination(const QString &destination)
 
 // Copy only the planned files. Per-directory batches also support ../ rules and
 // overlapping filters without copying a file twice or widening the selected scope.
-bool runRobocopy(SyncWorker *worker, const QString &localBase,
-                 const QVector<PendingCopy> &pendingCopies, int threadCount, const QString &operationId,
-                 ProcessResourceMonitor *resourceMonitor, const QString &smbServer, QString *error)
+bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
+                      const QVector<PendingCopy> &pendingCopies, int threadCount, const QString &operationId,
+                      ProcessResourceMonitor *resourceMonitor, const QString &smbServer,
+                      const QString &fastCopyProgram, QString *error)
 {
+    const bool useFastCopy = !fastCopyProgram.isEmpty();
     struct Batch { QString sourceDir; QString destinationDir; QVector<PendingCopy> files; };
     QVector<Batch> batches;
     QMap<QString, QVector<PendingCopy>> groups;
@@ -452,7 +459,7 @@ bool runRobocopy(SyncWorker *worker, const QString &localBase,
         batch.destinationDir = QFileInfo(files.first().destinationPath).absolutePath();
         int commandLength = batch.sourceDir.size() + batch.destinationDir.size() + 512;
         for (const PendingCopy &copy : files) {
-            const int nameLength = QFileInfo(copy.sourcePath).fileName().size() + 3;
+            const int nameLength = (useFastCopy ? copy.sourcePath.size() : QFileInfo(copy.sourcePath).fileName().size()) + 3;
             if (!batch.files.isEmpty() && commandLength + nameLength > 24000) {
                 batches.append(batch);
                 batch.files.clear();
@@ -467,30 +474,73 @@ bool runRobocopy(SyncWorker *worker, const QString &localBase,
     worker->emitRecentFiles(pendingFiles, QString("本轮待复制文件（共 %1 个）").arg(pendingFiles.size()));
     QStringList processed;
     qint64 completedBytes = 0;
+    const auto fastCopyFiles = useFastCopy ? std::make_unique<QTemporaryDir>() : nullptr;
+    if (useFastCopy && !fastCopyFiles->isValid()) {
+        *error = QStringLiteral("无法创建 FastCopy 文件清单目录：%1").arg(fastCopyFiles->errorString());
+        return false;
+    }
     QElapsedTimer elapsed;
     elapsed.start();
     for (int batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
         if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
         const Batch &batch = batches.at(batchIndex);
-        QStringList arguments{nativePath(batch.sourceDir), nativePath(batch.destinationDir)};
+        QStringList arguments;
+        QString logPath;
         qint64 batchBytes = 0;
-        for (const PendingCopy &copy : batch.files) {
-            arguments.append(QFileInfo(copy.sourcePath).fileName());
+        for (const PendingCopy &copy : batch.files)
             batchBytes += copy.size;
+
+        if (useFastCopy) {
+            QFile manifest(fastCopyFiles->filePath(QStringLiteral("%1.txt").arg(batchIndex)));
+            if (!manifest.open(QIODevice::WriteOnly)) {
+                *error = QStringLiteral("无法创建 FastCopy 文件清单：%1").arg(manifest.errorString());
+                return false;
+            }
+            // FastCopy 3.63 reads absolute paths as UTF-16LE with one path per CRLF-delimited line.
+            QString paths(QChar(0xfeff));
+            for (const auto &copy : batch.files)
+                paths += nativePath(copy.sourcePath) + QStringLiteral("\r\n");
+            const QByteArray data(reinterpret_cast<const char *>(paths.utf16()), int(paths.size() * sizeof(ushort)));
+            if (manifest.write(data) != data.size() || !manifest.flush()) {
+                *error = QStringLiteral("无法保存 FastCopy 文件清单：%1").arg(manifest.errorString());
+                return false;
+            }
+            manifest.close();
+            logPath = fastCopyFiles->filePath(QStringLiteral("%1.log").arg(batchIndex));
+            QString destination = nativePath(batch.destinationDir);
+            if (!destination.endsWith(QLatin1Char('\\')))
+                destination += QLatin1Char('\\');
+            arguments << QStringLiteral("/no_ui") << QStringLiteral("/force_close") << QStringLiteral("/cmd=force_copy")
+                      << QStringLiteral("/bufsize=64") << QStringLiteral("/force_start=2") << QStringLiteral("/speed=full")
+                      << QStringLiteral("/verify=FALSE") << QStringLiteral("/acl=FALSE") << QStringLiteral("/stream=FALSE")
+                      << QStringLiteral("/linkdest=FALSE") << QStringLiteral("/recreate=FALSE") << QStringLiteral("/postproc=FALSE")
+                      << QStringLiteral("/log") << QStringLiteral("/utf8") << QStringLiteral("/filelog=FALSE")
+                      << QStringLiteral("/logfile=") + nativePath(logPath)
+                      << QStringLiteral("/srcfile_w=") + nativePath(manifest.fileName())
+                      << QStringLiteral("/to=") + destination;
+        } else {
+            arguments << nativePath(batch.sourceDir) << nativePath(batch.destinationDir);
+            for (const auto &copy : batch.files)
+                arguments.append(QFileInfo(copy.sourcePath).fileName());
+            // No /S: the explicit file list is scoped to this one directory.
+            arguments << "/FFT" << "/R:0" << "/W:0" << QString("/MT:%1").arg(qMax(1, threadCount))
+                      << "/COPY:DAT" << "/DCOPY:DA" << "/XX" << "/FP" << "/NC" << "/NS"
+                      << "/NDL" << "/NJH" << "/NJS" << "/NP";
+            if (!batch.files.isEmpty() && batchBytes / batch.files.size() >= 32 * 1024 * 1024) arguments << "/J";
         }
-        // No /S: the explicit file list is scoped to this one directory.
-        arguments << "/FFT" << "/R:0" << "/W:0" << QString("/MT:%1").arg(qMax(1, threadCount))
-                  << "/COPY:DAT" << "/DCOPY:DA" << "/XX" << "/FP" << "/NC" << "/NS"
-                  << "/NDL" << "/NJH" << "/NJS" << "/NP";
-        if (!batch.files.isEmpty() && batchBytes / batch.files.size() >= 32 * 1024 * 1024) arguments << "/J";
+        if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
+        const QString program = useFastCopy ? fastCopyProgram : QStringLiteral("robocopy");
+        const QString engine = useFastCopy ? QStringLiteral("FastCopy") : QStringLiteral("robocopy");
         QProcess process;
         process.setProcessChannelMode(QProcess::MergedChannels);
-        worker->recordDiagnostic("sync.robocopy_start", {{"run", operationId}, {"batch", batchIndex + 1},
-            {"total_batches", batches.size()}, {"arguments", QJsonArray::fromStringList(arguments)}, {"bytes", double(batchBytes)}});
-        process.start("robocopy", arguments);
+        worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_start" : "sync.robocopy_start", {{"run", operationId},
+            {"batch", batchIndex + 1}, {"total_batches", batches.size()}, {"arguments", QJsonArray::fromStringList(arguments)},
+            {"files", batch.files.size()}, {"bytes", double(batchBytes)}});
+        process.start(program, arguments);
         if (!process.waitForStarted(5000)) {
-            worker->recordDiagnostic("sync.robocopy_start_failed", {{"run", operationId}, {"process_error", int(process.error())}}, true);
-            *error = QString("无法启动 robocopy：%1").arg(process.errorString());
+            worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_start_failed" : "sync.robocopy_start_failed",
+                {{"run", operationId}, {"process_error", int(process.error())}}, true);
+            *error = QString("无法启动 %1：%2").arg(engine, process.errorString());
             return false;
         }
         const qint64 processId = process.processId();
@@ -527,7 +577,24 @@ bool runRobocopy(SyncWorker *worker, const QString &localBase,
             progress();
         }
         output.append(process.readAllStandardOutput());
-        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() >= 8) {
+        const bool failed = process.exitStatus() != QProcess::NormalExit
+            || (useFastCopy ? process.exitCode() != 0 : process.exitCode() >= 8);
+        if (failed && useFastCopy) {
+            QFile log(logPath);
+            if (log.open(QIODevice::ReadOnly)) {
+                if (log.size() > 65536)
+                    log.seek(log.size() - 65536);
+                output.append(log.readAll());
+            }
+            const QString message = outputTail(QString::fromUtf8(output));
+            *error = QStringLiteral("%1：FastCopy 复制失败（退出码 %2）%3")
+                .arg(nativePath(scope)).arg(process.exitCode()).arg(message.isEmpty() ? QString() : QStringLiteral("：") + message);
+            worker->recordDiagnostic("sync.fastcopy_failed", {{"run", operationId}, {"batch", batchIndex + 1},
+                {"exit", process.exitCode()}, {"output", message}}, true);
+            worker->emitRecentFiles(processed, QString("本轮处理记录（同步失败，共 %1 个）").arg(processed.size()));
+            return false;
+        }
+        if (failed) {
             const QString processOutput = QString::fromLocal8Bit(output);
             worker->recordDiagnostic("sync.robocopy_error_details", {{"run", operationId}, {"batch", batchIndex + 1},
                 {"exit", process.exitCode()}, {"output", processOutput}, {"error", process.errorString()}}, true);
@@ -540,13 +607,232 @@ bool runRobocopy(SyncWorker *worker, const QString &localBase,
             return false;
         }
         for (const PendingCopy &copy : batch.files) processed.prepend(copy.relativePath);
-        worker->recordDiagnostic("sync.robocopy_done", {{"run", operationId}, {"batch", batchIndex + 1}, {"exit", process.exitCode()},
+        worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_done" : "sync.robocopy_done",
+            {{"run", operationId}, {"batch", batchIndex + 1}, {"exit", process.exitCode()},
             {"files", batch.files.size()}, {"elapsed_ms", double(elapsed.elapsed())}});
         completedBytes += batchBytes;
         worker->emitRecentFiles(processed, QString("本轮处理记录（共 %1 个，最新在前）").arg(processed.size()));
     }
     return !worker->isCancelled();
 }
+struct RcloneBatch
+{
+    QString sourceRoot;
+    QString destinationRoot;
+    QMap<QString, const PendingCopy *> files;
+    qint64 bytes = 0;
+};
+
+QVector<RcloneBatch> buildRcloneBatches(const QString &localRoot, const QString &remoteRoot,
+                                       const QVector<PendingCopy> &pendingCopies, QString *error)
+{
+    int maxDepth = 0;
+    for (const auto &copy : pendingCopies) {
+        int depth = 0;
+        while (copy.relativePath.mid(depth * 3, 3) == QLatin1String("../"))
+            ++depth;
+        maxDepth = qMax(maxDepth, depth);
+    }
+
+    QVector<RcloneBatch> batches{{localRoot, remoteRoot, {}, 0}};
+    for (int depth = 0; depth < maxDepth; ++depth) {
+        const auto &inner = batches.constLast();
+        batches.append(RcloneBatch{SyncPlan::resolvePath(inner.sourceRoot, QStringLiteral("..")),
+                                   SyncPlan::resolvePath(inner.destinationRoot, QStringLiteral("..")), {}, 0});
+    }
+
+    for (const auto &copy : pendingCopies) {
+        bool assigned = false;
+        // Prefer the broadest pair of roots that maps the exact same relative file on both sides.
+        for (int i = batches.size() - 1; i >= 0; --i) {
+            auto &batch = batches[i];
+            const QString relative = QDir(batch.sourceRoot).relativeFilePath(copy.sourcePath);
+            if (relative.isEmpty() || relative == QLatin1String("..") || relative.startsWith(QLatin1String("../"))
+                || QDir::isAbsolutePath(relative) || relative.contains(QLatin1Char('\r')) || relative.contains(QLatin1Char('\n')))
+                continue;
+            const QString destination = QDir::cleanPath(QDir(batch.destinationRoot).filePath(relative));
+            if (destination.compare(QDir::cleanPath(copy.destinationPath), Qt::CaseInsensitive) != 0)
+                continue;
+            batch.files.insert(relative, &copy);
+            batch.bytes += copy.size;
+            assigned = true;
+            break;
+        }
+        if (!assigned) {
+            *error = QStringLiteral("rclone 无法保持文件的目标路径：%1").arg(nativePath(copy.relativePath));
+            return {};
+        }
+    }
+    batches.erase(std::remove_if(batches.begin(), batches.end(), [](const RcloneBatch &batch) {
+        return batch.files.isEmpty();
+    }), batches.end());
+    return batches;
+}
+
+bool runRclone(SyncWorker *worker, const QString &program, const QString &localRoot, const QString &remoteRoot,
+               const QVector<PendingCopy> &pendingCopies, qint64 totalBytes, int transfers, const QString &operationId,
+               ProcessResourceMonitor *resourceMonitor, const QString &smbServer, QString *error)
+{
+    const auto batches = buildRcloneBatches(localRoot, remoteRoot, pendingCopies, error);
+    if (batches.isEmpty())
+        return false;
+    QTemporaryDir manifests;
+    if (!manifests.isValid()) {
+        *error = QStringLiteral("无法创建 rclone 文件清单目录：%1").arg(manifests.errorString());
+        return false;
+    }
+    QStringList pendingFiles;
+    for (const auto &copy : pendingCopies)
+        pendingFiles.append(copy.relativePath);
+    pendingFiles.sort(Qt::CaseInsensitive);
+    worker->emitRecentFiles(pendingFiles, QString("本轮待复制文件（共 %1 个）").arg(pendingFiles.size()));
+
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    for (const QString &key : environment.keys()) {
+        if (key.startsWith(QLatin1String("RCLONE_"), Qt::CaseInsensitive))
+            environment.remove(key);
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QStringList processed;
+    qint64 completedBytes = 0;
+    for (int i = 0; i < batches.size(); ++i) {
+        if (worker->isCancelled())
+            return false;
+        const auto &batch = batches.at(i);
+        QFile manifest(manifests.filePath(QStringLiteral("%1.txt").arg(i)));
+        if (!manifest.open(QIODevice::WriteOnly)) {
+            *error = QStringLiteral("无法创建 rclone 文件清单：%1").arg(manifest.errorString());
+            return false;
+        }
+        for (auto it = batch.files.cbegin(); it != batch.files.cend(); ++it) {
+            if (worker->isCancelled())
+                return false;
+            const QByteArray line = it.key().toUtf8() + '\n';
+            if (manifest.write(line) != line.size()) {
+                *error = QStringLiteral("无法写入 rclone 文件清单：%1").arg(manifest.errorString());
+                return false;
+            }
+        }
+        if (!manifest.flush()) {
+            *error = QStringLiteral("无法保存 rclone 文件清单：%1").arg(manifest.errorString());
+            return false;
+        }
+        manifest.close();
+        if (worker->isCancelled())
+            return false;
+
+        // Preserve SyncTool's file selection and reuse the Windows share connection.
+        const QStringList arguments{
+            QStringLiteral("copy"), nativePath(batch.sourceRoot), nativePath(batch.destinationRoot),
+            QStringLiteral("--config=NUL"), QStringLiteral("--files-from-raw"), nativePath(manifest.fileName()),
+            QStringLiteral("--no-traverse"), QStringLiteral("--no-check-dest"), QStringLiteral("--no-unicode-normalization"),
+            QStringLiteral("--no-update-dir-modtime"), QStringLiteral("--ignore-checksum"),
+            QStringLiteral("--retries=1"), QStringLiteral("--low-level-retries=1"),
+            QStringLiteral("--transfers"), QString::number(transfers), QStringLiteral("--checkers"), QString::number(transfers),
+            QStringLiteral("--buffer-size=4Mi"), QStringLiteral("--multi-thread-streams=0"),
+            QStringLiteral("--use-json-log"), QStringLiteral("--log-level=INFO"), QStringLiteral("--stats=1s")
+        };
+        QProcess process;
+        process.setProcessEnvironment(environment);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+            args->flags |= CREATE_NO_WINDOW;
+        });
+        worker->recordDiagnostic("sync.rclone_start", {{"run", operationId}, {"batch", i + 1},
+            {"total_batches", batches.size()}, {"files", batch.files.size()}, {"bytes", double(batch.bytes)}});
+        process.start(program, arguments);
+        if (!process.waitForStarted(5000)) {
+            *error = QStringLiteral("无法启动 rclone：%1").arg(process.errorString());
+            return false;
+        }
+
+        const qint64 processId = process.processId();
+        HANDLE handle = processId > 0
+            ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId)) : nullptr;
+        struct HandleCloser { HANDLE handle; ~HandleCloser() { if (handle) CloseHandle(handle); } } closer{handle};
+        ProcessResourceMonitor::CopyProcessRegistration registration(
+            resourceMonitor, reinterpret_cast<quintptr>(handle), smbServer);
+        QByteArray output;
+        QString lastError;
+        qint64 written = 0;
+        qint64 nextProgressMs = 0;
+        const auto progress = [&]() {
+            const auto nowMs = elapsed.elapsed();
+            if (nowMs < nextProgressMs)
+                return;
+            nextProgressMs = nowMs + 1000;
+            const int percent = totalBytes > 0
+                ? int((completedBytes + written) * 99 / totalBytes)
+                : i * 99 / batches.size();
+            worker->emitProgress(qBound(0, percent, 99), QStringLiteral("rclone（第 %1/%2 组），已复制 %3 / %4，已运行 %5 秒")
+                .arg(i + 1).arg(batches.size()).arg(formatBytes(completedBytes + written), formatBytes(totalBytes))
+                .arg(nowMs / 1000));
+        };
+        const auto readOutput = [&](bool finished) {
+            output += process.readAllStandardOutput();
+            if (finished && !output.isEmpty() && !output.endsWith('\n'))
+                output.append('\n');
+            int offset = 0;
+            for (int end = output.indexOf('\n'); end >= 0; end = output.indexOf('\n', offset)) {
+                const QByteArray line = output.mid(offset, end - offset);
+                offset = end + 1;
+                const auto record = QJsonDocument::fromJson(line).object();
+                if (record.isEmpty()) {
+                    if (!line.trimmed().isEmpty())
+                        lastError = QString::fromUtf8(line).trimmed();
+                    continue;
+                }
+                const auto level = record.value(QStringLiteral("level")).toString();
+                const auto message = record.value(QStringLiteral("msg")).toString();
+                if (level == QLatin1String("error") || level == QLatin1String("fatal"))
+                    lastError = message;
+                const auto bytes = record.value(QStringLiteral("stats")).toObject().value(QStringLiteral("bytes"));
+                if (bytes.isDouble())
+                    written = qMax(written, qint64(qBound(0.0, bytes.toDouble(), double(batch.bytes))));
+                if (message.startsWith(QLatin1String("Copied ("))) {
+                    const auto file = batch.files.constFind(record.value(QStringLiteral("object")).toString());
+                    if (file != batch.files.cend())
+                        processed.prepend(file.value()->relativePath);
+                }
+            }
+            output.remove(0, offset);
+        };
+        progress();
+        while (process.state() != QProcess::NotRunning) {
+            worker->flushDiagnostics(false);
+            if (worker->isCancelled()) {
+                process.kill();
+                process.waitForFinished(3000);
+                readOutput(true);
+                worker->emitRecentFiles(processed, QString("本轮处理记录（已取消，共 %1 个）").arg(processed.size()));
+                return false;
+            }
+            process.waitForFinished(200);
+            readOutput(false);
+            progress();
+        }
+        readOutput(true);
+        if (worker->isCancelled())
+            return false;
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            if (lastError.isEmpty())
+                lastError = process.errorString();
+            *error = QStringLiteral("rclone 第 %1/%2 组失败（退出码 %3）：%4")
+                .arg(i + 1).arg(batches.size()).arg(process.exitCode()).arg(lastError);
+            worker->recordDiagnostic("sync.rclone_failed", {{"run", operationId}, {"batch", i + 1},
+                {"exit", process.exitCode()}, {"error", lastError}}, true);
+            worker->emitRecentFiles(processed, QString("本轮处理记录（同步失败，共 %1 个）").arg(processed.size()));
+            return false;
+        }
+        completedBytes += batch.bytes;
+        worker->recordDiagnostic("sync.rclone_done", {{"run", operationId}, {"batch", i + 1},
+            {"files", batch.files.size()}, {"elapsed_ms", double(elapsed.elapsed())}});
+        worker->emitRecentFiles(processed, QString("本轮处理记录（共 %1 个，最新在前）").arg(processed.size()));
+    }
+    return !worker->isCancelled();
+}
+
 #endif
 
 SyncWorker::ComparisonSummary compareFiles(const QHash<QString, SyncWorker::LocalFile> &localFiles,
@@ -630,7 +916,7 @@ SyncWorker::ComparisonSummary compareFiles(const QHash<QString, SyncWorker::Loca
 
 SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes, bool performCopy,
                        QVector<SyncRule> rules, QObject *parent, QStringList exclusions,
-                       std::shared_ptr<ProcessResourceMonitor> resourceMonitor)
+                       std::shared_ptr<ProcessResourceMonitor> resourceMonitor, CopyEngine copyEngine)
     : QObject(parent)
     , m_host(host)
     , m_releaseDir(releaseDir)
@@ -642,6 +928,7 @@ SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes
     , m_performCopy(performCopy)
     , m_cancelled(std::make_shared<std::atomic<bool>>(false))
     , m_resourceMonitor(std::move(resourceMonitor))
+    , m_copyEngine(copyEngine)
 {
 }
 
@@ -797,6 +1084,10 @@ void SyncWorker::process()
     const QString localRoot = normalizedReleaseDir();
     const QString remoteRoot = normalizedRemoteDir();
     const QString displayName = hostDisplayName(m_host);
+    const bool useRclone = m_copyEngine == CopyEngine::Rclone;
+    const bool useFastCopy = m_copyEngine == CopyEngine::FastCopy;
+    const QString engine = useFastCopy ? QStringLiteral("FastCopy")
+        : useRclone ? QStringLiteral("rclone") : QStringLiteral("robocopy");
     Diagnostics::rememberSecret(m_host.password);
     m_backgroundLogging = property("diagnosticsBackground").toBool();
     m_detailedLogging = !m_backgroundLogging;
@@ -806,7 +1097,7 @@ void SyncWorker::process()
     for (const auto &rule : m_rules) diagnosticRules.append(QJsonObject{{"path", rule.relativePath},
         {"types", QJsonArray::fromStringList(rule.fileTypes)}, {"enabled", rule.enabled}});
     const QJsonObject configuration{{"local", localRoot}, {"remote", remoteRoot}, {"user", m_host.username}, {"password", m_host.password},
-        {"name", m_host.name}, {"copy", m_performCopy}, {"types", QJsonArray::fromStringList(m_fileTypes)},
+        {"name", m_host.name}, {"copy", m_performCopy}, {"engine", engine}, {"types", QJsonArray::fromStringList(m_fileTypes)},
         {"rules", diagnosticRules}, {"exclusions", QJsonArray::fromStringList(m_exclusions)}};
     // 凭据只参与内存中的配置摘要，不写入日志；同一报错在配置变化后必须重新记录。
     m_diagnosticConfiguration = QCryptographicHash::hash(QJsonDocument(configuration).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
@@ -912,23 +1203,44 @@ void SyncWorker::process()
         return;
     }
 
-    const int threadCount = recommendedRobocopyThreads(pendingCopies);
+    QString rcloneProgram;
+    if (useRclone) {
+        const auto executable = QStringLiteral("rclone.exe");
+        rcloneProgram = QStandardPaths::findExecutable(executable, {QCoreApplication::applicationDirPath()});
+        if (rcloneProgram.isEmpty())
+            rcloneProgram = QStandardPaths::findExecutable(executable);
+        if (rcloneProgram.isEmpty()) {
+            finishWithError(Error, "找不到 rclone", "请把 rclone.exe 放在 SyncTool 同一目录或加入 Windows PATH，也可在偏好设置中切回 Robocopy。");
+            return;
+        }
+    }
+    QString fastCopyProgram;
+    if (useFastCopy) {
+        fastCopyProgram = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("FastCopy/FastCopy.exe"));
+        if (!QFileInfo(fastCopyProgram).isFile()) {
+            finishWithError(Error, "找不到 FastCopy 3.63", "请使用包含 FastCopy 组件的 SyncTool 发行包，也可在偏好设置中切回 Robocopy。");
+            return;
+        }
+    }
+    const int threadCount = useFastCopy ? 1
+        : useRclone ? qMin(8, int(pendingCopies.size())) : recommendedRobocopyThreads(pendingCopies);
     m_copyAttempted = true;
     if (!m_backgroundLogging || !Diagnostics::backgroundFailure(m_diagnosticKey, diagnosticContext())) flushDiagnostics();
-    recordDiagnostic("sync.copy", {{"run", m_operationId}, {"files", pendingCopies.size()}, {"bytes", double(summary.totalCopyBytes)}, {"threads", threadCount}});
-    emitState(Syncing,
-              initialMismatch,
-              "同步中",
-              QString("%1：robocopy 准备同步 %2 个文件，%3 线程")
-                  .arg(displayName)
-                  .arg(pendingCopies.size())
-                  .arg(threadCount));
-    emitProgress(0, QString("待同步 %1 个文件，robocopy %2 线程").arg(pendingCopies.size()).arg(threadCount));
+    recordDiagnostic("sync.copy", {{"run", m_operationId}, {"engine", engine}, {"files", pendingCopies.size()},
+        {"bytes", double(summary.totalCopyBytes)}, {"threads", threadCount}});
+    const QString copyStart = useFastCopy
+        ? QStringLiteral("FastCopy 准备分批复制 %1 个文件").arg(pendingCopies.size())
+        : QStringLiteral("%1 准备同步 %2 个文件，最多 %3 路并发").arg(engine).arg(pendingCopies.size()).arg(threadCount);
+    emitState(Syncing, initialMismatch, "同步中", QStringLiteral("%1：%2").arg(displayName, copyStart));
+    emitProgress(0, copyStart);
 
     QString copyError;
     const QString smbServer = m_resourceMonitor ? smbServerForDestination(remoteRoot) : QString();
-    const bool copyOk = runRobocopy(this, localRoot, pendingCopies, threadCount, m_operationId,
-                                   m_resourceMonitor.get(), smbServer, &copyError);
+    const bool copyOk = useRclone
+        ? runRclone(this, rcloneProgram, localRoot, remoteRoot, pendingCopies, summary.totalCopyBytes,
+                    threadCount, m_operationId, m_resourceMonitor.get(), smbServer, &copyError)
+        : runDirectoryCopy(this, localRoot, pendingCopies, threadCount, m_operationId,
+                           m_resourceMonitor.get(), smbServer, fastCopyProgram, &copyError);
     if (finishIfCancelled()) return;
     if (!copyOk) {
         finishWithError(Error, "同步失败", copyError);

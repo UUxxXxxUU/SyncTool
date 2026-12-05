@@ -340,7 +340,7 @@ private:
             return formatResourceCpuPercent(value);
         };
         const QString first = m_metric == Metric::Network ? QStringLiteral("接收") : QStringLiteral("SyncTool");
-        const QString second = m_metric == Metric::Network ? QStringLiteral("发送") : QStringLiteral("robocopy");
+        const QString second = m_metric == Metric::Network ? QStringLiteral("发送") : QStringLiteral("复制进程");
         const QString text = QStringLiteral("%1\n%2  %3\n%4  %5")
             .arg(point.clockTime.toString(QStringLiteral("HH:mm:ss")), first, format(reading(point, 0)),
                  second, format(reading(point, 1)));
@@ -403,14 +403,14 @@ public:
         m_memorySummary->setObjectName("resourceMemorySummary");
         m_memorySummary->setWordWrap(true);
         m_memorySummary->setToolTip(QStringLiteral("工作集表示当前驻留在物理内存中的页面，包含共享页面。"
-                                                   "robocopy 工作集为运行中各进程的工作集之和。"));
+                                                   "复制进程工作集为运行中各复制进程的工作集之和。"));
         layout->addWidget(m_memorySummary);
         m_memoryGraph = new ResourceGraph(m_history, ResourceGraph::Metric::WorkingSet, body);
         layout->addWidget(m_memoryGraph, 1);
 
         auto *legend = new QLabel(QStringLiteral(
             "<span style='color:#225ec4'>● SyncTool</span>"
-            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● robocopy 合计</span>"), body);
+            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 复制进程合计</span>"), body);
         layout->addWidget(legend);
         addSectionTitle(layout, QStringLiteral("同步所用网卡的总收发速率"));
         m_networkSummary = new QLabel(body);
@@ -506,14 +506,14 @@ private:
         const auto network = m_networkMonitor.sample(usage.smbServers, timeMs);
         m_history.append({timeMs, usage.application, usage.copyProcesses, QTime::currentTime(),
                           network.receiveBytesPerSecond, network.sendBytesPerSecond});
-        m_cpuSummary->setText(QStringLiteral("SyncTool %1   ·   robocopy %2（%3 个进行中的进程）")
+        m_cpuSummary->setText(QStringLiteral("SyncTool %1   ·   复制进程 %2（%3 个进行中的进程）")
             .arg(formatResourceCpuPercent(usage.application.cpuPercent),
                  formatResourceCpuPercent(usage.copyProcesses.cpuPercent))
             .arg(usage.copyProcessCount));
 
         m_memorySummary->setText(QStringLiteral(
             "SyncTool %1    峰值 %2    专用提交 %3\n"
-            "robocopy %4    专用提交 %5")
+            "复制进程 %4    专用提交 %5")
             .arg(formatResourceBytes(usage.application.workingSetBytes),
                  formatResourceBytes(usage.application.peakWorkingSetBytes),
                  formatResourceBytes(usage.application.privateBytes),
