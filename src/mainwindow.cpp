@@ -36,6 +36,7 @@
 #include <QSysInfo>
 #include <QSystemTrayIcon>
 #include <QStyle>
+#include <QStyleOptionViewItem>
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDialog>
@@ -368,6 +369,61 @@ private:
 
 namespace
 {
+bool toggleCheckableItemIfClickedOutsideIndicator(QAbstractItemView *view, QEvent *event)
+{
+    if (event->type() != QEvent::MouseButtonRelease) {
+        return false;
+    }
+
+    const auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() != Qt::LeftButton) {
+        return false;
+    }
+
+    const QModelIndex index = view->indexAt(mouse->pos());
+    if (!index.isValid()) {
+        return false;
+    }
+
+    const bool listStyle = qobject_cast<const QListView *>(view) != nullptr && index.column() == 0;
+    const bool tableEnableColumn = !listStyle && index.column() == 0;
+    if (!listStyle && !tableEnableColumn) {
+        return false;
+    }
+
+    if ((index.flags() & Qt::ItemIsUserCheckable) == 0) {
+        return false;
+    }
+
+    QAbstractItemModel *model = view->model();
+    QStyle *itemStyle = view->style();
+    QWidget *viewport = view->viewport();
+    if (model == nullptr || itemStyle == nullptr || viewport == nullptr) {
+        return false;
+    }
+
+    const Qt::CheckState state = static_cast<Qt::CheckState>(index.data(Qt::CheckStateRole).toInt());
+    QStyleOptionViewItem option;
+    option.initFrom(view);
+    option.rect = view->visualRect(index);
+    option.state = QStyle::State_Enabled;
+    if (view->selectionModel() != nullptr && view->selectionModel()->isSelected(index)) {
+        option.state |= QStyle::State_Selected;
+    }
+    option.checkState = state;
+    option.features = QStyleOptionViewItem::HasCheckIndicator;
+
+    const QRect indicator = itemStyle->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, view);
+    const QRect checkRect = indicator.translated(option.rect.topLeft());
+    if (checkRect.contains(mouse->pos())) {
+        return false;
+    }
+
+    const Qt::CheckState next = state == Qt::Checked ? Qt::Unchecked : Qt::Checked;
+    model->setData(index, next, Qt::CheckStateRole);
+    return true;
+}
+
 class SyncTabCountBadge final : public QLabel
 {
 public:
@@ -634,6 +690,10 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
 
     m_trayIcon->show();
 
+    m_copyActivity.setWindow(this);
+    m_copyActivity.setTrayIcon(m_trayIcon);
+    m_copyActivity.setBaseIcon(QApplication::windowIcon());
+
     if (QCoreApplication::arguments().contains("--updated")) {
         m_trayIcon->showMessage("远程 Release 同步工具",
                                 QString("已更新到 v%1。").arg(QCoreApplication::applicationVersion()),
@@ -722,6 +782,23 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                         if (menu.exec(mouse->globalPos()) == remove) removeReleaseDirHistory(path);
                     }
                 }
+                return true;
+            }
+        }
+    }
+    if (m_checkableItemFiltersActive && event->type() == QEvent::MouseButtonRelease) {
+        if (watched == m_hostTableViewport && m_hostTable != nullptr) {
+            if (toggleCheckableItemIfClickedOutsideIndicator(m_hostTable, event)) {
+                return true;
+            }
+        }
+        if (watched == m_ruleTableViewport && m_ruleTable != nullptr) {
+            if (toggleCheckableItemIfClickedOutsideIndicator(m_ruleTable, event)) {
+                return true;
+            }
+        }
+        if (watched == m_typeListViewport && m_typeList != nullptr) {
+            if (toggleCheckableItemIfClickedOutsideIndicator(m_typeList, event)) {
                 return true;
             }
         }
@@ -839,6 +916,9 @@ void MainWindow::finishExit()
 
     m_exitFinished = true;
 
+    m_copyActivity.stop();
+    m_hostsCopying.clear();
+
     // 保存配置
     saveConfiguration();
 
@@ -901,6 +981,12 @@ void MainWindow::setupUi()
     connect(m_ui->scanHostsButton, &QPushButton::clicked, this, &MainWindow::scanNetworkHosts);
     connect(m_ui->hostnameHelpButton, &QToolButton::clicked, this, &MainWindow::showHostnameHelp);
     m_hostTable = m_ui->hostTable;
+    m_ruleTable = m_ui->ruleTable;
+    const int checkableRowHeight = qMax(32, m_hostTable->fontMetrics().height() + 16);
+    m_hostTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
+    if (m_ruleTable != nullptr) {
+        m_ruleTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
+    }
     m_releaseDirEdit->lineEdit()->setPlaceholderText("选择或输入本地 Release 目录路径...");
     m_releaseDirEdit->setToolTip("展开列表后，右键点击条目可移除历史记录，也可以选中条目后按 Delete。");
     auto *releaseHistory = m_releaseDirEdit->view();
@@ -1017,6 +1103,20 @@ void MainWindow::setupUi()
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::editingFinished, this, [this]() { onReleaseDirEditFinished(false); });
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::returnPressed, this, [this]() { onReleaseDirEditFinished(true); });
     connect(m_releaseDirEdit, QOverload<int>::of(&QComboBox::activated), this, [this]() { onReleaseDirEditFinished(true); });
+
+    if (m_hostTable != nullptr) {
+        m_hostTableViewport = m_hostTable->viewport();
+        m_hostTableViewport->installEventFilter(this);
+    }
+    if (m_ruleTable != nullptr) {
+        m_ruleTableViewport = m_ruleTable->viewport();
+        m_ruleTableViewport->installEventFilter(this);
+    }
+    if (m_typeList != nullptr) {
+        m_typeListViewport = m_typeList->viewport();
+        m_typeListViewport->installEventFilter(this);
+    }
+    m_checkableItemFiltersActive = true;
 }
 
 void MainWindow::showRemoteDebugger()
@@ -2938,6 +3038,16 @@ void MainWindow::handleWorkerProgress(const QString &hostId, int percent, const 
     }
 }
 
+void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state)
+{
+    if (state == SyncWorker::Syncing) {
+        m_hostsCopying.insert(hostId);
+    } else {
+        m_hostsCopying.remove(hostId);
+    }
+    m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
+}
+
 void MainWindow::handleWorkerState(const QString &hostId,
                                    int state,
                                    int mismatchPercent,
@@ -2949,6 +3059,8 @@ void MainWindow::handleWorkerState(const QString &hostId,
     if (m_stoppingHostIds.contains(hostId)) {
         return;
     }
+
+    updateCopyActivityForHostState(hostId, state);
 
     for (int row = 0; row < m_config.hosts.size(); ++row) {
         if (m_config.hosts.at(row).id == hostId) {
@@ -3247,6 +3359,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(worker, &SyncWorker::finished, worker, &QObject::deleteLater);
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
         connect(thread, &QThread::finished, this, [this, host, revision, display, round, feedback]() {
+            m_hostsCopying.remove(host.id);
+            m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
             // 同一轮的工作线程可能以任意顺序退出，最后一个负责发布本轮的实际结果。
             if (m_syncContextRevisions.value(host.id) == revision && !m_stoppingHostIds.contains(host.id)) {
                 const auto name = hostDisplayText(host);

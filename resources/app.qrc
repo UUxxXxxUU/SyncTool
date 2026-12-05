@@ -14,5 +14,7 @@
         <file>icons/app_64.png</file>
         <file>icons/app_128.png</file>
         <file>icons/app_256.png</file>
+        <file>icons/checkbox_unchecked.png</file>
+        <file>icons/checkbox_checked.png</file>
     </qresource>
 </RCC>

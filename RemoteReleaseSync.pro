@@ -17,7 +17,8 @@ SOURCES += \
     src/shortcutmanager.cpp \
     src/synccompletiontoast.cpp \
     src/syncplan.cpp \
-    src/syncworker.cpp
+    src/syncworker.cpp \
+    src/syncactivityindicator.cpp
 
 HEADERS += \
     src/appearance.h \
@@ -34,7 +35,8 @@ HEADERS += \
     src/shortcutmanager.h \
     src/synccompletiontoast.h \
     src/syncplan.h \
-    src/syncworker.h
+    src/syncworker.h \
+    src/syncactivityindicator.h
 
 RESOURCES += resources/app.qrc
 

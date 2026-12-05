@@ -240,7 +240,32 @@ QProgressBar::chunk {
 }
 
 QTableView::item, QListView::item {
-    padding: 3px 5px;
+    padding: 4px 6px;
+}
+
+QCheckBox::indicator, QTableView::indicator, QListView::indicator {
+    width: 20px;
+    height: 20px;
+}
+
+QCheckBox::indicator:unchecked,
+QTableView::indicator:unchecked,
+QListView::indicator:unchecked {
+    image: url(:/icons/checkbox_unchecked.png);
+}
+
+QCheckBox::indicator:checked,
+QTableView::indicator:checked,
+QListView::indicator:checked {
+    image: url(:/icons/checkbox_checked.png);
+}
+
+QCheckBox::indicator {
+    margin-right: 6px;
+}
+
+QCheckBox {
+    spacing: 6px;
 }
 
 QLabel[role="muted"] {

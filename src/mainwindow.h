@@ -2,6 +2,7 @@
 
 #include "appconfig.h"
 #include "roundedwindow.h"
+#include "syncactivityindicator.h"
 
 #include <atomic>
 #include <memory>
@@ -166,6 +167,7 @@ private:
                        const QString &detail,
                        const QString &detailTooltip,
                        int progressPercent);
+    void updateCopyActivityForHostState(const QString &hostId, int state);
     QColor colorForState(int state, int mismatchPercent) const;
     QString currentLocalFingerprint() const;
     QString normalizedExtension(const QString &value) const;
@@ -193,6 +195,7 @@ private:
     QElapsedTimer m_uptime;
     bool m_isOpeningShare = false;
     bool m_isRefreshingTable = false;
+    bool m_checkableItemFiltersActive = false;
     bool m_pendingSyncAfterCurrentRun = false;
     bool m_pendingShortcut = false;
     bool m_backgroundTasksPaused = false;
@@ -246,6 +249,10 @@ private:
     QLineEdit *m_hostPasswordEdit = nullptr;
 
     QTableWidget *m_hostTable = nullptr;
+    QTableWidget *m_ruleTable = nullptr;
+    QPointer<QWidget> m_hostTableViewport;
+    QPointer<QWidget> m_ruleTableViewport;
+    QPointer<QWidget> m_typeListViewport;
     QTimer *m_pollTimer = nullptr;
     RecentCopyPreview *m_copyPreview = nullptr;
 
@@ -255,8 +262,10 @@ private:
     QHash<QString, QThread *> m_runningThreads;
     QHash<QString, std::shared_ptr<std::atomic<bool>>> m_cancellationFlags;
     QSet<QString> m_stoppingHostIds;
+    QSet<QString> m_hostsCopying;
     QHash<QString, quint64> m_syncContextRevisions;
 
+    SyncActivityIndicator m_copyActivity;
     QSystemTrayIcon *m_trayIcon = nullptr;
     QMenu *m_trayMenu = nullptr;
     QAction *m_showAction = nullptr;

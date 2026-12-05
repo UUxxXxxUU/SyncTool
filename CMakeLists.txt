@@ -47,6 +47,8 @@ add_executable(RemoteReleaseSync
     src/updatedialog.ui
     src/syncworker.cpp
     src/syncworker.h
+    src/syncactivityindicator.cpp
+    src/syncactivityindicator.h
     resources/app.qrc
 )
 
@@ -77,6 +79,7 @@ if (SYNC_BUILD_TESTS)
         src/syncplan.cpp src/syncplan.h
         src/syncworker.cpp src/syncworker.h
         src/mainwindow.cpp src/mainwindow.h
+        src/syncactivityindicator.cpp src/syncactivityindicator.h
         src/shortcutmanager.cpp src/shortcutmanager.h
         src/synccompletiontoast.cpp src/synccompletiontoast.h src/synccompletiontoast.ui
         src/mainwindow.ui src/preferencesdialog.ui src/syncruledialog.ui src/usagetipsdialog.ui
