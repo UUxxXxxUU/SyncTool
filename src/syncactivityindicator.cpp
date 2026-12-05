@@ -1,7 +1,6 @@
 #pragma execution_character_set("utf-8")
 #include "syncactivityindicator.h"
 
-#include <QApplication>
 #include <QPixmap>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -105,7 +104,7 @@ void SyncActivityIndicator::setCopyingActive(bool active)
         }
         m_frameIndex = 0;
         applyFrame();
-        setTaskbarProgress(true);
+        refreshTaskbarProgress();
         if (m_timer != nullptr) {
             m_timer->start();
         }
@@ -116,12 +115,14 @@ void SyncActivityIndicator::setCopyingActive(bool active)
         m_timer->stop();
     }
     if (!m_baseIcon.isNull()) {
-        QApplication::setWindowIcon(m_baseIcon);
+        if (m_window != nullptr) {
+            m_window->setWindowIcon(m_baseIcon);
+        }
         if (m_trayIcon != nullptr) {
             m_trayIcon->setIcon(m_baseIcon);
         }
     }
-    setTaskbarProgress(false);
+    refreshTaskbarProgress();
 }
 
 void SyncActivityIndicator::stop()
@@ -135,24 +136,23 @@ void SyncActivityIndicator::applyFrame()
         return;
     }
 
-    const QIcon &frame = m_frames.at(qBound(0, m_frameIndex, m_frames.size() - 1));
-    QApplication::setWindowIcon(frame);
+    const QIcon &frame = m_frames.at(m_frameIndex);
+    if (m_window != nullptr) {
+        m_window->setWindowIcon(frame);
+    }
     if (m_trayIcon != nullptr) {
         m_trayIcon->setIcon(frame);
     }
 }
 
-void SyncActivityIndicator::setTaskbarProgress(bool active)
+void SyncActivityIndicator::refreshTaskbarProgress()
 {
 #ifdef Q_OS_WIN
-    if (m_window == nullptr) {
-        return;
-    }
-    if (active && !m_window->isVisible()) {
+    if (m_window == nullptr || !m_window->isVisible()) {
         return;
     }
 
-    const WId nativeId = m_window->winId();
+    const WId nativeId = m_window->internalWinId();
     HWND hwnd = reinterpret_cast<HWND>(nativeId);
     if (hwnd == nullptr) {
         return;
@@ -166,10 +166,8 @@ void SyncActivityIndicator::setTaskbarProgress(bool active)
     }
 
     if (SUCCEEDED(taskbar->HrInit())) {
-        taskbar->SetProgressState(hwnd, active ? TBPF_INDETERMINATE : TBPF_NOPROGRESS);
+        taskbar->SetProgressState(hwnd, m_active ? TBPF_INDETERMINATE : TBPF_NOPROGRESS);
     }
     taskbar->Release();
-#else
-    Q_UNUSED(active);
 #endif
 }

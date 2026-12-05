@@ -20,12 +20,12 @@ public:
     void setTrayIcon(QSystemTrayIcon *trayIcon);
     void setBaseIcon(const QIcon &icon);
     void setCopyingActive(bool active);
+    void refreshTaskbarProgress();
     void stop();
 
 private:
     void rebuildFrames();
     void applyFrame();
-    void setTaskbarProgress(bool active);
 
     QPointer<QWidget> m_window;
     QPointer<QSystemTrayIcon> m_trayIcon;

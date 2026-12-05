@@ -673,6 +673,59 @@ private slots:
         QCOMPARE(rules->item(0, 0)->checkState(), Qt::Unchecked);
     }
 
+    void syncActivityRunsThroughTrayRestoreUntilLastHostStops()
+    {
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        auto *tray = main->findChild<QSystemTrayIcon *>();
+        QVERIFY(tray);
+        const auto baseIcon = tray->icon().cacheKey();
+        QVERIFY(baseIcon != 0);
+        main->hide();
+        main->updateCopyActivityForHostState("qa", SyncWorker::Checking);
+        QCOMPARE(tray->icon().cacheKey(), baseIcon);
+        main->updateCopyActivityForHostState("qa", SyncWorker::Syncing);
+        main->updateCopyActivityForHostState("qa-second", SyncWorker::Syncing);
+        const auto firstFrame = tray->icon().cacheKey();
+        QVERIFY(firstFrame != baseIcon);
+        QTRY_VERIFY(tray->icon().cacheKey() != firstFrame);
+
+        main->updateCopyActivityForHostState("qa", SyncWorker::InSync);
+        main->m_showAction->trigger();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        const auto restoredFrame = tray->icon().cacheKey();
+        QCOMPARE(main->windowIcon().cacheKey(), restoredFrame);
+        QCOMPARE(QApplication::windowIcon().cacheKey(), baseIcon);
+        QTRY_VERIFY(tray->icon().cacheKey() != restoredFrame);
+
+#ifdef Q_OS_WIN
+        const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        const auto captureTaskbar = [&](const QString &name) {
+            HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+            QScreen *screen = QGuiApplication::primaryScreen();
+            return taskbar && screen && QDir().mkpath(screenshots)
+                && screen->grabWindow(reinterpret_cast<WId>(taskbar)).save(screenshots + '/' + name);
+        };
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(700);
+            QVERIFY(captureTaskbar("copy-taskbar-active.png"));
+        }
+#endif
+
+        main->updateCopyActivityForHostState("qa-second", SyncWorker::Stopped);
+        QCOMPARE(main->windowIcon().cacheKey(), baseIcon);
+        QCOMPARE(tray->icon().cacheKey(), baseIcon);
+        QTest::qWait(160);
+        QCOMPARE(tray->icon().cacheKey(), baseIcon);
+#ifdef Q_OS_WIN
+        if (!screenshots.isEmpty()) {
+            QVERIFY(captureTaskbar("copy-taskbar-idle.png"));
+        }
+#endif
+    }
+
     void uiMigrationAndRuleEditing()
     {
         QVERIFY(writeFile(source() + "/image/icon.png"));

@@ -722,6 +722,11 @@ bool MainWindow::event(QEvent *event)
         || event->type() == QEvent::WindowStateChange) {
         updateUpdateIndicators();
     }
+#ifdef Q_OS_WIN
+    if (event->type() == QEvent::Show) {
+        QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
+    }
+#endif
     return handled;
 }
 
@@ -763,6 +768,25 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     }
     return RoundedMainWindow::eventFilter(watched, event);
 }
+
+#ifdef Q_OS_WIN
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
+#else
+bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, long *result)
+#endif
+{
+    if (eventType == "windows_generic_MSG" && message != nullptr) {
+        static const UINT taskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+        const auto *windowMessage = static_cast<const MSG *>(message);
+        if (taskbarButtonCreated != 0 && windowMessage->message == taskbarButtonCreated) {
+            // The taskbar button can be recreated when the window returns from the tray.
+            QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
+        }
+    }
+    return RoundedMainWindow::nativeEvent(eventType, message, result);
+}
+#endif
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
