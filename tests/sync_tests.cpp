@@ -37,6 +37,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QNetworkReply>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
@@ -55,6 +56,7 @@
 #include <QSslConfiguration>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QStyleOptionViewItem>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTableWidget>
@@ -593,6 +595,84 @@ private slots:
         QCOMPARE(readFile(file), QByteArray("old"));
 #endif
     }
+    void checkableItemsSupportCellClicksAndKeyboard()
+    {
+        auto main = window({{"./image", {"png"}}});
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        auto *tabs = main->findChild<QTabWidget *>("syncTabs");
+        auto *hosts = main->findChild<QTableWidget *>("hostTable");
+        auto *rules = main->findChild<QTableWidget *>("ruleTable");
+        auto *types = main->findChild<QListWidget *>("typeList");
+        QVERIFY(tabs && hosts && rules && types);
+        QVERIFY(hosts->item(0, 0) && rules->item(0, 0) && rules->item(0, 1));
+        QVERIFY(types->count() >= 2);
+
+        const auto cellInterior = [](const QRect &rect) {
+            return QPoint(rect.right() - 2, rect.center().y());
+        };
+
+        const QRect hostCell = hosts->visualItemRect(hosts->item(0, 0));
+        QStyleOptionViewItem option;
+        option.initFrom(hosts);
+        option.rect = hostCell;
+        option.features = QStyleOptionViewItem::HasCheckIndicator;
+        option.checkState = Qt::Checked;
+        const QRect hostIndicator = hosts->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,
+                                                                  &option, hosts);
+        QCOMPARE(hostIndicator.size(), QSize(20, 20));
+        QVERIFY(hostCell.contains(hostIndicator.center()));
+        QVERIFY(!hostIndicator.contains(cellInterior(hostCell)));
+        QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, hostIndicator.center());
+        QCOMPARE(hosts->item(0, 0)->checkState(), Qt::Unchecked);
+        QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, cellInterior(hostCell));
+        QCOMPARE(hosts->item(0, 0)->checkState(), Qt::Checked);
+
+        auto *typesPage = tabs->findChild<QWidget *>("basicTab");
+        QVERIFY(typesPage);
+        tabs->setCurrentWidget(typesPage);
+        const QPoint first = cellInterior(types->visualItemRect(types->item(0)));
+        const QPoint second = cellInterior(types->visualItemRect(types->item(1)));
+        QVERIFY(types->viewport()->rect().contains(first) && types->viewport()->rect().contains(second));
+        const Qt::CheckState firstState = types->item(0)->checkState();
+        const Qt::CheckState secondState = types->item(1)->checkState();
+        QTest::mousePress(types->viewport(), Qt::LeftButton, Qt::NoModifier, first);
+        QTest::mouseRelease(types->viewport(), Qt::LeftButton, Qt::NoModifier, second);
+        QCOMPARE(types->item(0)->checkState(), firstState);
+        QCOMPARE(types->item(1)->checkState(), secondState);
+        QTest::mouseClick(types->viewport(), Qt::LeftButton, Qt::NoModifier, first);
+        QVERIFY(types->item(0)->checkState() != firstState);
+        types->setCurrentRow(0);
+        QTest::keyClick(types, Qt::Key_Space);
+        QCOMPARE(types->item(0)->checkState(), firstState);
+
+        auto *rulesPage = tabs->findChild<QWidget *>("rulesTab");
+        QVERIFY(rulesPage);
+        tabs->setCurrentWidget(rulesPage);
+        const QPoint enableCell = cellInterior(rules->visualItemRect(rules->item(0, 0)));
+        QTest::mouseClick(rules->viewport(), Qt::RightButton, Qt::NoModifier, enableCell);
+        QCOMPARE(rules->item(0, 0)->checkState(), Qt::Checked);
+        QTest::mouseClick(rules->viewport(), Qt::LeftButton, Qt::NoModifier, enableCell);
+        QCOMPARE(rules->item(0, 0)->checkState(), Qt::Unchecked);
+        QVERIFY(!ConfigManager::load(configPath()).syncRules.first().enabled);
+
+        const QPoint pathCell = rules->visualItemRect(rules->item(0, 1)).center();
+        QTest::mouseClick(rules->viewport(), Qt::LeftButton, Qt::NoModifier, pathCell);
+        bool opened = false;
+        QTimer::singleShot(0, main.get(), [&opened]() {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                opened = true;
+                dialog->reject();
+            }
+        });
+        QMouseEvent doubleClick(QEvent::MouseButtonDblClick, pathCell,
+                                Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(rules->viewport(), &doubleClick);
+        QVERIFY(opened);
+        QCOMPARE(rules->item(0, 0)->checkState(), Qt::Unchecked);
+    }
+
     void uiMigrationAndRuleEditing()
     {
         QVERIFY(writeFile(source() + "/image/icon.png"));

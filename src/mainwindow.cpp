@@ -36,6 +36,7 @@
 #include <QSysInfo>
 #include <QSystemTrayIcon>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -369,60 +370,34 @@ private:
 
 namespace
 {
-bool toggleCheckableItemIfClickedOutsideIndicator(QAbstractItemView *view, QEvent *event)
+class CheckableItemDelegate final : public QStyledItemDelegate
 {
-    if (event->type() != QEvent::MouseButtonRelease) {
-        return false;
-    }
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
 
-    const auto *mouse = static_cast<QMouseEvent *>(event);
-    if (mouse->button() != Qt::LeftButton) {
-        return false;
-    }
+    bool editorEvent(QEvent *event, QAbstractItemModel *model,
+                     const QStyleOptionViewItem &option, const QModelIndex &index) override
+    {
+        const auto flags = index.flags();
+        if (event->type() != QEvent::MouseButtonRelease
+            || !flags.testFlag(Qt::ItemIsUserCheckable) || !flags.testFlag(Qt::ItemIsEnabled)
+            || !option.state.testFlag(QStyle::State_Enabled)) {
+            return QStyledItemDelegate::editorEvent(event, model, option, index);
+        }
 
-    const QModelIndex index = view->indexAt(mouse->pos());
-    if (!index.isValid()) {
-        return false;
-    }
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const QVariant value = index.data(Qt::CheckStateRole);
+        if (mouse->button() != Qt::LeftButton || !option.rect.contains(mouse->pos()) || !value.isValid()) {
+            return QStyledItemDelegate::editorEvent(event, model, option, index);
+        }
 
-    const bool listStyle = qobject_cast<const QListView *>(view) != nullptr && index.column() == 0;
-    const bool tableEnableColumn = !listStyle && index.column() == 0;
-    if (!listStyle && !tableEnableColumn) {
-        return false;
+        const auto currentState = static_cast<Qt::CheckState>(value.toInt());
+        const auto nextState = flags.testFlag(Qt::ItemIsUserTristate)
+            ? static_cast<Qt::CheckState>((currentState + 1) % 3)
+            : (currentState == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+        return model->setData(index, nextState, Qt::CheckStateRole);
     }
-
-    if ((index.flags() & Qt::ItemIsUserCheckable) == 0) {
-        return false;
-    }
-
-    QAbstractItemModel *model = view->model();
-    QStyle *itemStyle = view->style();
-    QWidget *viewport = view->viewport();
-    if (model == nullptr || itemStyle == nullptr || viewport == nullptr) {
-        return false;
-    }
-
-    const Qt::CheckState state = static_cast<Qt::CheckState>(index.data(Qt::CheckStateRole).toInt());
-    QStyleOptionViewItem option;
-    option.initFrom(view);
-    option.rect = view->visualRect(index);
-    option.state = QStyle::State_Enabled;
-    if (view->selectionModel() != nullptr && view->selectionModel()->isSelected(index)) {
-        option.state |= QStyle::State_Selected;
-    }
-    option.checkState = state;
-    option.features = QStyleOptionViewItem::HasCheckIndicator;
-
-    const QRect indicator = itemStyle->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, view);
-    const QRect checkRect = indicator.translated(option.rect.topLeft());
-    if (checkRect.contains(mouse->pos())) {
-        return false;
-    }
-
-    const Qt::CheckState next = state == Qt::Checked ? Qt::Unchecked : Qt::Checked;
-    model->setData(index, next, Qt::CheckStateRole);
-    return true;
-}
+};
 
 class SyncTabCountBadge final : public QLabel
 {
@@ -786,23 +761,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             }
         }
     }
-    if (m_checkableItemFiltersActive && event->type() == QEvent::MouseButtonRelease) {
-        if (watched == m_hostTableViewport && m_hostTable != nullptr) {
-            if (toggleCheckableItemIfClickedOutsideIndicator(m_hostTable, event)) {
-                return true;
-            }
-        }
-        if (watched == m_ruleTableViewport && m_ruleTable != nullptr) {
-            if (toggleCheckableItemIfClickedOutsideIndicator(m_ruleTable, event)) {
-                return true;
-            }
-        }
-        if (watched == m_typeListViewport && m_typeList != nullptr) {
-            if (toggleCheckableItemIfClickedOutsideIndicator(m_typeList, event)) {
-                return true;
-            }
-        }
-    }
     return RoundedMainWindow::eventFilter(watched, event);
 }
 
@@ -981,12 +939,12 @@ void MainWindow::setupUi()
     connect(m_ui->scanHostsButton, &QPushButton::clicked, this, &MainWindow::scanNetworkHosts);
     connect(m_ui->hostnameHelpButton, &QToolButton::clicked, this, &MainWindow::showHostnameHelp);
     m_hostTable = m_ui->hostTable;
-    m_ruleTable = m_ui->ruleTable;
     const int checkableRowHeight = qMax(32, m_hostTable->fontMetrics().height() + 16);
     m_hostTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
-    if (m_ruleTable != nullptr) {
-        m_ruleTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
-    }
+    m_ui->ruleTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
+    m_hostTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_hostTable));
+    m_ui->ruleTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_ui->ruleTable));
+    m_typeList->setItemDelegate(new CheckableItemDelegate(m_typeList));
     m_releaseDirEdit->lineEdit()->setPlaceholderText("选择或输入本地 Release 目录路径...");
     m_releaseDirEdit->setToolTip("展开列表后，右键点击条目可移除历史记录，也可以选中条目后按 Delete。");
     auto *releaseHistory = m_releaseDirEdit->view();
@@ -1103,20 +1061,6 @@ void MainWindow::setupUi()
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::editingFinished, this, [this]() { onReleaseDirEditFinished(false); });
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::returnPressed, this, [this]() { onReleaseDirEditFinished(true); });
     connect(m_releaseDirEdit, QOverload<int>::of(&QComboBox::activated), this, [this]() { onReleaseDirEditFinished(true); });
-
-    if (m_hostTable != nullptr) {
-        m_hostTableViewport = m_hostTable->viewport();
-        m_hostTableViewport->installEventFilter(this);
-    }
-    if (m_ruleTable != nullptr) {
-        m_ruleTableViewport = m_ruleTable->viewport();
-        m_ruleTableViewport->installEventFilter(this);
-    }
-    if (m_typeList != nullptr) {
-        m_typeListViewport = m_typeList->viewport();
-        m_typeListViewport->installEventFilter(this);
-    }
-    m_checkableItemFiltersActive = true;
 }
 
 void MainWindow::showRemoteDebugger()

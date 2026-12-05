@@ -195,7 +195,6 @@ private:
     QElapsedTimer m_uptime;
     bool m_isOpeningShare = false;
     bool m_isRefreshingTable = false;
-    bool m_checkableItemFiltersActive = false;
     bool m_pendingSyncAfterCurrentRun = false;
     bool m_pendingShortcut = false;
     bool m_backgroundTasksPaused = false;
@@ -249,10 +248,6 @@ private:
     QLineEdit *m_hostPasswordEdit = nullptr;
 
     QTableWidget *m_hostTable = nullptr;
-    QTableWidget *m_ruleTable = nullptr;
-    QPointer<QWidget> m_hostTableViewport;
-    QPointer<QWidget> m_ruleTableViewport;
-    QPointer<QWidget> m_typeListViewport;
     QTimer *m_pollTimer = nullptr;
     RecentCopyPreview *m_copyPreview = nullptr;
 
