@@ -1391,6 +1391,19 @@ void MainWindow::showPreferences()
     ui.copyEngineCombo->addItem(QStringLiteral("FastCopy 3.63"), int(CopyEngine::FastCopy));
     ui.copyEngineCombo->setCurrentIndex(qMax(0, ui.copyEngineCombo->findData(int(m_config.copyEngine))));
     ui.testCopyTypesEdit->setText(m_config.testCopyFileTypes.join(QStringLiteral("; ")));
+    const QString customCopyDir = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy"));
+    const QString customCopyNativePath = QDir::toNativeSeparators(customCopyDir);
+    ui.testCopyDirectoryLabel->setToolTip(customCopyNativePath);
+    connect(ui.testCopyDirectoryLabel, &QLabel::linkActivated, &dialog, [&, customCopyDir, customCopyNativePath]() {
+        if (QApplication::keyboardModifiers() != Qt::ControlModifier) return;
+        const QString error = QStringLiteral("无法打开自定义组件目录：%1").arg(customCopyNativePath);
+        if (!QDir().mkpath(customCopyDir) || !QDesktopServices::openUrl(QUrl::fromLocalFile(customCopyDir))) {
+            ui.errorLabel->setText(error);
+            ui.errorLabel->show();
+        } else if (ui.errorLabel->text() == error) {
+            ui.errorLabel->hide();
+        }
+    });
     ui.checkUpdatesOnStartupCheck->setChecked(m_config.checkUpdatesOnStartup);
     ui.silentUpdateCheck->setChecked(m_config.silentUpdate);
     ui.logRetentionSpin->setValue(m_config.logRetentionDays);

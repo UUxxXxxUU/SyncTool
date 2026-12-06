@@ -638,7 +638,7 @@ private slots:
     void testCopyRoutesFilesAndRechecksOnlyChangedTargets()
     {
 #ifdef Q_OS_WIN
-        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("FastCopy/test.exe");
+        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("CustomCopy/test.exe");
         if (!QFileInfo(program).isFile())
             QSKIP("Requires the source-built test.exe companion");
 

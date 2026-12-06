@@ -92,7 +92,7 @@
      <attribute name="title"><string>按类型复制</string></attribute>
      <layout class="QVBoxLayout" name="testCopyLayout">
       <item><widget class="QLabel" name="testCopyTypesLabel">
-       <property name="text"><string>使用 test.exe 复制的文件类型</string></property>
+       <property name="text"><string>由自定义复制组件处理的文件类型</string></property>
        <property name="buddy"><cstring>testCopyTypesEdit</cstring></property>
       </widget></item>
       <item><widget class="QLineEdit" name="testCopyTypesEdit">
@@ -100,6 +100,12 @@
       </widget></item>
       <item><widget class="QLabel" name="testCopyHelpLabel">
        <property name="text"><string>用逗号、分号或空格分隔。留空时，所有文件使用常规复制引擎。</string></property>
+       <property name="wordWrap"><bool>true</bool></property>
+      </widget></item>
+      <item><widget class="QLabel" name="testCopyDirectoryLabel">
+       <property name="text"><string>将自定义复制组件放入程序目录下的 &lt;a href="custom-copy"&gt;CustomCopy&lt;/a&gt; 文件夹（Ctrl+单击打开）。</string></property>
+       <property name="textFormat"><enum>Qt::RichText</enum></property>
+       <property name="textInteractionFlags"><set>Qt::LinksAccessibleByMouse</set></property>
        <property name="wordWrap"><bool>true</bool></property>
       </widget></item>
       <item><spacer name="testCopySpacer">

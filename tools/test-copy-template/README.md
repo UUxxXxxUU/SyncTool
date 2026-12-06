@@ -1,6 +1,6 @@
 # 自定义复制组件接入指南
 
-SyncTool 的「按类型复制」通过 FastCopy 兼容命令行调用程序目录下的 `FastCopy\test.exe`。单独部署的 FastCopy 成品和按本文接入的自定义组件使用同一个入口。发行包保留普通复制引擎 `FastCopy\FastCopy.exe`，`test.exe` 走独立的部署流程。
+SyncTool 的「按类型复制」通过 FastCopy 兼容命令行调用程序目录下的 `CustomCopy\test.exe`。单独部署的 FastCopy 成品和按本文接入的自定义组件使用同一个入口。发行包保留普通复制引擎 `FastCopy\FastCopy.exe`，`test.exe` 走独立的部署流程。
 
 本目录是面向 Windows 的 C++17 源码模板。`main.cpp` 负责命令行解析、文件清单、日志和退出码，开发者在 `copy_and_verify.cpp` 中实现自己的读写、校验和时间戳处理。模板的占位函数会返回失败，便于先验证错误处理。
 
@@ -9,7 +9,7 @@ SyncTool 的「按类型复制」通过 FastCopy 兼容命令行调用程序目�
 1. 复制本目录作为独立工程。准备 Visual Studio 2022 的 C++ 桌面开发工具及 CMake，也可以用其他语言实现相同的接口。
 2. 实现 `copyAndVerify(source, destination)`。两个参数都是绝对路径，`destination` 已由框架拼成临时目录下的原文件名。直接在本进程读取源文件、覆盖临时目标并关闭写入句柄。
 3. 使用同一读取语义对源数据和写入后的目标内容做校验，例如分别计算 SHA-256。写入和校验完成后保留源文件的最后修改时间。完成上述操作后函数正常返回。任一环节失败时抛出带 UTF-8 错误描述的异常。
-4. 构建 x64 版本，先用下文的临时样本验证成功和失败路径。完成组件评审后，将成品单独部署到 `RemoteReleaseSync.exe` 同目录下的 `FastCopy\test.exe`。
+4. 构建 x64 版本，先用下文的临时样本验证成功和失败路径。完成组件评审后，将成品单独部署到 `RemoteReleaseSync.exe` 同目录下的 `CustomCopy\test.exe`。
 5. 在「偏好设置 → 按类型复制」填写扩展名，例如 `dll; pdb`，再用隔离的目标共享进行接入测试。
 
 在模板目录中运行以下命令可独立构建，产物位于 `$build\Release\test.exe`。

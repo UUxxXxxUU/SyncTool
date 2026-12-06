@@ -865,10 +865,10 @@ bool runTestCopy(SyncWorker *worker, const QString &localRoot, const QVector<Pen
                  const QString &statePath, QJsonObject *state, const QString &operationId,
                  ProcessResourceMonitor *resourceMonitor, const QString &smbServer, QString *error)
 {
-    const QString program = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("FastCopy/test.exe"));
+    const QString program = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy/test.exe"));
     const QFileInfo executable(program);
     if (!executable.isFile() || executable.isSymLink()) {
-        *error = QStringLiteral("找不到可用的复制组件，请单独部署到程序目录下的 FastCopy\\test.exe。");
+        *error = QStringLiteral("找不到可用的复制组件，请单独部署到程序目录下的 CustomCopy\\test.exe。");
         return false;
     }
     if (!QDir().mkpath(QFileInfo(statePath).absolutePath())) {
