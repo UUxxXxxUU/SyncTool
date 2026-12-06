@@ -136,26 +136,10 @@ public:
                 return;
             }
 
-            QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
-            if (screen == nullptr) {
-                screen = QGuiApplication::primaryScreen();
-            }
-            if (screen == nullptr) {
+            if (!positionNearAnchor(anchorRect())) {
                 return;
             }
-
             updateContents();
-            const QRect area = screen->availableGeometry();
-            resize(qMin(520, area.width()), qMin(300, area.height()));
-            // 紧贴悬停区域，避免移入浮窗时穿过下一行并切换到其他主机。
-            const QRect anchor = anchorRect();
-            QPoint position = m_anchor->mapToGlobal(QPoint(anchor.left(), anchor.bottom() + 1));
-            if (position.y() + height() > area.bottom() + 1) {
-                position.setY(m_anchor->mapToGlobal(anchor.topLeft()).y() - height());
-            }
-            position.setX(qBound(area.left(), position.x(), area.right() - width() + 1));
-            position.setY(qBound(area.top(), position.y(), area.bottom() - height() + 1));
-            move(position);
             QToolTip::hideText();
             show();
         });
@@ -169,6 +153,17 @@ public:
                 return;
             }
             dismiss();
+        });
+        m_repositionTimer.setSingleShot(true);
+        connect(&m_repositionTimer, &QTimer::timeout, this, [this]() {
+            const QRect anchor = anchorRect();
+            if (m_anchor == nullptr || !m_anchor->rect().intersects(anchor)) {
+                dismiss();
+                return;
+            }
+            if (!rect().contains(mapFromGlobal(QCursor::pos()))) {
+                positionNearAnchor(anchor);
+            }
         });
         parent->installEventFilter(this);
     }
@@ -186,8 +181,8 @@ public:
         table->viewport()->installEventFilter(this);
         connect(table->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { dismiss(); });
         connect(table->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this]() { dismiss(); });
-        connect(table->horizontalHeader(), &QHeaderView::sectionResized, this, [this]() { dismiss(); });
-        connect(table->verticalHeader(), &QHeaderView::sectionResized, this, [this]() { dismiss(); });
+        connect(table->horizontalHeader(), &QHeaderView::sectionResized, this, &RecentCopyPreview::tableGeometryChanged);
+        connect(table->verticalHeader(), &QHeaderView::sectionResized, this, &RecentCopyPreview::tableGeometryChanged);
     }
 
     void setRecentFiles(const QString &hostId, const QStringList &files, const QString &title)
@@ -223,6 +218,7 @@ public:
     {
         m_showTimer.stop();
         m_hideTimer.stop();
+        m_repositionTimer.stop();
         hide();
         m_anchor.clear();
         m_hostId.clear();
@@ -265,8 +261,10 @@ protected:
             } else if (event->type() == QEvent::Leave && m_detailsMode) {
                 m_showTimer.stop();
                 m_hideTimer.start();
-            } else if (event->type() == QEvent::Hide || event->type() == QEvent::Resize) {
+            } else if (event->type() == QEvent::Hide) {
                 dismiss();
+            } else if (event->type() == QEvent::Resize) {
+                tableGeometryChanged();
             }
         } else if (auto *bar = qobject_cast<QProgressBar *>(watched)) {
             if (event->type() == QEvent::Enter) {
@@ -290,11 +288,44 @@ protected:
     }
 
 private:
+    void tableGeometryChanged()
+    {
+        if (!m_detailsMode) {
+            dismiss();
+        } else if (isVisible()) {
+            m_repositionTimer.start(0);
+        }
+    }
+
+    bool positionNearAnchor(const QRect &anchor)
+    {
+        QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
+        if (screen == nullptr) {
+            screen = QGuiApplication::primaryScreen();
+        }
+        if (screen == nullptr) {
+            return false;
+        }
+
+        const QRect area = screen->availableGeometry();
+        resize(qMin(520, area.width()), qMin(300, area.height()));
+        // 紧贴悬停区域，避免移入浮窗时穿过下一行并切换到其他主机。
+        QPoint position = m_anchor->mapToGlobal(QPoint(anchor.left(), anchor.bottom() + 1));
+        if (position.y() + height() > area.bottom() + 1) {
+            position.setY(m_anchor->mapToGlobal(anchor.topLeft()).y() - height());
+        }
+        position.setX(qBound(area.left(), position.x(), area.right() - width() + 1));
+        position.setY(qBound(area.top(), position.y(), area.bottom() - height() + 1));
+        move(position);
+        return true;
+    }
+
     void beginPreview(QWidget *anchor, const QString &hostId, const QModelIndex &detailIndex = QModelIndex())
     {
         m_hideTimer.stop();
         if (m_anchor != anchor || m_hostId != hostId || m_detailIndex != detailIndex) {
             m_showTimer.stop();
+            m_repositionTimer.stop();
             hide();
             m_text->clear();
             m_anchor = anchor;
@@ -368,6 +399,7 @@ private:
     QHash<QString, QString> m_details;
     QTimer m_showTimer;
     QTimer m_hideTimer;
+    QTimer m_repositionTimer;
 };
 
 namespace
