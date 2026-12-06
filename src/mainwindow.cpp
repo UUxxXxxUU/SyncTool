@@ -1125,7 +1125,6 @@ void MainWindow::setupUi()
     connect(m_ui->exclusionsExampleButton, &QPushButton::clicked, this, &MainWindow::showExclusionsExample);
     connect(m_ui->exclusionsEdit, &QPlainTextEdit::textChanged, this, [this]() {
         m_ui->exclusionsError->hide();
-        refreshSyncTabBadges();
     });
     connect(m_typeList, &QListWidget::itemChanged, this, &MainWindow::handleTypeItemChanged);
     connect(m_ui->refreshButton, &QPushButton::clicked, this, [this]() {
@@ -1301,6 +1300,7 @@ void MainWindow::saveExclusions()
             for (const HostEntry &host : m_config.hosts) ++m_syncContextRevisions[host.id];
             refreshLastSyncTimes();
             m_ui->exclusionsEdit->setPlainText(patterns.join('\n'));
+            refreshSyncTabBadges();
             m_lastFingerprint.clear();
             Diagnostics::record("config.exclusions_saved", QString("count=%1").arg(patterns.size()));
             statusBar()->showMessage("排除规则已保存", 3000);
@@ -1536,18 +1536,14 @@ void MainWindow::refreshRuleTable()
 void MainWindow::refreshSyncTabBadges()
 {
     auto *tabBar = m_ui->syncTabs->tabBar();
-    const auto setBadge = [&](QWidget *page, int count) {
+    const auto setBadge = [&](QWidget *page, int enabled, int total) {
         const int tab = m_ui->syncTabs->indexOf(page);
         auto *previous = tabBar->tabButton(tab, QTabBar::RightSide);
-        const QString text = QString::number(count);
-        if (auto *label = qobject_cast<QLabel *>(previous); count > 0 && label && label->text() == text) return;
+        const QString text = QStringLiteral("%1/%2").arg(enabled).arg(total);
+        if (auto *label = qobject_cast<QLabel *>(previous); label && label->text() == text) return;
         if (previous) {
             tabBar->setTabButton(tab, QTabBar::RightSide, nullptr);
             previous->deleteLater();
-        }
-        if (count <= 0) {
-            tabBar->setTabToolTip(tab, {});
-            return;
         }
         auto *badge = new SyncTabCountBadge(text, tabBar, tab);
         badge->setObjectName("syncTabCountBadge");
@@ -1557,19 +1553,18 @@ void MainWindow::refreshSyncTabBadges()
         const QFontMetrics metrics = badge->fontMetrics();
         badge->setFixedSize(qMax(18, metrics.horizontalAdvance(text) + 10), qMax(18, metrics.height() + 2));
         tabBar->setTabButton(tab, QTabBar::RightSide, badge);
-        tabBar->setTabToolTip(tab, QStringLiteral("%1：%2 项").arg(tabBar->tabText(tab), text));
+        tabBar->setTabToolTip(tab, QStringLiteral("已启用 %1 项，共 %2 项").arg(enabled).arg(total));
     };
     int selected = 0;
     for (int row = 0; row < m_typeList->count(); ++row) {
         if (m_typeList->item(row)->checkState() == Qt::Checked) ++selected;
     }
-    QStringList exclusions;
-    QString error;
-    const auto entries = m_ui->exclusionsEdit->toPlainText().split(QRegularExpression("[;；\\n]"), QString::SkipEmptyParts);
-    if (!SyncPlan::normalizeExclusions(entries, &exclusions, &error)) exclusions = m_config.excludedFilePatterns;
-    setBadge(m_ui->basicTab, selected);
-    setBadge(m_ui->exclusionsTab, exclusions.size());
-    setBadge(m_ui->rulesTab, m_config.syncRules.size());
+    const int exclusions = m_config.excludedFilePatterns.size();
+    const int enabledRules = int(std::count_if(m_config.syncRules.cbegin(), m_config.syncRules.cend(),
+                                               [](const SyncRule &rule) { return rule.enabled; }));
+    setBadge(m_ui->basicTab, selected, m_typeList->count());
+    setBadge(m_ui->exclusionsTab, exclusions, exclusions);
+    setBadge(m_ui->rulesTab, enabledRules, m_config.syncRules.size());
 }
 
 void MainWindow::updateRulePreview()
