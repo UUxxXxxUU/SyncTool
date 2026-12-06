@@ -231,7 +231,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.12");
+        QApplication::setApplicationVersion("1.1.13");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -959,6 +959,50 @@ private slots:
         QCOMPARE(monitor.sample().application.workingSetBytes, qint64(-1));
 #else
         QSKIP("Requires Windows process counters");
+#endif
+    }
+
+    void networkLinksReportAdvertisedRatesAndUseSafeReference()
+    {
+        NetworkResourceSample sample;
+        QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
+        sample.interfaces.append({QStringLiteral("以太网"), 100000000, 100000000});
+        QCOMPARE(formatNetworkLink(sample.interfaces.first()), QStringLiteral("以太网 · 链路 100 Mbps（11.92 MiB/s）"));
+        QCOMPARE(sample.referenceBytesPerSecond(), 12500000.0);
+        sample.unconfirmedServers = 1;
+        QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
+        sample.unconfirmedServers = 0;
+        sample.interfaces.first().sendBitsPerSecond = 1000000000;
+        QVERIFY(formatNetworkLink(sample.interfaces.first()).contains(QStringLiteral("发送 1 Gbps")));
+        QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
+        sample.interfaces.first().sendBitsPerSecond = 100000000;
+        sample.interfaces.append({QStringLiteral("Wi-Fi"), 0, 0});
+        QCOMPARE(formatNetworkLink(sample.interfaces.last()), QStringLiteral("Wi-Fi · 链路速率未知"));
+        QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
+    }
+
+    void resourceNetworkReadsNegotiatedRateFromWindows()
+    {
+#ifdef Q_OS_WIN
+        bool hasIndex = false;
+        const int index = qEnvironmentVariableIntValue("SYNC_QA_LINK_INDEX", &hasIndex);
+        if (!hasIndex || index <= 0) QSKIP("Requires a test network interface index");
+        bool hasExpected = false;
+        const quint64 expected = qgetenv("SYNC_QA_LINK_BITS").toULongLong(&hasExpected);
+        QVERIFY(hasExpected && expected > 0);
+
+        NetworkResourceMonitor monitor;
+        monitor.m_servers.append(QStringLiteral("example.invalid"));
+        monitor.m_interfaces.insert(quint32(index));
+        monitor.m_nextRefreshMs = 1000;
+        monitor.m_smbQueryAllowed = false;
+        const auto sample = monitor.sample(monitor.m_servers, 0);
+        QCOMPARE(sample.interfaces.size(), 1);
+        QCOMPARE(sample.interfaces.first().receiveBitsPerSecond, expected);
+        QCOMPARE(sample.interfaces.first().sendBitsPerSecond, expected);
+        QCOMPARE(sample.referenceBytesPerSecond(), double(expected) / 8);
+#else
+        QSKIP("Requires Windows interface data");
 #endif
     }
 
@@ -1823,8 +1867,13 @@ private slots:
         const QString folder = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy"));
         m_openedDirectory = QUrl();
         QDesktopServices::setUrlHandler("file", this, "recordOpenedDirectory");
+        QDesktopServices::setUrlHandler("https", this, "recordOpenedDirectory");
         struct ResetUrlHandler {
-            ~ResetUrlHandler() { QDesktopServices::unsetUrlHandler("file"); }
+            ~ResetUrlHandler()
+            {
+                QDesktopServices::unsetUrlHandler("file");
+                QDesktopServices::unsetUrlHandler("https");
+            }
         } guard;
 
         QTimer::singleShot(0, this, [&]() {
@@ -1837,7 +1886,8 @@ private slots:
             auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
             auto *page = dialog->findChild<QWidget *>("testCopyTab");
             auto *label = dialog->findChild<QLabel *>("testCopyDirectoryLabel");
-            QVERIFY(tabs && page && label);
+            auto *guide = dialog->findChild<QLabel *>("customCopyGuideLabel");
+            QVERIFY(tabs && page && label && guide);
             tabs->setCurrentWidget(page);
             QApplication::processEvents();
             QCOMPARE(label->toolTip(), QDir::toNativeSeparators(folder));
@@ -1852,9 +1902,11 @@ private slots:
             QTest::keyPress(label, Qt::Key_Control);
             QTest::mouseClick(label, Qt::LeftButton, Qt::ControlModifier, linkPoint);
             QTest::keyRelease(label, Qt::Key_Control);
+            QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(folder));
+            QTest::mouseClick(guide, Qt::LeftButton, Qt::NoModifier, QPoint(12, guide->rect().center().y()));
         });
         main->showPreferences();
-        QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(folder));
+        QCOMPARE(m_openedDirectory, QUrl(QStringLiteral("https://github.com/UUxxXxxUU/SyncTool/blob/master/tools/test-copy-template/README.md")));
         QVERIFY(QFileInfo(folder).isDir());
     }
 

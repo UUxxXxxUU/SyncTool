@@ -11,12 +11,21 @@
 #include <QTimer>
 #include <QVector>
 
+struct NetworkInterfaceLink
+{
+    QString name;
+    quint64 receiveBitsPerSecond = 0;
+    quint64 sendBitsPerSecond = 0;
+};
+
 struct NetworkResourceSample
 {
     double receiveBytesPerSecond = -1;
     double sendBytesPerSecond = -1;
-    QStringList interfaceNames;
+    QVector<NetworkInterfaceLink> interfaces;
     int unconfirmedServers = 0;
+
+    double referenceBytesPerSecond() const;
 };
 
 class NetworkResourceMonitor final : public QObject
@@ -78,3 +87,4 @@ private:
 };
 
 QString formatNetworkRate(double bytesPerSecond);
+QString formatNetworkLink(const NetworkInterfaceLink &link);

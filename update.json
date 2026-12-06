@@ -1,23 +1,20 @@
 {
-  "version": "1.1.12",
-  "notes": "发行包内置由固定源码构建的 rclone，支持按类型使用自定义复制组件，并改进同步详情和标签页计数。",
+  "version": "1.1.13",
+  "notes": "资源占用面板显示实际同步网卡的当前链路速率，按类型复制设置增加 GitHub 接入指南入口。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.12",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.12/RemoteReleaseSync-1.1.12-windows-x64-setup.exe",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.13",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.13/RemoteReleaseSync-1.1.13-windows-x64-setup.exe",
   "sections": [
     {
-      "title": "复制引擎",
+      "title": "资源占用",
       "items": [
-        "发行包附带由固定源码构建的 rclone 1.76.0 和 FastCopy 3.63，以及对应源码和许可。默认使用 Windows 自带的 Robocopy。",
-        "偏好设置支持按扩展名指定自定义复制组件。组件单独部署到程序目录的 CustomCopy 文件夹，按住 Ctrl 单击设置页路径即可打开。",
-        "缺少自定义组件时，常规文件仍可复制，命中自定义配置的文件会提示失败。"
+        "显示同步所用网卡的当前链路速率。收发速率不同时分别标注，多网卡逐项显示。单网卡链路速率位于图表量程内时，可查看参考线。"
       ]
     },
     {
-      "title": "界面改进",
+      "title": "自定义复制组件",
       "items": [
-        "基本同步、排除文件和附加同步规则标签显示启用数和总数。",
-        "后台刷新调整表格列宽时，正在阅读的同步详情浮层会保留。"
+        "在偏好设置的按类型复制页可直接打开 GitHub 接入指南，查看如何实现和部署自定义复制组件。"
       ]
     }
   ]

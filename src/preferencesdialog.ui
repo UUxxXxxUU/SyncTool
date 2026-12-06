@@ -108,6 +108,13 @@
        <property name="textInteractionFlags"><set>Qt::LinksAccessibleByMouse</set></property>
        <property name="wordWrap"><bool>true</bool></property>
       </widget></item>
+      <item><widget class="QLabel" name="customCopyGuideLabel">
+       <property name="text"><string>&lt;a href="https://github.com/UUxxXxxUU/SyncTool/blob/master/tools/test-copy-template/README.md"&gt;在 GitHub 查看自定义复制组件接入指南&lt;/a&gt;</string></property>
+       <property name="textFormat"><enum>Qt::RichText</enum></property>
+       <property name="textInteractionFlags"><set>Qt::TextBrowserInteraction</set></property>
+       <property name="openExternalLinks"><bool>true</bool></property>
+       <property name="wordWrap"><bool>true</bool></property>
+      </widget></item>
       <item><spacer name="testCopySpacer">
        <property name="orientation"><enum>Qt::Vertical</enum></property>
        <property name="sizeHint" stdset="0"><size><width>0</width><height>20</height></size></property>

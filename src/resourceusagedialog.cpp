@@ -109,6 +109,11 @@ public:
         update();
     }
 
+    void setReferenceRate(double bytesPerSecond)
+    {
+        m_referenceRate = bytesPerSecond;
+    }
+
     void clearHover()
     {
         m_mouseInside = false;
@@ -169,6 +174,13 @@ protected:
 
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setClipRect(m_plot.adjusted(-1, -1, 1, 1));
+        if (m_referenceRate > 0 && m_referenceRate <= maximum) {
+            const double y = m_plot.bottom() - m_plot.height() * m_referenceRate / maximum;
+            painter.setPen(QPen(QColor("#91663b"), 1, Qt::DashLine));
+            painter.drawLine(QPointF(m_plot.left(), y), QPointF(m_plot.right(), y));
+            const double labelY = y - labelHeight >= m_plot.top() ? y - 3 : y + metrics.ascent() + 3;
+            painter.drawText(QPointF(m_plot.left() + 8, labelY), QStringLiteral("当前链路"));
+        }
         drawSeries(painter, maximum, 0, kAppColor);
         drawSeries(painter, maximum, 1, kCopyColor);
         const int hovered = indexAt(m_mousePosition);
@@ -362,6 +374,7 @@ private:
     QLabel *m_hoverLabel = nullptr;
     QRectF m_plot;
     QPoint m_mousePosition;
+    double m_referenceRate = 0;
     qint64 m_hoveredTime = -1;
     bool m_mouseInside = false;
 };
@@ -417,7 +430,7 @@ public:
         m_networkSummary->setObjectName("resourceNetworkSummary");
         m_networkSummary->setWordWrap(true);
         m_networkSummary->setTextFormat(Qt::PlainText);
-        m_networkSummary->setToolTip(QStringLiteral("各同步连接所用接口的总速率，也包含其他程序在这些接口上的流量。"));
+        m_networkSummary->setToolTip(QStringLiteral("收发速率包含其他程序在这些网卡上的流量。链路速率由 Windows 报告，可作为当前网口的参考值。"));
         layout->addWidget(m_networkSummary);
         m_networkGraph = new ResourceGraph(m_history, ResourceGraph::Metric::Network, body);
         layout->addWidget(m_networkGraph, 1);
@@ -521,17 +534,21 @@ private:
                  formatResourceBytes(usage.copyProcesses.privateBytes)));
         if (usage.smbServers.isEmpty()) {
             m_networkSummary->setText(QStringLiteral("当前无 SMB 同步"));
-        } else if (network.interfaceNames.isEmpty()) {
+        } else if (network.interfaces.isEmpty()) {
             m_networkSummary->setText(QStringLiteral("接口未确认"));
         } else {
-            const QString summary = QStringLiteral("%1    接收 %2    发送 %3")
-                .arg(network.interfaceNames.join(QStringLiteral("、")),
+            QStringList links;
+            for (const auto &link : network.interfaces)
+                links.append(formatNetworkLink(link));
+            const QString summary = QStringLiteral("%1\n接收 %2    发送 %3")
+                .arg(links.join(QLatin1Char('\n')),
                      formatNetworkRate(network.receiveBytesPerSecond), formatNetworkRate(network.sendBytesPerSecond));
             m_networkSummary->setText(network.unconfirmedServers > 0
                 ? summary + QStringLiteral("    部分链路未确认") : summary);
         }
         m_cpuGraph->refresh();
         m_memoryGraph->refresh();
+        m_networkGraph->setReferenceRate(network.referenceBytesPerSecond());
         m_networkGraph->refresh();
     }
 

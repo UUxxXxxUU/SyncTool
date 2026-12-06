@@ -1,5 +1,7 @@
 #include "networkresources.h"
 
+#include <limits>
+
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -125,6 +127,44 @@ QString formatNetworkRate(double bytesPerSecond)
     if (bytesPerSecond >= 1024.0 * 1024.0)
         return QString::number(bytesPerSecond / (1024.0 * 1024.0), 'f', 2) + QStringLiteral(" MiB/s");
     return QString::number(bytesPerSecond / 1024.0, 'f', 1) + QStringLiteral(" KiB/s");
+}
+
+namespace
+{
+bool knownLinkSpeed(quint64 bitsPerSecond)
+{
+    return bitsPerSecond > 0 && bitsPerSecond != std::numeric_limits<quint64>::max();
+}
+
+QString formatLinkSpeed(quint64 bitsPerSecond)
+{
+    if (!knownLinkSpeed(bitsPerSecond))
+        return QStringLiteral("未知");
+    const double bits = double(bitsPerSecond);
+    const QString rate = bitsPerSecond >= 1000000000
+        ? QString::number(bits / 1000000000, 'g', 4) + QStringLiteral(" Gbps")
+        : QString::number(bits / 1000000, 'g', 4) + QStringLiteral(" Mbps");
+    return QStringLiteral("%1（%2）").arg(rate, formatNetworkRate(bits / 8));
+}
+}
+
+QString formatNetworkLink(const NetworkInterfaceLink &link)
+{
+    if (!knownLinkSpeed(link.receiveBitsPerSecond) && !knownLinkSpeed(link.sendBitsPerSecond))
+        return QStringLiteral("%1 · 链路速率未知").arg(link.name);
+    if (link.receiveBitsPerSecond == link.sendBitsPerSecond)
+        return QStringLiteral("%1 · 链路 %2").arg(link.name, formatLinkSpeed(link.receiveBitsPerSecond));
+    return QStringLiteral("%1 · 链路接收 %2 / 发送 %3")
+        .arg(link.name, formatLinkSpeed(link.receiveBitsPerSecond), formatLinkSpeed(link.sendBitsPerSecond));
+}
+
+double NetworkResourceSample::referenceBytesPerSecond() const
+{
+    if (unconfirmedServers > 0 || interfaces.size() != 1)
+        return 0;
+    const auto &link = interfaces.first();
+    return knownLinkSpeed(link.receiveBitsPerSecond) && link.receiveBitsPerSecond == link.sendBitsPerSecond
+        ? double(link.receiveBitsPerSecond) / 8 : 0;
 }
 
 NetworkResourceMonitor::NetworkResourceMonitor(QObject *parent)
@@ -463,7 +503,7 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
             continue;
         }
         const QString name = QString::fromWCharArray(row.Alias);
-        result.interfaceNames.append(name.isEmpty() ? QString::number(index) : name);
+        result.interfaces.append({name.isEmpty() ? QString::number(index) : name, row.ReceiveLinkSpeed, row.TransmitLinkSpeed});
         current.insert(index, {row.InterfaceLuid.Value, row.InOctets, row.OutOctets});
     }
     if (!unavailableInterfaces.isEmpty()) {
@@ -476,7 +516,9 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
             m_nextRefreshMs = 0;
         }
     }
-    result.interfaceNames.sort();
+    std::sort(result.interfaces.begin(), result.interfaces.end(), [](const NetworkInterfaceLink &a, const NetworkInterfaceLink &b) {
+        return a.name < b.name;
+    });
     const qint64 elapsedMs = nowMs - m_previousTimeMs;
     bool valid = !current.isEmpty() && current.size() == m_interfaces.size()
         && current.size() == m_previousCounters.size() && m_previousTimeMs >= 0 && elapsedMs > 0 && elapsedMs <= 3000;
