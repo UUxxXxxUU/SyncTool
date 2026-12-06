@@ -8,6 +8,8 @@ param(
     [string]$InnoSetupDir,
     [string]$CrashpadSourceDir,
     [string]$FastCopySourceDir,
+    [string]$RcloneSourceDir,
+    [string]$RcloneGoExe,
     [string]$RuntimeNoticesDir,
     [switch]$Upload
 )
@@ -317,6 +319,13 @@ $fastCopyPackageDir = Join-Path $stageDir 'FastCopy'
 & (Join-Path $PSScriptRoot 'build-fastcopy.ps1') -MSBuildPath $msbuildPath -SourceDir $FastCopySourceDir -OutputDir $fastCopyPackageDir
 Assert-X64Binary (Join-Path $fastCopyPackageDir 'FastCopy.exe')
 Assert-File (Join-Path $fastCopyPackageDir 'FastCopy-3.63-source.zip')
+
+$rclonePackageDir = Join-Path $stageDir 'Rclone'
+& (Join-Path $PSScriptRoot 'build-rclone.ps1') -SourceDir $RcloneSourceDir -GoExe $RcloneGoExe -OutputDir $rclonePackageDir
+Assert-X64Binary (Join-Path $rclonePackageDir 'rclone.exe')
+foreach ($name in @('rclone-1.76.0-source.zip', 'COPYING', 'rclone-dependency-notices.zip', 'build-info.txt')) {
+    Assert-File (Join-Path $rclonePackageDir $name)
+}
 
 $licensesDir = Join-Path $stageDir 'LICENSES'
 New-Item -ItemType Directory -Path $licensesDir | Out-Null

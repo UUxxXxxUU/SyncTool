@@ -768,7 +768,7 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
             args->flags |= CREATE_NO_WINDOW;
         });
         worker->recordDiagnostic("sync.rclone_start", {{"run", operationId}, {"batch", i + 1},
-            {"total_batches", batches.size()}, {"files", batch.files.size()}, {"bytes", double(batch.bytes)}});
+            {"program", nativePath(program)}, {"total_batches", batches.size()}, {"files", batch.files.size()}, {"bytes", double(batch.bytes)}});
         process.start(program, arguments);
         if (!process.waitForStarted(5000)) {
             *error = QStringLiteral("无法启动 rclone：%1").arg(process.errorString());
@@ -1352,12 +1352,13 @@ void SyncWorker::process()
         QString rcloneProgram;
         if (useRclone) {
             const auto executable = QStringLiteral("rclone.exe");
-            rcloneProgram = QStandardPaths::findExecutable(executable, {QCoreApplication::applicationDirPath()});
+            const QString appDir = QCoreApplication::applicationDirPath();
+            rcloneProgram = QStandardPaths::findExecutable(executable, {QDir(appDir).filePath(QStringLiteral("Rclone")), appDir});
             if (rcloneProgram.isEmpty())
                 rcloneProgram = QStandardPaths::findExecutable(executable);
             if (rcloneProgram.isEmpty()) {
                 regularStatus = QStringLiteral("找不到 rclone");
-                regularError = QStringLiteral("请把 rclone.exe 放在 SyncTool 同一目录或加入 Windows PATH，也可在偏好设置中切回 Robocopy。");
+                regularError = QStringLiteral("请检查程序目录下的 Rclone\\rclone.exe。也可以把 rclone.exe 放在 SyncTool 同一目录或加入 Windows PATH。");
             }
         }
         QString fastCopyProgram;

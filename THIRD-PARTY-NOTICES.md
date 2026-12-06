@@ -11,7 +11,7 @@ SyncTool 主程序使用木兰宽松许可证第 2 版，见 [LICENSE](LICENSE)�
 | Crashpad | 独立崩溃报告组件，包含 mini_chromium、zlib 及 getopt。 | [Crashpad 源码及依赖](https://github.com/getsentry/crashpad/tree/e24b0f9e760e27464fe2ed30fdd7be45a27a67ad)。Crashpad 和 mini_chromium 采用 BSD 3-Clause，zlib 采用 zlib 许可。getopt 由 Gregory Pietsch 贡献并放入公有领域。 |
 | spdlog 1.15.3 与 fmt 11.2.0 | 日志及格式化。 | 见 [spdlog 许可](third_party/spdlog/LICENSE) 和 [fmt 许可](third_party/spdlog/include/spdlog/fmt/bundled/fmt.license.rst)，均随包提供。 |
 | Qt-FramelessWindow | 无边框窗口。 | [MIT](third_party/qt-frameless-window/LICENSE)。[上游固定提交](https://github.com/winsoft666/Qt-FramelessWindow/tree/326a15011a87d776a4a40f4bb395b62b15dd1e22)及本地调整见 [组件说明](third_party/qt-frameless-window/README.md)。 |
-| rclone | 用户自行放入程序目录或加入 PATH 的可选复制引擎。 | [MIT](https://github.com/rclone/rclone/blob/master/COPYING)。 |
+| rclone 1.76.0 | 可选复制引擎，通过独立的 `Rclone/rclone.exe` 调用。 | [MIT](https://github.com/rclone/rclone/blob/v1.76.0/COPYING)。发行包提供对应源码 `rclone-1.76.0-source.zip`、Go 与实际构建依赖的许可和声明 `rclone-dependency-notices.zip`，以及构建信息 `build-info.txt`。 |
 
 Microsoft Visual C++ v142 运行库依据 Microsoft 的再分发许可提供。
 
@@ -24,3 +24,7 @@ MSBuild.exe FastCopy.sln /t:FastCopy /p:Configuration=Release /p:Platform=x64 /p
 ```
 
 生成的 `x64\Release\FastCopy.exe` 可放到 SyncTool 发行包的 `FastCopy` 目录中。仓库的 [构建脚本](tools/build-fastcopy.ps1) 使用同一组编译选项。
+
+## 重建 rclone
+
+rclone 源码固定为 [e982ff36668f5130d94b4f70409babb3d964df42](https://github.com/rclone/rclone/commit/e982ff36668f5130d94b4f70409babb3d964df42)。使用 [构建脚本](tools/build-rclone.ps1) 获取固定源码并用 Go 1.27.4 构建 Windows x64 版本。已有相同提交的本地仓库时可指定 `-SourceDir`，已有相同版本的工具链时可指定 `-GoExe`。

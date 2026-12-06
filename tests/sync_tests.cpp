@@ -573,9 +573,10 @@ private slots:
     void rcloneCopiesOnlySelectedFilesAcrossDifferentRootPairs()
     {
 #ifdef Q_OS_WIN
-        if (QStandardPaths::findExecutable("rclone.exe", {QCoreApplication::applicationDirPath()}).isEmpty()
+        const QString appDir = QCoreApplication::applicationDirPath();
+        if (QStandardPaths::findExecutable("rclone.exe", {QDir(appDir).filePath("Rclone"), appDir}).isEmpty()
             && QStandardPaths::findExecutable("rclone.exe").isEmpty())
-            QSKIP("Requires a portable rclone.exe alongside the test executable or on PATH");
+            QSKIP("Requires rclone.exe in the bundled directory, alongside the executable, or on PATH");
 
         const QString destination = target() + "/Deployment";
         const QString selected = "/subdir/#中文.exe";
