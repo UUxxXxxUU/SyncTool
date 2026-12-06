@@ -343,6 +343,9 @@ foreach ($name in @('Qt5Core.dll', 'Qt5Gui.dll', 'Qt5Widgets.dll', 'Qt5Network.d
 Get-ChildItem -LiteralPath $stageDir -Recurse -File | Where-Object { $_.Extension -in @('.dll', '.exe') } | ForEach-Object {
     Assert-X64Binary $_.FullName
 }
+if (Get-ChildItem -LiteralPath $stageDir -Recurse -Force -File | Where-Object { $_.Name -ieq 'test.exe' }) {
+    throw 'The release package must not contain test.exe. Deploy that component separately.'
+}
 if (Get-ChildItem -LiteralPath $stageDir -Recurse -File -Filter 'sync_config.json') {
     throw 'The release package must not contain personal sync_config.json files.'
 }
@@ -350,7 +353,17 @@ if (Get-ChildItem -LiteralPath $stageDir -Recurse -File -Filter 'sync_config.jso
 $zipPath = Join-Path $runDir "$packageName.zip"
 $checksumPath = "$zipPath.sha256"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+$uncheckedZipPath = "$zipPath.unchecked"
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $uncheckedZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+$archive = [System.IO.Compression.ZipFile]::OpenRead($uncheckedZipPath)
+try {
+    if ($archive.Entries | Where-Object { $_.FullName -imatch '(^|[/\\])test\.exe$' }) {
+        throw 'The generated ZIP contains test.exe and cannot be released.'
+    }
+} finally {
+    $archive.Dispose()
+}
+Move-Item -LiteralPath $uncheckedZipPath -Destination $zipPath
 $checksum = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText($checksumPath, "$checksum *$packageName.zip`n", [System.Text.Encoding]::ASCII)
 Write-Host "ZIP:    $zipPath"

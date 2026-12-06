@@ -2,6 +2,7 @@
 
 #include "configmanager.h"
 #include "diagnostics.h"
+#include "syncplan.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -65,6 +66,13 @@ AppConfig ConfigManager::load(const QString &filePath)
         config.copyEngine = CopyEngine::Rclone;
     else if (copyEngine == QStringLiteral("fastcopy"))
         config.copyEngine = CopyEngine::FastCopy;
+    QStringList testCopyTypes;
+    for (const QJsonValue &value : root.value("testCopyFileTypes").toArray()) {
+        QStringList type;
+        if (value.isString() && SyncPlan::normalizeTypes(QStringList{value.toString()}, &type))
+            testCopyTypes.append(type);
+    }
+    SyncPlan::normalizeTypes(testCopyTypes, &config.testCopyFileTypes);
     config.showShortcutFeedback = root.value("showShortcutFeedback").toBool(true);
     config.startWithSystem = root.value("startWithSystem").toBool(false);
     config.checkUpdatesOnStartup = root.value("checkUpdatesOnStartup").toBool(false);
@@ -166,6 +174,9 @@ bool ConfigManager::save(const QString &filePath, const AppConfig &config, QStri
     const QString copyEngine = config.copyEngine == CopyEngine::FastCopy ? QStringLiteral("fastcopy")
         : config.copyEngine == CopyEngine::Rclone ? QStringLiteral("rclone") : QStringLiteral("robocopy");
     root.insert("copyEngine", copyEngine);
+    QStringList testCopyTypes;
+    if (!SyncPlan::normalizeTypes(config.testCopyFileTypes, &testCopyTypes, errorMessage)) return false;
+    root.insert("testCopyFileTypes", QJsonArray::fromStringList(testCopyTypes));
     root.insert("startWithSystem", config.startWithSystem);
     root.insert("checkUpdatesOnStartup", config.checkUpdatesOnStartup);
     root.insert("silentUpdate", config.silentUpdate);

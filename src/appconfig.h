@@ -63,4 +63,5 @@ struct AppConfig
     QVector<ShortcutBinding> shortcuts;
     bool showShortcutFeedback = true;
     CopyEngine copyEngine = CopyEngine::Robocopy;
+    QStringList testCopyFileTypes;
 };

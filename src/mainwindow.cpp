@@ -745,6 +745,19 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         setPasswordVisible(false);
     }
     if (m_releaseDirEdit) {
+        if (watched == m_releaseDirEdit->lineEdit() && event->type() == QEvent::MouseButtonPress) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && mouse->modifiers() == Qt::ControlModifier) {
+                const QString path = normalizePathForUi(m_releaseDirEdit->currentText());
+                const QFileInfo directory(path);
+                if (path.isEmpty() || !directory.isDir()) {
+                    statusBar()->showMessage(QStringLiteral("请输入有效的 Release 目录。"), 5000);
+                } else if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory.absoluteFilePath()))) {
+                    statusBar()->showMessage(QStringLiteral("无法打开 Release 目录：%1").arg(path), 5000);
+                }
+                return true;
+            }
+        }
         auto *history = m_releaseDirEdit->view();
         if (watched == history && event->type() == QEvent::KeyPress) {
             const auto *key = static_cast<QKeyEvent *>(event);
@@ -978,6 +991,8 @@ void MainWindow::setupUi()
     m_ui->ruleTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_ui->ruleTable));
     m_typeList->setItemDelegate(new CheckableItemDelegate(m_typeList));
     m_releaseDirEdit->lineEdit()->setPlaceholderText("选择或输入本地 Release 目录路径...");
+    m_releaseDirEdit->lineEdit()->setToolTip(QStringLiteral("Ctrl+点击打开 Release 目录"));
+    m_releaseDirEdit->lineEdit()->installEventFilter(this);
     m_releaseDirEdit->setToolTip("展开列表后，右键点击条目可移除历史记录，也可以选中条目后按 Delete。");
     auto *releaseHistory = m_releaseDirEdit->view();
     releaseHistory->installEventFilter(this);
@@ -1343,6 +1358,7 @@ void MainWindow::showPreferences()
     ui.copyEngineCombo->addItem(QStringLiteral("rclone"), int(CopyEngine::Rclone));
     ui.copyEngineCombo->addItem(QStringLiteral("FastCopy 3.63"), int(CopyEngine::FastCopy));
     ui.copyEngineCombo->setCurrentIndex(qMax(0, ui.copyEngineCombo->findData(int(m_config.copyEngine))));
+    ui.testCopyTypesEdit->setText(m_config.testCopyFileTypes.join(QStringLiteral("; ")));
     ui.checkUpdatesOnStartupCheck->setChecked(m_config.checkUpdatesOnStartup);
     ui.silentUpdateCheck->setChecked(m_config.silentUpdate);
     ui.logRetentionSpin->setValue(m_config.logRetentionDays);
@@ -1376,6 +1392,15 @@ void MainWindow::showPreferences()
         preferences.silentUpdate = ui.silentUpdateCheck->isChecked();
         preferences.logRetentionDays = ui.logRetentionSpin->value();
         QString error;
+        const auto types = ui.testCopyTypesEdit->text().split(QRegularExpression(QStringLiteral("[\\s,;，；、]+")),
+                                                             QString::SkipEmptyParts);
+        if (!SyncPlan::normalizeTypes(types, &preferences.testCopyFileTypes, &error)) {
+            ui.preferencesTabs->setCurrentWidget(ui.testCopyTab);
+            ui.testCopyTypesEdit->setFocus();
+            ui.errorLabel->setText(error);
+            ui.errorLabel->show();
+            return;
+        }
         if (!applyPreferences(preferences, &error)) {
             ui.errorLabel->setText(error);
             ui.errorLabel->show();
@@ -1400,6 +1425,7 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     next.startWithSystem = preferences.startWithSystem;
     next.scanIntervalSeconds = qBound(1, preferences.scanIntervalSeconds, 3600);
     next.copyEngine = preferences.copyEngine;
+    next.testCopyFileTypes = preferences.testCopyFileTypes;
     next.checkUpdatesOnStartup = preferences.checkUpdatesOnStartup;
     next.silentUpdate = preferences.silentUpdate;
     next.logRetentionDays = qBound(0, preferences.logRetentionDays, 365);
@@ -3306,7 +3332,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         auto *thread = new QThread(this);
         auto *worker = new SyncWorker(host, m_config.releaseDir, selectedTypes, performCopy,
                                       m_config.syncRules, nullptr, m_config.excludedFilePatterns,
-                                      m_resourceMonitor, m_config.copyEngine);
+                                      m_resourceMonitor, m_config.copyEngine, m_config.testCopyFileTypes);
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);

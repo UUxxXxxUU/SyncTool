@@ -155,7 +155,7 @@ try {
     $result.debugger_version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($debugger).FileVersion
     $firewallProfiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
     $result.firewall_profiles = @($firewallProfiles | ForEach-Object { @{ name = $_.Name; enabled = [bool]$_.Enabled } })
-    # 只放行本程序调试器的必要端口，限制为域/专用网络及本地子网，不关闭 Windows 防火墙。
+    # 保持 Windows 防火墙开启，仅允许域/专用网络的本地子网访问本程序调试器的必要端口。
     $debuggerRoot = Split-Path -Parent (Split-Path -Parent $debugger)
     foreach ($arch in @('x86', 'x64', 'ARM64')) {
         $program = Join-Path $debuggerRoot "$arch\msvsmon.exe"
@@ -223,7 +223,7 @@ try {
     }
     $profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
     if (@($profiles | Where-Object NetworkCategory -eq 'Public').Count -gt 0) {
-        $result.message += ' 注意：存在公用网络；本程序防火墙规则仅放行域/专用网络的本地子网。'
+        $result.message += ' 注意：存在公用网络。本程序的访问范围仅限域/专用网络的本地子网。'
     }
 } catch {
     $result.success = $false

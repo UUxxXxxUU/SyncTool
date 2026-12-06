@@ -75,7 +75,7 @@ Type: filesandordirs; Name: "{app}\translations"; Check: IsExistingProgramDir
 Root: HKCU; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\RuntimeExceptionHelperModules"; ValueType: none; ValueName: "{app}\crashpad_wer.dll"; Flags: uninsdeletevalue
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "sync_config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "sync_config.json,test.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"

@@ -125,12 +125,13 @@ struct Run
     QVector<int> progress;
 };
 Run runWorker(const QString &source, const QString &target, const QStringList &types,
-              const QVector<SyncRule> &rules, bool copy = true, CopyEngine engine = CopyEngine::Robocopy)
+              const QVector<SyncRule> &rules, bool copy = true, CopyEngine engine = CopyEngine::Robocopy,
+              const QStringList &testCopyTypes = {}, bool cancelOnCopy = false)
 {
     HostEntry host;
     host.id = "qa-host";
     host.sharePath = target;
-    SyncWorker worker(host, source, types, copy, rules, nullptr, {}, {}, engine);
+    SyncWorker worker(host, source, types, copy, rules, nullptr, {}, {}, engine, testCopyTypes);
     Run run;
     QObject::connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int state, int, const QString &, const QString &detail, const QString &tooltip) {
         run.state = state; run.detail = detail; run.tooltip = tooltip;
@@ -138,7 +139,10 @@ Run runWorker(const QString &source, const QString &target, const QStringList &t
     QObject::connect(&worker, &SyncWorker::copySucceeded, [&](const QString &, const QDateTime &) { ++run.success; });
     QObject::connect(&worker, &SyncWorker::finished, [&](const QString &) { ++run.finished; });
     QObject::connect(&worker, &SyncWorker::recentFilesChanged, [&](const QString &, const QStringList &files, const QString &) { run.copied = files; });
-    QObject::connect(&worker, &SyncWorker::progressChanged, [&](const QString &, int progress, const QString &) { run.progress.append(progress); });
+    QObject::connect(&worker, &SyncWorker::progressChanged, [&](const QString &, int progress, const QString &detail) {
+        run.progress.append(progress);
+        if (cancelOnCopy && detail.contains(QStringLiteral("（第"))) worker.cancel();
+    });
     worker.process();
     return run;
 }
@@ -310,6 +314,32 @@ private slots:
         QCOMPARE(types, QStringList({"png", "qm"}));
         QVERIFY(!SyncPlan::normalizeTypes({"*"}, &types, &error));
     }
+    void ctrlClickOpensCurrentReleaseDirectory()
+    {
+        auto main = window();
+        main->show();
+        auto *editor = main->m_releaseDirEdit->lineEdit();
+        const QString directory = root() + QStringLiteral("/中文 Release 目录");
+        QVERIFY(QDir().mkpath(directory));
+        main->m_releaseDirEdit->setEditText(directory);
+
+        QDesktopServices::setUrlHandler("file", this, "recordOpenedDirectory");
+        struct ResetUrlHandler {
+            ~ResetUrlHandler() { QDesktopServices::unsetUrlHandler("file"); }
+        } guard;
+        m_openedDirectory = QUrl();
+        QTest::mouseClick(editor, Qt::LeftButton);
+        QVERIFY(m_openedDirectory.isEmpty());
+        QTest::mouseClick(editor, Qt::LeftButton, Qt::ControlModifier);
+        QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(QFileInfo(directory).absoluteFilePath()));
+
+        m_openedDirectory = QUrl();
+        main->m_releaseDirEdit->setEditText(directory + QStringLiteral("/missing"));
+        QTest::mouseClick(editor, Qt::LeftButton, Qt::ControlModifier);
+        QVERIFY(m_openedDirectory.isEmpty());
+        QCOMPARE(main->statusBar()->currentMessage(), QStringLiteral("请输入有效的 Release 目录。"));
+    }
+
     void releaseHistoryRemovalPreservesCurrentDirectory()
     {
         auto main = window();
@@ -379,6 +409,8 @@ private slots:
         QCOMPARE(config.selectedFileTypes, QStringList({"exe", "dll"}));
         QVERIFY(config.syncRules.isEmpty());
         QCOMPARE(int(config.copyEngine), int(CopyEngine::Robocopy));
+        QVERIFY(config.testCopyFileTypes.isEmpty());
+        config.testCopyFileTypes = QStringList{QStringLiteral(".DLL"), QStringLiteral("dll"), QStringLiteral("PDB")};
         config.copyEngine = CopyEngine::Rclone;
         config.selectedFileTypes.clear();
         config.syncRules = {{"../Lang", {"qm"}, true}, {"./image", {}, false}};
@@ -387,6 +419,7 @@ private slots:
         const AppConfig reloaded = ConfigManager::load(configPath());
         QVERIFY(reloaded.selectedFileTypes.isEmpty());
         QCOMPARE(int(reloaded.copyEngine), int(CopyEngine::Rclone));
+        QCOMPARE(reloaded.testCopyFileTypes, QStringList({QStringLiteral("dll"), QStringLiteral("pdb")}));
         QVERIFY(reloaded.syncRules == config.syncRules);
         QCOMPARE(reloaded.hosts.first().sharePath, config.hosts.first().sharePath);
         config.copyEngine = CopyEngine::FastCopy;
@@ -596,6 +629,56 @@ private slots:
         QCOMPARE(readFile(target() + "/目录 A/keep.dll"), QByteArray("KEEP"));
         QVERIFY(!QFileInfo::exists(target() + "/目录 A/skip.txt"));
         QVERIFY(!QFileInfo::exists(target() + "/中文.dll"));
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
+    void testCopyRoutesFilesAndRechecksOnlyChangedTargets()
+    {
+#ifdef Q_OS_WIN
+        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("FastCopy/test.exe");
+        if (!QFileInfo(program).isFile())
+            QSKIP("Requires the source-built test.exe companion");
+
+        const QString destination = qEnvironmentVariable("SYNC_QA_TEST_COPY_TARGET", target());
+        const QString sourceFile = source() + "/中文.DLL";
+        const QString targetFile = destination + "/中文.DLL";
+        QVERIFY(writeFile(sourceFile, "NEW-DLL"));
+        QVERIFY(writeFile(targetFile, "OLD-DLL"));
+        QFile oldTarget(targetFile);
+        QVERIFY(oldTarget.open(QIODevice::ReadWrite));
+        QVERIFY(oldTarget.setFileTime(QFileInfo(sourceFile).lastModified(), QFileDevice::FileModificationTime));
+        oldTarget.close();
+        QVERIFY(writeFile(source() + "/regular.exe", "STANDARD"));
+        const QStringList types{"dll", "exe"};
+        const QStringList routed{"dll"};
+        const auto run = [&](bool copy = true, bool cancel = false) {
+            return runWorker(source(), destination, types, {}, copy, CopyEngine::Robocopy, routed, cancel);
+        };
+
+        QCOMPARE(run(false).state, int(SyncWorker::Mismatch));
+        const Run first = run();
+        QVERIFY2(first.state == SyncWorker::InSync, qPrintable(first.detail));
+        QCOMPARE(first.success, 1);
+        QVERIFY(std::is_sorted(first.progress.cbegin(), first.progress.cend()));
+        QCOMPARE(readFile(targetFile), QByteArray("NEW-DLL"));
+        QCOMPARE(readFile(destination + "/regular.exe"), QByteArray("STANDARD"));
+
+        const Run second = run();
+        QCOMPARE(second.state, int(SyncWorker::InSync));
+        QCOMPARE(second.success, 0);
+        QVERIFY(second.copied.isEmpty());
+
+        QVERIFY(writeFile(targetFile, "EXTERNALLY REPLACED"));
+        const Run stopped = run(true, true);
+        QCOMPARE(stopped.state, int(SyncWorker::Stopped));
+        QCOMPARE(readFile(targetFile), QByteArray("EXTERNALLY REPLACED"));
+        QVERIFY(QDir(destination).entryList({".synctool-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+        const Run retried = run();
+        QVERIFY2(retried.state == SyncWorker::InSync, qPrintable(retried.detail));
+        QCOMPARE(readFile(targetFile), QByteArray("NEW-DLL"));
+        QVERIFY(QDir(destination).entryList({".synctool-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
 #else
         QSKIP("Requires the Windows copy worker");
 #endif
@@ -1721,6 +1804,17 @@ private slots:
                 dialog->findChild<QCheckBox *>("checkUpdatesOnStartupCheck")->setChecked(true);
                 dialog->findChild<QCheckBox *>("silentUpdateCheck")->setChecked(true);
                 dialog->findChild<QSpinBox *>("intervalSpin")->setValue(17);
+                auto *testTypes = dialog->findChild<QLineEdit *>("testCopyTypesEdit");
+                auto *testTab = dialog->findChild<QWidget *>("testCopyTab");
+                if (!testTypes || !testTab) {
+                    dialog->reject();
+                    QFAIL("Missing the file type copy preferences");
+                }
+                QVERIFY(testTypes->text().isEmpty());
+                auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
+                tabs->setCurrentWidget(testTab);
+                QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("按类型复制"));
+                testTypes->setText(QStringLiteral(".DLL， dll； PDB"));
                 if (!save) {
                     QTest::qWait(400); // Startup checks must still use the old preferences.
                     QCOMPARE(readFile(configPath()), before);
@@ -1729,6 +1823,9 @@ private slots:
                 const QString screenshot = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
                 if (save && !screenshot.isEmpty()) {
                     QDir().mkpath(screenshot);
+                    QVERIFY(dialog->grab().save(screenshot + "/preferences-test-copy.png"));
+                    tabs->setCurrentIndex(0);
+                    QApplication::processEvents();
                     QVERIFY(dialog->grab().save(screenshot + "/preferences.png"));
                     if (QGuiApplication::platformName() == "windows")
                         QVERIFY(QGuiApplication::primaryScreen()->availableGeometry().contains(dialog->frameGeometry()));
@@ -1745,6 +1842,7 @@ private slots:
         const AppConfig saved = ConfigManager::load(configPath());
         QVERIFY(saved.autoSync && saved.startWithSystem && saved.checkUpdatesOnStartup && saved.silentUpdate);
         QCOMPARE(saved.scanIntervalSeconds, 17);
+        QCOMPARE(saved.testCopyFileTypes, QStringList({QStringLiteral("dll"), QStringLiteral("pdb")}));
         QCOMPARE(main->findChild<QTimer *>("pollTimer")->interval(), 17000);
         QVERIFY(main->findChild<QAction *>("autoSyncAction")->isChecked());
         QVERIFY(main->findChild<QLabel *>("settingsSummaryLabel")->text().contains("开启"));
@@ -1760,6 +1858,7 @@ private slots:
             for (const char *name : {"autoSyncCheck", "startWithSystemCheck", "checkUpdatesOnStartupCheck", "silentUpdateCheck"})
                 QVERIFY(dialog->findChild<QCheckBox *>(name)->isChecked());
             QCOMPARE(dialog->findChild<QSpinBox *>("intervalSpin")->value(), 17);
+            QCOMPARE(dialog->findChild<QLineEdit *>("testCopyTypesEdit")->text(), QStringLiteral("dll; pdb"));
             dialog->reject();
         });
         main->findChild<QAction *>("preferencesAction")->trigger();

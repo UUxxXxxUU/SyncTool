@@ -88,6 +88,26 @@
       </widget></item>
      </layout>
     </widget>
+    <widget class="QWidget" name="testCopyTab">
+     <attribute name="title"><string>按类型复制</string></attribute>
+     <layout class="QVBoxLayout" name="testCopyLayout">
+      <item><widget class="QLabel" name="testCopyTypesLabel">
+       <property name="text"><string>使用 test.exe 复制的文件类型</string></property>
+       <property name="buddy"><cstring>testCopyTypesEdit</cstring></property>
+      </widget></item>
+      <item><widget class="QLineEdit" name="testCopyTypesEdit">
+       <property name="placeholderText"><string>例如 dll、pdb</string></property>
+      </widget></item>
+      <item><widget class="QLabel" name="testCopyHelpLabel">
+       <property name="text"><string>用逗号、分号或空格分隔。留空时，所有文件使用常规复制引擎。</string></property>
+       <property name="wordWrap"><bool>true</bool></property>
+      </widget></item>
+      <item><spacer name="testCopySpacer">
+       <property name="orientation"><enum>Qt::Vertical</enum></property>
+       <property name="sizeHint" stdset="0"><size><width>0</width><height>20</height></size></property>
+      </spacer></item>
+     </layout>
+    </widget>
     <widget class="QWidget" name="shortcutsTab">
      <attribute name="title"><string>快捷键</string></attribute>
      <layout class="QVBoxLayout" name="shortcutsLayout">

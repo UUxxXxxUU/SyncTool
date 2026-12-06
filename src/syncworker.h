@@ -50,7 +50,8 @@ public:
 
     SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes, bool performCopy,
                QVector<SyncRule> rules = {}, QObject *parent = nullptr, QStringList exclusions = {},
-               std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {}, CopyEngine copyEngine = CopyEngine::Robocopy);
+               std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {}, CopyEngine copyEngine = CopyEngine::Robocopy,
+               QStringList testCopyFileTypes = {});
     void emitProgress(int percent, const QString &detail);
     void emitRecentFiles(const QStringList &files, const QString &title);
     void recordDiagnostic(const char *name, const QJsonObject &fields, bool warning = false);
@@ -99,6 +100,8 @@ private:
     QString m_parentAction;
     QElapsedTimer m_elapsed;
     int m_loggedProgress = -1;
+    int m_copyProgressStart = 0;
+    int m_copyProgressSpan = 100;
     QSet<QString> m_loggedFiles;
     struct DeferredDiagnostic { QByteArray name; QJsonObject fields; bool warning; };
     QVector<DeferredDiagnostic> m_deferredDiagnostics;
@@ -113,4 +116,5 @@ private:
     std::shared_ptr<std::atomic<bool>> m_cancelled;
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
     CopyEngine m_copyEngine;
+    QStringList m_testCopyFileTypes;
 };
