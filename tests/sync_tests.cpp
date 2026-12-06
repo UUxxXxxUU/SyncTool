@@ -16,6 +16,9 @@
 
 #include <QtTest>
 #include <QAbstractItemView>
+#include <QCursor>
+#include <QFrame>
+#include <QHeaderView>
 #include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
@@ -121,6 +124,7 @@ struct Run
     QString tooltip;
     int success = 0;
     int finished = 0;
+    int copyingStates = 0;
     QStringList copied;
     QVector<int> progress;
 };
@@ -135,6 +139,7 @@ Run runWorker(const QString &source, const QString &target, const QStringList &t
     Run run;
     QObject::connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int state, int, const QString &, const QString &detail, const QString &tooltip) {
         run.state = state; run.detail = detail; run.tooltip = tooltip;
+        if (state == SyncWorker::Syncing) ++run.copyingStates;
     });
     QObject::connect(&worker, &SyncWorker::copySucceeded, [&](const QString &, const QDateTime &) { ++run.success; });
     QObject::connect(&worker, &SyncWorker::finished, [&](const QString &) { ++run.finished; });
@@ -226,7 +231,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.11");
+        QApplication::setApplicationVersion("1.1.12");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -630,6 +635,31 @@ private slots:
         QCOMPARE(readFile(target() + "/目录 A/keep.dll"), QByteArray("KEEP"));
         QVERIFY(!QFileInfo::exists(target() + "/目录 A/skip.txt"));
         QVERIFY(!QFileInfo::exists(target() + "/中文.dll"));
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
+    void missingCustomCopyComponentOnlyBlocksRoutedFiles()
+    {
+#ifdef Q_OS_WIN
+        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("CustomCopy/test.exe");
+        if (QFileInfo::exists(program)) QSKIP("Requires a test run without the custom copy component");
+
+        QVERIFY(writeFile(source() + "/settings.ini", "NEW"));
+        QVERIFY(writeFile(target() + "/settings.ini", "OLD"));
+        const auto customOnly = runWorker(source(), target(), {"ini"}, {}, true, CopyEngine::Robocopy, {"ini"});
+        QCOMPARE(customOnly.state, int(SyncWorker::Error));
+        QCOMPARE(customOnly.copyingStates, 0);
+        QVERIFY(customOnly.detail.contains(QStringLiteral("找不到可用的复制组件")));
+        QCOMPARE(readFile(target() + "/settings.ini"), QByteArray("OLD"));
+
+        QVERIFY(writeFile(source() + "/regular.exe", "STANDARD"));
+        const auto mixed = runWorker(source(), target(), {"ini", "exe"}, {}, true, CopyEngine::Robocopy, {"ini"});
+        QCOMPARE(mixed.state, int(SyncWorker::Error));
+        QCOMPARE(mixed.copyingStates, 1);
+        QCOMPARE(readFile(target() + "/regular.exe"), QByteArray("STANDARD"));
+        QCOMPARE(readFile(target() + "/settings.ini"), QByteArray("OLD"));
 #else
         QSKIP("Requires the Windows copy worker");
 #endif
@@ -1787,6 +1817,47 @@ private slots:
         main->findChild<QAction *>("preferencesAction")->trigger();
     }
 
+    void controlClickOpensCustomCopyDirectory()
+    {
+        auto main = window();
+        const QString folder = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy"));
+        m_openedDirectory = QUrl();
+        QDesktopServices::setUrlHandler("file", this, "recordOpenedDirectory");
+        struct ResetUrlHandler {
+            ~ResetUrlHandler() { QDesktopServices::unsetUrlHandler("file"); }
+        } guard;
+
+        QTimer::singleShot(0, this, [&]() {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            struct ClosePreferences {
+                QDialog *dialog;
+                ~ClosePreferences() { dialog->reject(); }
+            } close{dialog};
+            auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
+            auto *page = dialog->findChild<QWidget *>("testCopyTab");
+            auto *label = dialog->findChild<QLabel *>("testCopyDirectoryLabel");
+            QVERIFY(tabs && page && label);
+            tabs->setCurrentWidget(page);
+            QApplication::processEvents();
+            QCOMPARE(label->toolTip(), QDir::toNativeSeparators(folder));
+
+            const QString prefix = label->text().section(QStringLiteral("<a "), 0, 0);
+            const int linkX = label->contentsRect().left() + label->fontMetrics().horizontalAdvance(prefix)
+                + label->fontMetrics().horizontalAdvance(QStringLiteral("CustomCopy")) / 2;
+            const QPoint linkPoint(linkX, label->rect().center().y());
+            QVERIFY(label->rect().contains(linkPoint));
+            QTest::mouseClick(label, Qt::LeftButton, Qt::NoModifier, linkPoint);
+            QVERIFY(m_openedDirectory.isEmpty());
+            QTest::keyPress(label, Qt::Key_Control);
+            QTest::mouseClick(label, Qt::LeftButton, Qt::ControlModifier, linkPoint);
+            QTest::keyRelease(label, Qt::Key_Control);
+        });
+        main->showPreferences();
+        QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(folder));
+        QVERIFY(QFileInfo(folder).isDir());
+    }
+
     void preferencesSaveCancelAndReload()
     {
         QVERIFY(writeFile(source() + "/app.exe", "preferences-save"));
@@ -2046,15 +2117,21 @@ private slots:
         auto *tabs = main->findChild<QTabWidget *>("syncTabs");
         auto *types = main->findChild<QListWidget *>("typeList");
         auto *exclusions = main->findChild<QPlainTextEdit *>("exclusionsEdit");
-        QVERIFY(tabs && types && exclusions);
+        auto *saveExclusions = main->findChild<QPushButton *>("applyExclusionsButton");
+        auto *rules = main->findChild<QTableWidget *>("ruleTable");
+        QVERIFY(tabs && types && exclusions && saveExclusions && rules);
         const auto badge = [tabs](const char *page) {
             const int index = tabs->indexOf(tabs->findChild<QWidget *>(page));
             const auto *label = qobject_cast<QLabel *>(tabs->tabBar()->tabButton(index, QTabBar::RightSide));
             return label ? label->text() : QString();
         };
-        QCOMPARE(badge("basicTab"), QString("1"));
-        QCOMPARE(badge("rulesTab"), QString("1"));
-        QVERIFY(badge("exclusionsTab").isEmpty());
+        QCOMPARE(badge("basicTab"), QString("1/3"));
+        QCOMPARE(badge("rulesTab"), QString("1/1"));
+        QCOMPARE(badge("exclusionsTab"), QString("0/0"));
+        rules->item(0, 0)->setCheckState(Qt::Unchecked);
+        QCOMPARE(badge("rulesTab"), QString("0/1"));
+        rules->item(0, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(badge("rulesTab"), QString("1/1"));
         main->show();
         auto *tabBar = tabs->tabBar();
         const int basic = tabs->indexOf(tabs->findChild<QWidget *>("basicTab"));
@@ -2069,11 +2146,15 @@ private slots:
         QTest::mouseClick(tabBar, Qt::LeftButton, Qt::NoModifier, badgeCenter);
         QCOMPARE(tabs->currentIndex(), basic);
         exclusions->setPlainText("*.pdb；skip.dll\n*.PDB");
-        QCOMPARE(badge("exclusionsTab"), QString("2"));
+        QCOMPARE(badge("exclusionsTab"), QString("0/0"));
+        saveExclusions->click();
+        QCOMPARE(badge("exclusionsTab"), QString("2/2"));
         QStringList patterns;
         for (int suffix = 0; suffix < 12; ++suffix) patterns.append(QString("skip%1.dll").arg(suffix));
         exclusions->setPlainText(patterns.join('\n'));
-        QCOMPARE(badge("exclusionsTab"), QString("12"));
+        QCOMPARE(badge("exclusionsTab"), QString("2/2"));
+        saveExclusions->click();
+        QCOMPARE(badge("exclusionsTab"), QString("12/12"));
         for (int tab = 0; tab < tabs->count(); ++tab) {
             auto *indicator = tabBar->tabButton(tab, QTabBar::RightSide);
             QVERIFY(indicator);
@@ -2081,9 +2162,54 @@ private slots:
             QCOMPARE(tabBar->tabRect(tab).right() - indicator->geometry().right(), 6);
         }
         exclusions->setPlainText("wrong/path");
-        QVERIFY(badge("exclusionsTab").isEmpty());
+        saveExclusions->click();
+        QCOMPARE(badge("exclusionsTab"), QString("12/12"));
         for (int row = 0; row < types->count(); ++row) types->item(row)->setCheckState(Qt::Unchecked);
-        QVERIFY(badge("basicTab").isEmpty());
+        QCOMPARE(badge("basicTab"), QString("0/3"));
+    }
+
+    void syncDetailsStayOpenWhenStatusColumnResizes()
+    {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires a real Windows cursor");
+        QVERIFY(writeFile(source() + "/preview.exe", "PREVIEW-QA"));
+        auto main = window();
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        auto *table = main->findChild<QTableWidget *>("hostTable");
+        auto *preview = main->findChild<QFrame *>("recentCopyPreview");
+        auto *pollTimer = main->findChild<QTimer *>("pollTimer");
+        QVERIFY(table && preview && pollTimer);
+        QSignalSpy polls(pollTimer, &QTimer::timeout);
+        main->handleWorkerState("qa", SyncWorker::Error, 100, QStringLiteral("按类型复制失败"),
+                                QStringLiteral("找不到可用的复制组件"), QStringLiteral("找不到可用的复制组件"));
+        QApplication::processEvents();
+        auto *viewport = table->viewport();
+        const QPoint cell = table->visualItemRect(table->item(0, 6)).center();
+        QVERIFY(viewport->rect().contains(cell));
+        const QPoint previousCursor = QCursor::pos();
+        struct RestoreCursor {
+            QPoint position;
+            ~RestoreCursor() { QCursor::setPos(position); }
+        } restore{previousCursor};
+        QCursor::setPos(viewport->mapToGlobal(cell));
+        QMouseEvent hover(QEvent::MouseMove, QPointF(cell), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &hover);
+        QTRY_VERIFY(preview->isVisible());
+
+        auto *header = table->horizontalHeader();
+        header->setSectionResizeMode(5, QHeaderView::Fixed);
+        const int width = header->sectionSize(5);
+        header->resizeSection(5, width + 16);
+        QCOMPARE(header->sectionSize(5), width + 16);
+        pollTimer->start(1000);
+        QTRY_VERIFY_WITH_TIMEOUT(polls.count() >= 2, 4000);
+        QVERIFY(preview->isVisible());
+        pollTimer->stop();
+
+        QCursor::setPos(main->mapToGlobal(QPoint(1, 1)));
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(viewport, &leave);
+        QTRY_VERIFY(!preview->isVisible());
     }
 
     void tabSwitchKeepsLayoutAndShowsExclusionExample()

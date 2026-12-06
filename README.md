@@ -103,9 +103,9 @@ gh auth login --hostname github.com
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package-release.ps1 -OpenSslDir "C:\Deps\openssl-1.0-x64\bin" -Upload
 ```
 
-脚本核对 `src/main.cpp`、`CMakeLists.txt`、`update.json` 的版本，使用 `v版本` 标签、本次提交和 `update.json` 中的更新说明创建草稿，并上传 ZIP、SHA256 文件。已有同名 Release 会报错，已有标签必须指向同一提交；不会覆盖附件或正式发布。若上传途中失败，保留本地产物，GitHub 可能已留下草稿，需在网页检查后处理再重试。
+脚本核对 `src/main.cpp`、`CMakeLists.txt`、`update.json` 的版本，使用 `v版本` 标签、本次提交和 `update.json` 中的更新说明创建草稿，并上传 ZIP、安装包及各自的 SHA-256 文件。已有同名 Release 会报错，已有标签必须指向同一提交；不会覆盖附件或正式发布。若上传途中失败，保留本地产物，GitHub 可能已留下草稿，需在网页检查后处理再重试。
 
-在未安装 Qt 的 Windows 10/11 x64 电脑中，将 ZIP 解压到有写入权限的目录，检查软件启动、HTTPS 更新检测及断网时 Ctrl 连续点击共享目录的行为。确认后打开 [GitHub Releases](https://github.com/UUxxXxxUU/SyncTool/releases)，编辑草稿并点击发布。草稿只有有权限的用户可见；公开发布完成后再更新线上 `update.json`。
+在未安装 Qt 的 Windows 10/11 x64 电脑中，将 ZIP 解压到有写入权限的目录，检查软件启动、HTTPS 更新检测及断网时 Ctrl 连续点击共享目录的行为。确认后打开 [GitHub Releases](https://github.com/UUxxXxxUU/SyncTool/releases)，编辑草稿并点击发布。草稿只有有权限的用户可见。需要在安装包公开后再更新线上清单时，使用[先标签、后更新清单的发布流程](发布操作说明.md)。
 
 ## 使用说明
 
@@ -222,10 +222,10 @@ https://raw.githubusercontent.com/UUxxXxxUU/SyncTool/master/update.json
 
 发布步骤：
 
-1. 更新 `src/main.cpp` 中 `setApplicationVersion` 的版本号，并同步修改 CMake 项目版本。
-2. 生成完整发布包，包含 EXE、Qt DLL、平台插件及与当前 Qt 配套的 HTTPS/TLS 运行库；新增功能需要 Qt Network 模块。不要打包个人 `sync_config.json`。
-3. 在 GitHub 仓库的 Releases 页面（`https://github.com/UUxxXxxUU/SyncTool/releases`）创建对应版本的发行版，填写说明并上传 ZIP；确认使用者可以访问下载页面。
-4. 发行包就绪后，将 `update.json` 的版本号、说明及 HTTPS 下载地址更新并推送到 GitHub 的 `master`。仅修改本地文件、Gitee 仓库或其他分支不会生效。
+1. 同步更新 `src/main.cpp`、`CMakeLists.txt` 和 `update.json` 的版本号，并检查更新说明及 HTTPS 下载地址。
+2. 使用打包脚本生成 ZIP、安装包和两份 SHA-256 文件，在未安装 Qt 的计算机上验证。完整包包含应用、运行库、FastCopy、rclone 和各自的许可。
+3. 如需在安装包公开后再更新线上清单，按[发布操作说明](发布操作说明.md)从已验收提交创建并推送版本标签，在 GitHub 草稿中上传四个附件。公开后核对下载及校验文件。
+4. 确认附件已公开，再推送同一提交到 GitHub 的 `master`。仅更新本地文件或其他分支不会更新客户端读取的清单。
 5. 1.0.6 及以后的版本可在程序内更新；更早的版本需要用户手动下载安装程序或 ZIP。使用 ZIP 时先通过托盘菜单“退出”关闭程序，再替换程序文件，保留自己的 `sync_config.json`。
 
 没有更新检测入口或仍使用 Gitee 更新地址的旧版，需要先手动安装一次使用 GitHub 更新地址的版本。网络失败、超时或版本信息格式错误不会被视为“当前已是最新版本”，也不会清除已经发现的新版信息；手动检查时会提示“检查更新失败”。

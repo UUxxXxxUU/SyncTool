@@ -1,23 +1,23 @@
 {
-  "version": "1.1.11",
-  "notes": "新增可切换的复制引擎、同步活动提示及资源占用面板，改善复选框操作。",
+  "version": "1.1.12",
+  "notes": "发行包内置由固定源码构建的 rclone，支持按类型使用自定义复制组件，并改进同步详情和标签页计数。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.11",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.11/RemoteReleaseSync-1.1.11-windows-x64-setup.exe",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.12",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.12/RemoteReleaseSync-1.1.12-windows-x64-setup.exe",
   "sections": [
     {
-      "title": "新增功能",
+      "title": "复制引擎",
       "items": [
-        "偏好设置可在 Robocopy、rclone 和开源 FastCopy 3.63 之间切换，默认使用 Robocopy。发行包附带 FastCopy 的独立程序、许可证和对应源码，rclone 可自行添加。",
-        "同步时，任务栏和托盘图标显示复制活动。",
-        "状态栏新增资源占用面板，展示 CPU、内存和同步所用网卡的收发趋势，支持悬停查看数值。"
+        "发行包附带由固定源码构建的 rclone 1.76.0 和 FastCopy 3.63，以及对应源码和许可。默认使用 Windows 自带的 Robocopy。",
+        "偏好设置支持按扩展名指定自定义复制组件。组件单独部署到程序目录的 CustomCopy 文件夹，按住 Ctrl 单击设置页路径即可打开。",
+        "缺少自定义组件时，常规文件仍可复制，命中自定义配置的文件会提示失败。"
       ]
     },
     {
-      "title": "体验改进",
+      "title": "界面改进",
       "items": [
-        "增大复选框的可点击区域，支持键盘切换。",
-        "同步时如果暂未确认网卡，保持资源面板打开即可自动重试识别。"
+        "基本同步、排除文件和附加同步规则标签显示启用数和总数。",
+        "后台刷新调整表格列宽时，正在阅读的同步详情浮层会保留。"
       ]
     }
   ]

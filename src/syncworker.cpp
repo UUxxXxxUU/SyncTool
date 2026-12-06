@@ -861,16 +861,10 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
     return !worker->isCancelled();
 }
 
-bool runTestCopy(SyncWorker *worker, const QString &localRoot, const QVector<PendingCopy> &copies,
+bool runTestCopy(SyncWorker *worker, const QString &program, const QString &localRoot, const QVector<PendingCopy> &copies,
                  const QString &statePath, QJsonObject *state, const QString &operationId,
                  ProcessResourceMonitor *resourceMonitor, const QString &smbServer, QString *error)
 {
-    const QString program = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy/test.exe"));
-    const QFileInfo executable(program);
-    if (!executable.isFile() || executable.isSymLink()) {
-        *error = QStringLiteral("找不到可用的复制组件，请单独部署到程序目录下的 CustomCopy\\test.exe。");
-        return false;
-    }
     if (!QDir().mkpath(QFileInfo(statePath).absolutePath())) {
         *error = QStringLiteral("无法创建 test.exe 同步记录目录。");
         return false;
@@ -1384,13 +1378,19 @@ void SyncWorker::process()
 
     QString testError;
     if (!testCopies.isEmpty() && !isCancelled()) {
-        m_copyProgressStart = regularSpan;
-        m_copyProgressSpan = 100 - regularSpan;
-        beginCopy(testEngine, testCopies.size(), summary.totalCopyBytes - regularBytes, 1);
-        if (!runTestCopy(this, localRoot, testCopies, statePath, &testCopyState,
-                         m_operationId, m_resourceMonitor.get(), smbServer, &testError)
-            && testError.isEmpty()) {
-            testError = QStringLiteral("test.exe 文件复制未完成。");
+        const QString program = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy/test.exe"));
+        const QFileInfo executable(program);
+        if (!executable.isFile() || executable.isSymLink()) {
+            testError = QStringLiteral("找不到可用的复制组件，请单独部署到程序目录下的 CustomCopy\\test.exe。");
+        } else {
+            m_copyProgressStart = regularSpan;
+            m_copyProgressSpan = 100 - regularSpan;
+            beginCopy(testEngine, testCopies.size(), summary.totalCopyBytes - regularBytes, 1);
+            if (!runTestCopy(this, program, localRoot, testCopies, statePath, &testCopyState,
+                             m_operationId, m_resourceMonitor.get(), smbServer, &testError)
+                && testError.isEmpty()) {
+                testError = QStringLiteral("test.exe 文件复制未完成。");
+            }
         }
     }
     m_copyProgressStart = 0;
