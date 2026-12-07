@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QMetaEnum>
 #include <QUuid>
 #include <QMap>
@@ -25,10 +26,12 @@
 #include <QProcessEnvironment>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <algorithm>
 #include <functional>
 #include <vector>
@@ -467,7 +470,12 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
     const QString program = useFastCopy ? fastCopyProgram : QStringLiteral("robocopy");
     const QString engine = verify ? QStringLiteral("test.exe")
         : useFastCopy ? QStringLiteral("FastCopy") : QStringLiteral("robocopy");
-    struct Batch { QString sourceDir; QString destinationDir; QVector<PendingCopy> files; };
+    struct Batch {
+        QString sourceDir;
+        QString destinationDir;
+        QVector<PendingCopy> files;
+        qint64 bytes = 0;
+    };
     QVector<Batch> batches;
     QMap<QString, QVector<PendingCopy>> groups;
     qint64 totalBytes = 0;
@@ -491,9 +499,11 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
             if (!batch.files.isEmpty() && commandLength + nameLength > 24000) {
                 batches.append(batch);
                 batch.files.clear();
+                batch.bytes = 0;
                 commandLength = batch.sourceDir.size() + batch.destinationDir.size() + 512;
             }
             batch.files.append(copy);
+            batch.bytes += copy.size;
             commandLength += nameLength;
         }
         if (!batch.files.isEmpty()) batches.append(batch);
@@ -509,17 +519,40 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
     }
     QElapsedTimer elapsed;
     elapsed.start();
-    for (int batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
-        if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
-        const Batch &batch = batches.at(batchIndex);
-        QStringList arguments;
-        QString logPath;
-        qint64 batchBytes = 0;
-        for (const PendingCopy &copy : batch.files)
-            batchBytes += copy.size;
+    const int batchLimit = verify ? 1 : qMin(batches.size(), useFastCopy ? 2 : 4);
+    const auto smallBatch = [&](const Batch &batch) {
+        return batchLimit > 1 && batch.files.size() <= 8 && batch.bytes <= 16 * 1024 * 1024;
+    };
+    // 每台主机保留原有的一批复制，额外的并发批次在所有主机之间共享。
+    static QSemaphore extraBatchSlots(3);
+    struct ActiveBatch {
+        explicit ActiveBatch(int batchIndex, QSemaphore *slot) : index(batchIndex), extraSlot(slot) {}
+        ~ActiveBatch()
+        {
+            registration.reset();
+            if (handle) CloseHandle(handle);
+        }
 
+        int index;
+        QSemaphoreReleaser extraSlot;
+        QProcess process;
+        HANDLE handle = nullptr;
+        std::unique_ptr<ProcessResourceMonitor::CopyProcessRegistration> registration;
+        QString logPath;
+        QByteArray output;
+        qint64 written = 0;
+    };
+
+    QEventLoop batchEvent;
+    QTimer checkpoint;
+    checkpoint.setSingleShot(true);
+    QObject::connect(&checkpoint, &QTimer::timeout, &batchEvent, &QEventLoop::quit);
+    std::vector<std::unique_ptr<ActiveBatch>> active;
+    const auto startBatch = [&](ActiveBatch &transfer) {
+        const Batch &batch = batches.at(transfer.index);
+        QStringList arguments;
         if (useFastCopy) {
-            QFile manifest(fastCopyFiles->filePath(QStringLiteral("%1.txt").arg(batchIndex)));
+            QFile manifest(fastCopyFiles->filePath(QStringLiteral("%1.txt").arg(transfer.index)));
             if (!manifest.open(QIODevice::WriteOnly)) {
                 *error = QStringLiteral("无法创建 FastCopy 文件清单：%1").arg(manifest.errorString());
                 return false;
@@ -534,7 +567,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
                 return false;
             }
             manifest.close();
-            logPath = fastCopyFiles->filePath(QStringLiteral("%1.log").arg(batchIndex));
+            transfer.logPath = fastCopyFiles->filePath(QStringLiteral("%1.log").arg(transfer.index));
             QString destination = nativePath(batch.destinationDir);
             if (!destination.endsWith(QLatin1Char('\\')))
                 destination += QLatin1Char('\\');
@@ -544,7 +577,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
                       << QStringLiteral("/acl=FALSE") << QStringLiteral("/stream=FALSE")
                       << QStringLiteral("/linkdest=FALSE") << QStringLiteral("/recreate=FALSE") << QStringLiteral("/postproc=FALSE")
                       << QStringLiteral("/log") << QStringLiteral("/utf8") << QStringLiteral("/filelog=FALSE")
-                      << QStringLiteral("/logfile=") + nativePath(logPath)
+                      << QStringLiteral("/logfile=") + nativePath(transfer.logPath)
                       << QStringLiteral("/srcfile_w=") + nativePath(manifest.fileName())
                       << QStringLiteral("/to=") + destination;
         } else {
@@ -552,18 +585,21 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
             for (const auto &copy : batch.files)
                 arguments.append(QFileInfo(copy.sourcePath).fileName());
             // No /S: the explicit file list is scoped to this one directory.
-            arguments << "/FFT" << "/R:0" << "/W:0" << QString("/MT:%1").arg(qMax(1, threadCount))
+            const int threads = smallBatch(batch)
+                ? qBound(1, threadCount / batchLimit, batch.files.size()) : qMax(1, threadCount);
+            arguments << "/FFT" << "/R:0" << "/W:0" << QString("/MT:%1").arg(threads)
                       << "/COPY:DAT" << "/DCOPY:DA" << "/XX" << "/FP" << "/NC" << "/NS"
                       << "/NDL" << "/NJH" << "/NJS" << "/NP";
-            if (!batch.files.isEmpty() && batchBytes / batch.files.size() >= 32 * 1024 * 1024) arguments << "/J";
+            if (!batch.files.isEmpty() && batch.bytes / batch.files.size() >= 32 * 1024 * 1024) arguments << "/J";
         }
         if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
-        QProcess process;
+        QProcess &process = transfer.process;
         process.setProcessChannelMode(QProcess::MergedChannels);
+        QObject::connect(&process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &batchEvent, &QEventLoop::quit);
         worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_start" : "sync.robocopy_start", {{"run", operationId},
-            {"batch", batchIndex + 1}, {"total_batches", batches.size()}, {"engine", engine},
+            {"batch", transfer.index + 1}, {"total_batches", batches.size()}, {"engine", engine},
             {"arguments", QJsonArray::fromStringList(arguments)},
-            {"files", batch.files.size()}, {"bytes", double(batchBytes)}});
+            {"files", batch.files.size()}, {"bytes", double(batch.bytes)}});
         process.start(program, arguments);
         if (!process.waitForStarted(5000)) {
             worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_start_failed" : "sync.robocopy_start_failed",
@@ -572,43 +608,22 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
             return false;
         }
         const qint64 processId = process.processId();
-        HANDLE handle = processId > 0
-            ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId)) : nullptr;
-        struct HandleCloser { HANDLE handle; ~HandleCloser() { if (handle) CloseHandle(handle); } } closer{handle};
-        ProcessResourceMonitor::CopyProcessRegistration resourceRegistration(
-            resourceMonitor, reinterpret_cast<quintptr>(handle), smbServer);
-        QByteArray output;
+        if (processId > 0)
+            transfer.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId));
+        transfer.registration = std::make_unique<ProcessResourceMonitor::CopyProcessRegistration>(
+            resourceMonitor, reinterpret_cast<quintptr>(transfer.handle), smbServer);
+        return true;
+    };
+
+    const auto finishBatch = [&](ActiveBatch &transfer) {
+        const Batch &batch = batches.at(transfer.index);
         const QString scope = QDir(localBase).relativeFilePath(batch.sourceDir);
-        auto progress = [&]() {
-            IO_COUNTERS counters = {};
-            const qint64 written = handle && GetProcessIoCounters(handle, &counters)
-                ? qMin(static_cast<qint64>(counters.WriteTransferCount), batchBytes) : 0;
-            const int percent = totalBytes > 0 ? static_cast<int>((completedBytes + written) * 99 / totalBytes)
-                : batchIndex * 99 / qMax(1, batches.size());
-            worker->emitProgress(qBound(0, percent, 99), QString("同步 %1（第 %2/%3 组），已复制 %4 / %5，已运行 %6 秒")
-                .arg(nativePath(scope)).arg(batchIndex + 1).arg(batches.size())
-                .arg(formatBytes(completedBytes + written), formatBytes(totalBytes)).arg(elapsed.elapsed() / 1000));
-        };
-        progress();
-        while (process.state() != QProcess::NotRunning) {
-            worker->flushDiagnostics(false);
-            if (worker->isCancelled()) {
-                process.kill();
-                process.waitForFinished(3000);
-                worker->emitRecentFiles(processed, QString("本轮处理记录（已取消，共 %1 个）").arg(processed.size()));
-                *error = "同步已被用户取消";
-                return false;
-            }
-            process.waitForFinished(200);
-            output.append(process.readAllStandardOutput());
-            if (output.size() > 65536) output = output.right(65536);
-            progress();
-        }
-        output.append(process.readAllStandardOutput());
+        const QProcess &process = transfer.process;
+        QByteArray &output = transfer.output;
         const bool failed = process.exitStatus() != QProcess::NormalExit
             || (useFastCopy ? process.exitCode() != 0 : process.exitCode() >= 8);
         if (failed && useFastCopy) {
-            QFile log(logPath);
+            QFile log(transfer.logPath);
             if (log.open(QIODevice::ReadOnly)) {
                 if (log.size() > 65536)
                     log.seek(log.size() - 65536);
@@ -617,29 +632,111 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
             const QString message = outputTail(QString::fromUtf8(output));
             *error = QStringLiteral("%1：%2 复制失败（退出码 %3）%4")
                 .arg(nativePath(scope), engine).arg(process.exitCode()).arg(message.isEmpty() ? QString() : QStringLiteral("：") + message);
-            worker->recordDiagnostic("sync.fastcopy_failed", {{"run", operationId}, {"batch", batchIndex + 1},
+            worker->recordDiagnostic("sync.fastcopy_failed", {{"run", operationId}, {"batch", transfer.index + 1},
                 {"exit", process.exitCode()}, {"output", message}}, true);
-            worker->emitRecentFiles(processed, QString("本轮处理记录（同步失败，共 %1 个）").arg(processed.size()));
             return false;
         }
         if (failed) {
             const QString processOutput = QString::fromLocal8Bit(output);
-            worker->recordDiagnostic("sync.robocopy_error_details", {{"run", operationId}, {"batch", batchIndex + 1},
+            worker->recordDiagnostic("sync.robocopy_error_details", {{"run", operationId}, {"batch", transfer.index + 1},
                 {"exit", process.exitCode()}, {"output", processOutput}, {"error", process.errorString()}}, true);
-            worker->recordDiagnostic("sync.robocopy_failed", {{"run", operationId}, {"batch", batchIndex + 1},
+            worker->recordDiagnostic("sync.robocopy_failed", {{"run", operationId}, {"batch", transfer.index + 1},
                 {"exit", process.exitCode()}, {"win32", extractRobocopyErrorCode(processOutput)}}, true);
             *error = QString("%1：%2").arg(nativePath(scope), process.exitStatus() == QProcess::NormalExit
                 ? describeRobocopyFailure(process.exitCode(), processOutput)
                 : QString("robocopy 异常退出：%1").arg(outputTail(processOutput)));
-            worker->emitRecentFiles(processed, QString("本轮处理记录（同步失败，共 %1 个）").arg(processed.size()));
             return false;
         }
         for (const PendingCopy &copy : batch.files) processed.prepend(copy.relativePath);
         worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_done" : "sync.robocopy_done",
-            {{"run", operationId}, {"batch", batchIndex + 1}, {"exit", process.exitCode()},
+            {{"run", operationId}, {"batch", transfer.index + 1}, {"exit", process.exitCode()},
             {"files", batch.files.size()}, {"elapsed_ms", double(elapsed.elapsed())}});
-        completedBytes += batchBytes;
-        worker->emitRecentFiles(processed, QString("本轮处理记录（共 %1 个，最新在前）").arg(processed.size()));
+        completedBytes += batch.bytes;
+        return true;
+    };
+
+    const auto stopActive = [&](const QString &title) {
+        for (const auto &transfer : active) {
+            if (transfer->process.state() != QProcess::NotRunning)
+                transfer->process.kill();
+        }
+        QElapsedTimer deadline;
+        deadline.start();
+        for (const auto &transfer : active) {
+            if (transfer->process.state() != QProcess::NotRunning)
+                transfer->process.waitForFinished(qMax(0, 3000 - int(deadline.elapsed())));
+        }
+        worker->emitRecentFiles(processed, title.arg(processed.size()));
+    };
+
+    int next = 0;
+    while (next < batches.size() || !active.empty()) {
+        worker->flushDiagnostics(false);
+        if (worker->isCancelled()) {
+            stopActive(QStringLiteral("本轮处理记录（已取消，共 %1 个）"));
+            *error = QStringLiteral("同步已被用户取消");
+            return false;
+        }
+
+        // 仅交错不同目标目录的小批次。大批次和自定义组件继续独占各自的复制阶段。
+        while (next < batches.size() && int(active.size()) < batchLimit) {
+            QSemaphore *slot = nullptr;
+            if (!active.empty()) {
+                const Batch &batch = batches.at(next);
+                const bool blocked = !smallBatch(batch) || std::any_of(active.cbegin(), active.cend(), [&](const auto &transfer) {
+                    const Batch &running = batches.at(transfer->index);
+                    return !smallBatch(running) || running.destinationDir.compare(batch.destinationDir, Qt::CaseInsensitive) == 0;
+                });
+                if (blocked || !extraBatchSlots.tryAcquire()) break;
+                slot = &extraBatchSlots;
+            }
+            active.push_back(std::make_unique<ActiveBatch>(next++, slot));
+            if (!startBatch(*active.back())) {
+                stopActive(QStringLiteral("本轮处理记录（同步失败，共 %1 个）"));
+                return false;
+            }
+        }
+
+        bool finished = false;
+        qint64 inFlightBytes = 0;
+        for (auto it = active.begin(); it != active.end();) {
+            ActiveBatch &transfer = **it;
+            transfer.output.append(transfer.process.readAllStandardOutput());
+            if (transfer.output.size() > 65536) transfer.output = transfer.output.right(65536);
+            if (transfer.process.state() == QProcess::NotRunning) {
+                if (!finishBatch(transfer)) {
+                    stopActive(QStringLiteral("本轮处理记录（同步失败，共 %1 个）"));
+                    return false;
+                }
+                it = active.erase(it);
+                finished = true;
+            } else {
+                IO_COUNTERS counters = {};
+                if (transfer.handle && GetProcessIoCounters(transfer.handle, &counters)) {
+                    const qint64 written = qMin(static_cast<qint64>(counters.WriteTransferCount), batches.at(transfer.index).bytes);
+                    transfer.written = qMax(transfer.written, written);
+                }
+                inFlightBytes += transfer.written;
+                ++it;
+            }
+        }
+        if (finished)
+            worker->emitRecentFiles(processed, QString("本轮处理记录（共 %1 个，最新在前）").arg(processed.size()));
+        if (active.empty()) continue;
+
+        const int first = active.front()->index;
+        const QString scope = QDir(localBase).relativeFilePath(batches.at(first).sourceDir);
+        const qint64 transferred = completedBytes + inFlightBytes;
+        const int percent = totalBytes > 0 ? int(transferred * 99 / totalBytes)
+            : (next - int(active.size())) * 99 / batches.size();
+        worker->emitProgress(qBound(0, percent, 99), QString("同步 %1（第 %2/%3 组），已复制 %4 / %5，已运行 %6 秒")
+            .arg(nativePath(scope)).arg(first + 1).arg(batches.size())
+            .arg(formatBytes(transferred), formatBytes(totalBytes)).arg(elapsed.elapsed() / 1000));
+        if (!finished && !worker->isCancelled()) {
+            checkpoint.start(100);
+            batchEvent.exec(QEventLoop::ExcludeUserInputEvents);
+            checkpoint.stop();
+        }
     }
     return !worker->isCancelled();
 }

@@ -715,6 +715,53 @@ private slots:
 #endif
     }
 
+    void robocopySmallDirectoryBatchesKeepSelection()
+    {
+#ifdef Q_OS_WIN
+        for (int index = 0; index < 12; ++index) {
+            const QString directory = QStringLiteral("/模块 %1/输出").arg(index);
+            QVERIFY(writeFile(source() + directory + QStringLiteral("/selected.dll"), QByteArray::number(index)));
+            QVERIFY(writeFile(source() + directory + QStringLiteral("/skip.txt"), "UNSELECTED"));
+        }
+        QVERIFY(writeFile(source() + "/../Lang/site.qm", "LANGUAGE"));
+        const auto result = runWorker(source(), target(), {"dll"}, {{".", {"dll"}}, {"../Lang", {"qm"}}});
+        QVERIFY2(result.state == SyncWorker::InSync, qPrintable(result.detail));
+        QCOMPARE(result.success, 1);
+        QCOMPARE(result.copied.size(), 13);
+        QVERIFY(std::is_sorted(result.progress.cbegin(), result.progress.cend()));
+        for (int index = 0; index < 12; ++index) {
+            const QString directory = QStringLiteral("/模块 %1/输出").arg(index);
+            QCOMPARE(readFile(target() + directory + QStringLiteral("/selected.dll")), QByteArray::number(index));
+            QVERIFY(!QFileInfo::exists(target() + directory + QStringLiteral("/skip.txt")));
+        }
+        QCOMPARE(readFile(target() + "/../Lang/site.qm"), QByteArray("LANGUAGE"));
+        const auto unchanged = runWorker(source(), target(), {"dll"}, {{".", {"dll"}}, {"../Lang", {"qm"}}});
+        QCOMPARE(unchanged.state, int(SyncWorker::InSync));
+        QCOMPARE(unchanged.success, 0);
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
+    void stoppingRobocopyBatchesAllowsRetry()
+    {
+#ifdef Q_OS_WIN
+        const QByteArray contents(8 * 1024 * 1024, 'p');
+        for (int index = 0; index < 8; ++index)
+            QVERIFY(writeFile(source() + QString("/module%1/app.dll").arg(index), contents));
+
+        const auto stopped = runWorker(source(), target(), {"dll"}, {}, true, CopyEngine::Robocopy, {}, true);
+        QCOMPARE(stopped.state, int(SyncWorker::Stopped));
+        QCOMPARE(stopped.success, 0);
+        const auto retried = runWorker(source(), target(), {"dll"}, {});
+        QVERIFY2(retried.state == SyncWorker::InSync, qPrintable(retried.detail));
+        for (int index = 0; index < 8; ++index)
+            QCOMPARE(readFile(target() + QString("/module%1/app.dll").arg(index)), contents);
+#else
+        QSKIP("Requires the Windows copy worker");
+#endif
+    }
+
     void commandLengthBatches()
     {
         for (int index = 0; index < 240; ++index) {
