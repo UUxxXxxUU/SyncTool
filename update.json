@@ -1,20 +1,21 @@
 {
-  "version": "1.1.13",
-  "notes": "资源占用面板显示实际同步网卡的当前链路速率，按类型复制设置增加 GitHub 接入指南入口。",
+  "version": "1.1.14",
+  "notes": "优化 Robocopy 和 FastCopy 的多目录小文件同步，并在资源占用面板显示程序内的网络收发速率。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.13",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.13/RemoteReleaseSync-1.1.13-windows-x64-setup.exe",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.14",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.14/RemoteReleaseSync-1.1.14-windows-x64-setup.exe",
   "sections": [
     {
-      "title": "资源占用",
+      "title": "复制性能",
       "items": [
-        "显示同步所用网卡的当前链路速率。收发速率不同时分别标注，多网卡逐项显示。单网卡链路速率位于图表量程内时，可查看参考线。"
+        "Robocopy 和 FastCopy 可并行处理不同目标目录的小批次，提高分散 DLL、PDB 等文件的同步效率。"
       ]
     },
     {
-      "title": "自定义复制组件",
+      "title": "资源占用",
       "items": [
-        "在偏好设置的按类型复制页可直接打开 GitHub 接入指南，查看如何实现和部署自定义复制组件。"
+        "新增程序内 HTTP 收发曲线，覆盖检查更新、下载校验文件与安装包、下载远程调试工具以及反馈请求。",
+        "相关网卡曲线覆盖共享目录检查与同步、设备扫描及远程部署中的 SMB 活动，并继续显示已确认网卡的链路速率。"
       ]
     }
   ]

@@ -13,7 +13,7 @@
 - 支持手动“立即同步”
 - 在偏好设置的「常规 → 同步 → 复制引擎」可切换 Robocopy、rclone 和 FastCopy 3.63。默认使用 Windows 自带的 Robocopy。发行包附带 FastCopy 3.63 和 rclone 1.76.0。选中 rclone 时优先使用 `Rclone/rclone.exe`。开发目录也可将 `rclone.exe` 放在 SyncTool 同目录或加入 Windows PATH。
 - 在「偏好设置 → 按类型复制」填写需要使用 `test.exe` 的扩展名。留空时，所有文件使用常规复制引擎。将单独提供的兼容组件部署到程序目录下的 `CustomCopy/test.exe`。需要开发兼容组件时，见源码仓库的[自定义复制组件接入文档](https://github.com/UUxxXxxUU/SyncTool/tree/master/tools/test-copy-template)。
-- 状态栏的「资源占用」面板可查看 SyncTool 和复制进程的 CPU、内存及同步所用 SMB 网卡的收发趋势。
+- 状态栏的「资源占用」面板可查看 SyncTool 和复制进程的 CPU、内存，以及程序内 HTTP 收发和相关网卡的总流量。下载安装包、远程调试工具等活动会显示在 HTTP 曲线上。
 - 支持轮询本地目录变化后自动同步
 - 每台主机都有独立进度条和状态颜色
 - 同一轮实际复制完成后，在屏幕上方居中显示 3 秒半透明提示；多台主机合并显示，有失败时列出对应主机。托盘运行时同样有效，提示允许鼠标穿透并保持键盘焦点。
