@@ -1,4 +1,5 @@
 #include "feedbackdialog.h"
+#include "processresources.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -118,7 +119,9 @@ QString statusText(const QString &status)
 }
 }
 
-FeedbackDialog::FeedbackDialog(QWidget *parent) : QDialog(parent)
+FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor)
+    : QDialog(parent)
+    , m_resourceMonitor(resourceMonitor)
 {
     setProperty("diagnosticsPrivate", true);
     setWindowTitle(QStringLiteral("反馈中心"));
@@ -343,6 +346,7 @@ void FeedbackDialog::request(const QString &route, const QJsonObject *payload, R
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     if (authenticated) request.setRawHeader("Authorization", "Bearer " + m_token);
     auto *reply = payload ? m_network.post(request, QJsonDocument(*payload).toJson(QJsonDocument::Compact)) : m_network.get(request);
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("反馈中心请求"));
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
@@ -613,6 +617,7 @@ void FeedbackDialog::openAttachment(const QString &attachment)
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setRawHeader("Authorization", "Bearer " + m_token);
     auto *reply = m_network.get(request);
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("加载反馈附件"));
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);

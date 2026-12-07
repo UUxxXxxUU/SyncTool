@@ -1,6 +1,7 @@
 #pragma once
 
 #include "roundedwindow.h"
+#include "processresources.h"
 #include <QHash>
 #include <QElapsedTimer>
 #include <QHostAddress>
@@ -23,7 +24,8 @@ class NetworkHostDialog : public RoundedDialog
 {
     Q_OBJECT
 public:
-    explicit NetworkHostDialog(QWidget *parent = nullptr, bool autoScan = true);
+    explicit NetworkHostDialog(QWidget *parent = nullptr, bool autoScan = true,
+                               const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor = {});
     ~NetworkHostDialog() override;
     QString selectedServer() const;
     void setConfiguredServers(const QStringList &servers);
@@ -83,6 +85,8 @@ private:
     QPushButton *m_scanButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_selectButton = nullptr;
+    std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
+    std::unique_ptr<ProcessResourceMonitor::NetworkActivity> m_scanNetworkActivity;
     QThreadPool m_pool;
     QVector<Range> m_ranges;
     QVector<Candidate> m_neighbors;

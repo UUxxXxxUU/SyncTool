@@ -2,6 +2,7 @@
 
 #include "roundedwindow.h"
 #include "appconfig.h"
+#include "processresources.h"
 #include <QPointer>
 #include <QElapsedTimer>
 #include <QUrl>
@@ -20,7 +21,8 @@ class RemoteDebugger : public RoundedDialog
 {
     Q_OBJECT
 public:
-    explicit RemoteDebugger(QWidget *parent = nullptr);
+    explicit RemoteDebugger(QWidget *parent = nullptr,
+                            const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor = {});
     ~RemoteDebugger() override;
     void setHosts(const QVector<HostEntry> &hosts, int selectedRow);
     bool isDeploying() const;
@@ -47,13 +49,15 @@ private:
     void completeRequest();
     void finishDownload(const QString &error, const QString &temporaryPath = {});
     void deploy(const QString &operation);
-    void startDeploymentProcess(const QString &scriptPath, const QByteArray &payload);
+    void startDeploymentProcess(const QString &scriptPath, const QByteArray &payload, const QString &server = {});
     void readDeploymentOutput();
     void finishDeployment();
     void updateRemoteActions();
     void setRemoteStatus(const QString &message);
 
     std::unique_ptr<Ui::RemoteDebugger> m_ui;
+    std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
+    std::unique_ptr<ProcessResourceMonitor::NetworkActivity> m_deploymentNetworkActivity;
     QNetworkAccessManager *m_network = nullptr;
     QPointer<QNetworkReply> m_reply;
     std::unique_ptr<QTemporaryFile> m_download;

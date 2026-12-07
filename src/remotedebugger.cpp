@@ -212,9 +212,10 @@ QString microsoftSignatureError(const QString &path)
 }
 }
 
-RemoteDebugger::RemoteDebugger(QWidget *parent)
+RemoteDebugger::RemoteDebugger(QWidget *parent, const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor)
     : RoundedDialog(parent)
     , m_ui(std::make_unique<Ui::RemoteDebugger>())
+    , m_resourceMonitor(resourceMonitor)
     , m_network(new QNetworkAccessManager(this))
     , m_timeout(new QTimer(this))
 {
@@ -490,11 +491,11 @@ void RemoteDebugger::deploy(const QString &operation)
     request.insert("installer", QDir::toNativeSeparators(installer));
     request.insert("bootstrap", QString::fromLatin1(bootstrap.readAll().toBase64()));
     const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
-    startDeploymentProcess(scriptFile.fileName(), payload);
+    startDeploymentProcess(scriptFile.fileName(), payload, server);
     if (isDeploying()) m_ui->stopLegacyStartupCheck->setChecked(false);
 }
 
-void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QByteArray &payload)
+void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QByteArray &payload, const QString &server)
 {
     if (m_deployment || !QDir::isAbsolutePath(scriptPath) || payload.isEmpty()) return;
     const QString powershell = qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe";
@@ -520,6 +521,10 @@ void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QBy
     m_deploymentHasResult = false;
     m_remoteContactStarted = false;
     m_deployment = new QProcess(this);
+    if (m_resourceMonitor && !server.isEmpty()) {
+        m_deploymentNetworkActivity = std::make_unique<ProcessResourceMonitor::NetworkActivity>(
+            m_resourceMonitor.get(), QStringLiteral("远程调试部署"), QStringList{server.toLower()});
+    }
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert("RRS_DEPLOY_SCRIPT", QDir::toNativeSeparators(scriptPath));
     environment.insert("RRS_DEPLOY_RUN", m_deploymentId);
@@ -605,6 +610,7 @@ void RemoteDebugger::finishDeployment()
         {"elapsed_ms", double(m_deploymentElapsed.elapsed())}}, !m_deploymentHasResult || m_deployment->exitCode() != 0);
     m_deployment->deleteLater();
     m_deployment = nullptr;
+    m_deploymentNetworkActivity.reset();
     m_deploymentDirectory.reset();
     m_deploymentErrors.clear();
     updateRemoteActions();
@@ -832,6 +838,7 @@ void RemoteDebugger::request(const QUrl &url)
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     m_reply = m_network->get(request);
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, m_reply.data(), QStringLiteral("下载远程调试工具"));
     m_reply->setReadBufferSize(1024 * 1024);
     DownloadProgress::apply(m_ui->downloadProgressBar, -1);
     m_ui->downloadProgressLabel->setText("正在连接下载服务器...");

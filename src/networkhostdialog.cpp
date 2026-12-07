@@ -181,7 +181,10 @@ QString nodeName(const QByteArray &data, quint16 id)
 }
 }
 
-NetworkHostDialog::NetworkHostDialog(QWidget *parent, bool autoScan) : RoundedDialog(parent)
+NetworkHostDialog::NetworkHostDialog(QWidget *parent, bool autoScan,
+                                     const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor)
+    : RoundedDialog(parent)
+    , m_resourceMonitor(resourceMonitor)
 {
     setWindowTitle(QStringLiteral("扫描局域网设备"));
     resize(830, 560);
@@ -304,6 +307,7 @@ void NetworkHostDialog::startScan()
     m_lookupRows.clear();
     qDeleteAll(m_nameSockets);
     m_nameSockets.clear();
+    m_scanNetworkActivity.reset();
     ++m_generation;
     m_ranges.clear();
     m_neighbors.clear();
@@ -394,6 +398,18 @@ void NetworkHostDialog::startScan()
         : QStringLiteral("未找到可扫描的网卡。"));
     Diagnostics::event("scan.start", {{"run", m_operationId}, {"action", Diagnostics::lastUserAction()},
         {"interfaces", QJsonArray::fromStringList(labels)}, {"addresses", double(m_total)}, {"ipv6_neighbors", m_neighbors.size()}});
+    if (m_resourceMonitor) {
+        QSet<quint32> interfaces;
+        for (const auto &range : qAsConst(m_ranges))
+            interfaces.insert(quint32(range.interfaceIndex));
+        for (const auto &candidate : qAsConst(m_neighbors))
+            interfaces.insert(quint32(candidate.interfaceIndex));
+        interfaces.remove(0);
+        if (!interfaces.isEmpty()) {
+            m_scanNetworkActivity = std::make_unique<ProcessResourceMonitor::NetworkActivity>(
+                m_resourceMonitor.get(), QStringLiteral("扫描设备"), QStringList(), interfaces);
+        }
+    }
     m_cancelled.store(false);
     m_scanning = true;
     m_scanButton->setEnabled(false);
@@ -594,8 +610,8 @@ void NetworkHostDialog::finishNameLookup(int row, int pendingRole)
     if (item->data(KnownNames).toStringList().isEmpty() && !item->data(DnsPending).toBool() && !item->data(NetbiosPending).toBool()) {
         item->setText(QStringLiteral("未获取（使用 IP）"));
         applyRowFilter(row);
-        updateProgress();
     }
+    updateProgress();
 }
 
 void NetworkHostDialog::setResolvedName(int row, const QString &name)
@@ -664,6 +680,8 @@ void NetworkHostDialog::applyFilters()
 
 void NetworkHostDialog::updateProgress()
 {
+    if (!m_scanning && !m_inFlight && m_lookups.isEmpty() && m_nameSockets.isEmpty())
+        m_scanNetworkActivity.reset();
     if (!m_elapsed.isValid()) {
         m_status->setText(QStringLiteral("等待扫描"));
         return;

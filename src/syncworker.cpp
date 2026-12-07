@@ -3,6 +3,7 @@
 #include "syncworker.h"
 #include "diagnostics.h"
 #include "processresources.h"
+#include "networkresources.h"
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -435,28 +436,6 @@ bool connectShare(const QString &fullPath, const QString &username, const QStrin
         }
     }
     return false;
-}
-
-QString smbServerForDestination(const QString &destination)
-{
-    QString path = QDir::fromNativeSeparators(destination);
-    if (path.size() >= 3 && path.at(1) == QLatin1Char(':') && path.at(2) == QLatin1Char('/')) {
-        const QString drive = path.left(2);
-        const QString root = QDir::toNativeSeparators(path.left(3));
-        if (GetDriveTypeW(reinterpret_cast<const wchar_t *>(root.utf16())) != DRIVE_REMOTE)
-            return {};
-        wchar_t share[1024] = {};
-        DWORD length = static_cast<DWORD>(sizeof(share) / sizeof(share[0]));
-        if (WNetGetConnectionW(reinterpret_cast<const wchar_t *>(drive.utf16()), share, &length) != NO_ERROR)
-            return {};
-        path = QDir::fromNativeSeparators(QString::fromWCharArray(share));
-    }
-    if (path.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
-        path = QStringLiteral("//") + path.mid(8);
-    if (!path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("//?/")))
-        return {};
-    const int shareSeparator = path.indexOf(QLatin1Char('/'), 2);
-    return shareSeparator > 2 ? path.mid(2, shareSeparator - 2).toLower() : QString();
 }
 
 // Copy only the planned files. Per-directory batches also support ../ rules and
@@ -1317,6 +1296,20 @@ void SyncWorker::process()
         {"types", QJsonArray::fromStringList(m_fileTypes)}, {"rules", m_rules.size()}, {"exclusions", QJsonArray::fromStringList(m_exclusions)},
         {"trigger", m_backgroundLogging ? "background_poll" : "interactive_or_startup"}});
 
+#ifdef Q_OS_WIN
+    const QString smbServer = m_resourceMonitor ? smbServerForPath(remoteRoot) : QString();
+    QStringList smbServers;
+    if (m_resourceMonitor) {
+        const QString sourceServer = smbServerForPath(localRoot);
+        if (!sourceServer.isEmpty())
+            smbServers.append(sourceServer);
+        if (!smbServer.isEmpty() && !smbServers.contains(smbServer))
+            smbServers.append(smbServer);
+    }
+    const ProcessResourceMonitor::NetworkActivity networkActivity(
+        smbServers.isEmpty() ? nullptr : m_resourceMonitor.get(), QStringLiteral("共享目录检查与同步"), smbServers);
+#endif
+
     if (localRoot.isEmpty() || !QFileInfo::exists(localRoot)) {
         finishWithError(Error, "本地目录无效", "请先配置有效的本地 release 目录");
         return;
@@ -1424,7 +1417,6 @@ void SyncWorker::process()
         : qBound(1, int(100.0 * (summary.totalCopyBytes > 0 ? double(regularBytes) / summary.totalCopyBytes
             : double(pendingCopies.size()) / (pendingCopies.size() + testCopies.size()))), 99);
 
-    const QString smbServer = m_resourceMonitor ? smbServerForDestination(remoteRoot) : QString();
     const QString testEngine = QStringLiteral("test.exe");
     m_copyAttempted = true;
     if (!m_backgroundLogging || !Diagnostics::backgroundFailure(m_diagnosticKey, diagnosticContext())) flushDiagnostics();

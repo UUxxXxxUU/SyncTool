@@ -10,6 +10,7 @@
 #include <ws2tcpip.h> // IP Helper exposes IPv6 and interface APIs after this header.
 #include <windows.h>
 #include <iphlpapi.h>
+#include <winnetwk.h>
 
 #include <QDir>
 #include <QFileInfo>
@@ -117,6 +118,28 @@ QHash<QHostAddress, QSet<quint32>> tcpSmbInterfaces()
     });
     return byRemote;
 }
+}
+
+QString smbServerForPath(const QString &directory)
+{
+    QString path = QDir::fromNativeSeparators(directory.trimmed());
+    if (path.size() >= 3 && path.at(1) == QLatin1Char(':') && path.at(2) == QLatin1Char('/')) {
+        const QString drive = path.left(2);
+        const QString root = QDir::toNativeSeparators(path.left(3));
+        if (GetDriveTypeW(reinterpret_cast<const wchar_t *>(root.utf16())) != DRIVE_REMOTE)
+            return {};
+        wchar_t share[1024] = {};
+        DWORD length = static_cast<DWORD>(sizeof(share) / sizeof(share[0]));
+        if (WNetGetConnectionW(reinterpret_cast<const wchar_t *>(drive.utf16()), share, &length) != NO_ERROR)
+            return {};
+        path = QDir::fromNativeSeparators(QString::fromWCharArray(share));
+    }
+    if (path.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
+        path = QStringLiteral("//") + path.mid(8);
+    if (!path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("//?/")))
+        return {};
+    const int shareSeparator = path.indexOf(QLatin1Char('/'), 2);
+    return shareSeparator > 2 ? path.mid(2, shareSeparator - 2).toLower() : QString();
 }
 #endif
 
@@ -458,30 +481,26 @@ void NetworkResourceMonitor::refreshInterfaces()
             unconfirmed.append(server);
         interfaces.unite(found);
     }
-    if (interfaces != m_interfaces) {
-        m_interfaces = interfaces;
-        m_previousCounters.clear();
-        m_previousTimeMs = -1;
-    }
+    m_interfaces = std::move(interfaces);
     m_unconfirmedTargets = std::move(unconfirmed);
     if (m_unconfirmedTargets.isEmpty())
         stopNameRefresh();
 }
 #endif
 
-NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers, qint64 nowMs)
+NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers, qint64 nowMs,
+                                                     const QSet<quint32> &knownInterfaces)
 {
     NetworkResourceSample result;
 #ifdef Q_OS_WIN
     if (servers != m_servers)
         setServers(servers, nowMs);
-    if (m_servers.isEmpty())
-        return result;
-    if (m_smbQueryAllowed && nowMs >= m_nextSmbQueryMs && m_smbQuery.state() == QProcess::NotRunning) {
+    if (!m_servers.isEmpty() && m_smbQueryAllowed && nowMs >= m_nextSmbQueryMs
+        && m_smbQuery.state() == QProcess::NotRunning) {
         m_nextSmbQueryMs = nowMs + kSmbQueryIntervalMs;
         startSmbQuery();
     }
-    if (nowMs >= m_nextRefreshMs) {
+    if (!m_servers.isEmpty() && nowMs >= m_nextRefreshMs) {
         m_nextRefreshMs = nowMs + kInterfaceRefreshMs;
         refreshInterfaces();
     }
@@ -495,7 +514,8 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
     result.unconfirmedServers = static_cast<int>(m_unconfirmedTargets.size());
     QMap<quint32, InterfaceCounters> current;
     QSet<quint32> unavailableInterfaces;
-    for (quint32 index : m_interfaces) {
+    const QSet<quint32> interfaces = m_interfaces | knownInterfaces;
+    for (quint32 index : interfaces) {
         MIB_IF_ROW2 row{};
         if (!readActiveInterface(index, row)) {
             ++result.unconfirmedServers;
@@ -520,7 +540,7 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
         return a.name < b.name;
     });
     const qint64 elapsedMs = nowMs - m_previousTimeMs;
-    bool valid = !current.isEmpty() && current.size() == m_interfaces.size()
+    bool valid = !current.isEmpty() && current.size() == interfaces.size()
         && current.size() == m_previousCounters.size() && m_previousTimeMs >= 0 && elapsedMs > 0 && elapsedMs <= 3000;
     double received = 0;
     double sent = 0;
@@ -543,6 +563,7 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
 #else
     Q_UNUSED(servers);
     Q_UNUSED(nowMs);
+    Q_UNUSED(knownInterfaces);
 #endif
     return result;
 }

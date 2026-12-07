@@ -34,7 +34,8 @@ public:
     explicit NetworkResourceMonitor(QObject *parent = nullptr);
     ~NetworkResourceMonitor() override;
 
-    NetworkResourceSample sample(const QStringList &servers, qint64 nowMs);
+    NetworkResourceSample sample(const QStringList &servers, qint64 nowMs,
+                                 const QSet<quint32> &knownInterfaces = {});
     void reset();
 
 private:
@@ -86,5 +87,8 @@ private:
 #endif
 };
 
+#ifdef Q_OS_WIN
+QString smbServerForPath(const QString &directory);
+#endif
 QString formatNetworkRate(double bytesPerSecond);
 QString formatNetworkLink(const NetworkInterfaceLink &link);

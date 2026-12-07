@@ -8,6 +8,7 @@
 #include "remotedebugger.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
+#include "networkresources.h"
 #include "processresources.h"
 #include "resourceusagedialog.h"
 #include "syncworker.h"
@@ -1059,7 +1060,7 @@ void MainWindow::setupUi()
     connect(m_ui->checkUpdatesAction, &QAction::triggered, this, &MainWindow::checkForUpdates);
     auto *feedbackAction = m_ui->helpMenu->addAction(QStringLiteral("反馈问题 / 提需求"));
     feedbackAction->setObjectName(QStringLiteral("feedbackCenterAction"));
-    auto *feedback = new FeedbackDialog(this);
+    auto *feedback = new FeedbackDialog(this, m_resourceMonitor);
     connect(feedback, &FeedbackDialog::unreadChanged, feedbackAction, [feedbackAction](int unread) {
         feedbackAction->setText(unread > 0 ? QStringLiteral("反馈问题 / 提需求（%1）").arg(unread)
                                           : QStringLiteral("反馈问题 / 提需求"));
@@ -1151,7 +1152,7 @@ void MainWindow::showRemoteDebugger()
 {
     if (m_isClosing) return;
     if (!m_remoteDebugger) {
-        m_remoteDebugger = new RemoteDebugger(this);
+        m_remoteDebugger = new RemoteDebugger(this, m_resourceMonitor);
         connect(m_remoteDebugger, &RemoteDebugger::downloadFinished, this, [this](const QString &path, const QString &error) {
             if (error.isEmpty()) showNotice("远程调试器下载完成", QString("安装包已保存到“下载”：\n%1").arg(path), false);
             else showNotice("远程调试器下载失败", error, true);
@@ -1190,7 +1191,7 @@ void MainWindow::setPasswordVisible(bool visible)
 
 void MainWindow::scanNetworkHosts()
 {
-    NetworkHostDialog dialog(this);
+    NetworkHostDialog dialog(this, true, m_resourceMonitor);
     QStringList configuredServers;
     for (const auto &host : m_config.hosts) {
         const QString path = normalizePathForUi(host.sharePath);
@@ -1777,6 +1778,7 @@ void MainWindow::requestUpdateInfo(bool useRawFallback)
     request.setRawHeader("Accept", useRawFallback ? "application/json" : "application/vnd.github+json");
     request.setRawHeader("User-Agent", "RemoteReleaseSync");
     QNetworkReply *reply = m_updateNetworkManager->get(request);
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("检查更新"));
     m_updateReply = reply;
 
     // Qt 5.12 没有请求超时接口，用单次定时器中止迟迟未完成的请求。
@@ -2122,6 +2124,7 @@ void MainWindow::requestInstallerChecksum()
 {
     const QUrl checksumUrl(m_installerDownloadUrl.toString() + ".sha256");
     QNetworkReply *reply = m_updateNetworkManager->get(makeDownloadRequest(checksumUrl));
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("下载校验文件"));
     m_installerReply = reply;
     setUpdateDialogStatus("正在连接校验文件服务器...", -1);
     connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 received, qint64 total) {
@@ -2183,6 +2186,7 @@ void MainWindow::requestInstallerFile(const QString &expectedSha256)
     m_installerHash.reset(new QCryptographicHash(QCryptographicHash::Sha256));
 
     QNetworkReply *reply = m_updateNetworkManager->get(makeDownloadRequest(m_installerDownloadUrl));
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("下载安装包"));
     m_installerReply = reply;
     setUpdateDialogStatus("正在连接安装包下载服务器...", -1);
 
@@ -3284,7 +3288,15 @@ QString MainWindow::currentLocalFingerprint() const
         const QListWidgetItem *item = m_typeList->item(index);
         if (item->checkState() == Qt::Checked) selectedTypes.append(normalizedExtension(item->text()));
     }
-    return SyncPlan::fingerprint(m_releaseDirEdit->currentText(), selectedTypes, m_config.syncRules, m_config.excludedFilePatterns);
+    const QString releaseDir = m_releaseDirEdit->currentText();
+#ifdef Q_OS_WIN
+    const QString server = m_resourceUsageDialog && m_resourceUsageDialog->isVisible() && !m_resourceUsageDialog->isMinimized()
+        ? smbServerForPath(releaseDir) : QString();
+    const ProcessResourceMonitor::NetworkActivity networkActivity(
+        server.isEmpty() ? nullptr : m_resourceMonitor.get(), QStringLiteral("检查 Release 目录变化"),
+        server.isEmpty() ? QStringList() : QStringList{server});
+#endif
+    return SyncPlan::fingerprint(releaseDir, selectedTypes, m_config.syncRules, m_config.excludedFilePatterns);
 }
 QString MainWindow::normalizedExtension(const QString &value) const
 {

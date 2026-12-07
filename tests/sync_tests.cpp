@@ -65,6 +65,8 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTableWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QVBoxLayout>
@@ -567,13 +569,35 @@ private slots:
     {
         QVERIFY(writeFile(source() + "/app.exe", "UNC-EXE"));
         QVERIFY(writeFile(source() + "/../Lang/中文.qm", "UNC-LANG"));
-        QString unc = target();
-        const QString drive = unc.left(1);
-        unc = "//localhost/" + drive + "$" + unc.mid(2);
+        QString destination = target();
+        QString server = QStringLiteral("localhost");
+        QString unc = "//localhost/" + destination.left(1) + "$" + destination.mid(2);
+        std::unique_ptr<QTemporaryDir> remoteFixture;
+        const QString share = QDir::fromNativeSeparators(qEnvironmentVariable("SYNC_QA_COPY_SHARE"));
+        if (!share.isEmpty()) {
+            const auto parts = share.split('/', QString::SkipEmptyParts);
+            QVERIFY(share.startsWith("//") && parts.size() >= 2 && QDir(share).exists());
+            remoteFixture = std::make_unique<QTemporaryDir>(QDir(share).filePath("SyncTool-merge-XXXXXX"));
+            QVERIFY(remoteFixture->isValid());
+            server = parts.first().toLower();
+            unc = destination = remoteFixture->filePath("Release");
+            QVERIFY(QDir().mkpath(unc));
+        }
         const Run run = runWorker(source(), unc, {"exe"}, {{"../Lang", {"qm"}}});
         QVERIFY2(run.state == SyncWorker::InSync, qPrintable(run.detail));
-        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("UNC-EXE"));
-        QCOMPARE(readFile(target() + "/../Lang/中文.qm"), QByteArray("UNC-LANG"));
+        QCOMPARE(readFile(destination + "/app.exe"), QByteArray("UNC-EXE"));
+        QCOMPARE(readFile(destination + "/../Lang/中文.qm"), QByteArray("UNC-LANG"));
+#ifdef Q_OS_WIN
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        main->showResourceUsage();
+        main->m_releaseDirEdit->setCurrentText(unc);
+        QVERIFY(!main->currentLocalFingerprint().startsWith("error:"));
+        const auto sample = main->m_resourceMonitor->sample();
+        QCOMPARE(sample.smbServers, QStringList{server});
+        QVERIFY(sample.networkActivities.contains(QStringLiteral("检查 Release 目录变化")));
+#endif
     }
     void rcloneCopiesOnlySelectedFilesAcrossDifferentRootPairs()
     {
@@ -1009,6 +1033,67 @@ private slots:
 #endif
     }
 
+    void httpResourceSamplesKeepProgressAcrossReopeningAndCompletion()
+    {
+        const auto monitor = std::make_shared<ProcessResourceMonitor>();
+        PendingDownloadReply first(nullptr);
+        ProcessResourceMonitor::trackReply(monitor, &first, QStringLiteral("download"));
+        emit first.downloadProgress(100, 200);
+        emit first.uploadProgress(80, 200);
+        QVERIFY(monitor->sample().httpActivities.isEmpty());
+
+        monitor->start();
+        QCOMPARE(monitor->sample().httpActivities, QStringList{QStringLiteral("download")});
+        emit first.downloadProgress(140, 200);
+        emit first.downloadProgress(140, 200);
+        emit first.uploadProgress(110, 200);
+        emit first.downloadProgress(0, 180);
+        emit first.downloadProgress(20, 180);
+        emit first.finished();
+
+        {
+            PendingDownloadReply second(nullptr);
+            ProcessResourceMonitor::trackReply(monitor, &second, QStringLiteral("feedback"));
+            emit second.downloadProgress(30, 30);
+        }
+        QTest::qWait(10);
+        const auto traffic = monitor->sample();
+        QCOMPARE(traffic.httpActivities, (QStringList{QStringLiteral("download"), QStringLiteral("feedback")}));
+        QVERIFY(traffic.httpReceiveBytesPerSecond > 0.0 && traffic.httpSendBytesPerSecond > 0.0);
+        QVERIFY(qAbs(traffic.httpReceiveBytesPerSecond / traffic.httpSendBytesPerSecond - 3.0) < 1e-9);
+        const auto idle = monitor->sample();
+        QVERIFY(idle.httpActivities.isEmpty());
+        QCOMPARE(idle.httpReceiveBytesPerSecond, -1.0);
+
+        PendingDownloadReply active(nullptr);
+        ProcessResourceMonitor::trackReply(monitor, &active, QStringLiteral("active"));
+        emit active.downloadProgress(200, 400);
+        monitor->stop();
+        emit active.downloadProgress(300, 400);
+        monitor->start();
+        QTest::qWait(10);
+        const auto reopened = monitor->sample();
+        QCOMPARE(reopened.httpActivities, QStringList{QStringLiteral("active")});
+        QCOMPARE(reopened.httpReceiveBytesPerSecond, 0.0);
+    }
+
+    void networkActivitiesReportTargetsWithoutACopyProcess()
+    {
+        ProcessResourceMonitor monitor;
+        ProcessResourceMonitor::NetworkActivity share(&monitor, QStringLiteral("share"), {QStringLiteral("example.invalid")});
+        monitor.start();
+        {
+            ProcessResourceMonitor::NetworkActivity scan(&monitor, QStringLiteral("scan"), {}, {21, 42});
+            const auto sample = monitor.sample();
+            QCOMPARE(sample.networkActivities, (QStringList{QStringLiteral("scan"), QStringLiteral("share")}));
+            QCOMPARE(sample.smbServers, QStringList{QStringLiteral("example.invalid")});
+            QCOMPARE(sample.networkInterfaces, (QSet<quint32>{21, 42}));
+            QCOMPARE(sample.copyProcessCount, 0);
+        }
+        QVERIFY(!monitor.sample().networkInterfaces.isEmpty());
+        QVERIFY(monitor.sample().networkInterfaces.isEmpty());
+    }
+
     void networkLinksReportAdvertisedRatesAndUseSafeReference()
     {
         NetworkResourceSample sample;
@@ -1038,12 +1123,22 @@ private slots:
         const quint64 expected = qgetenv("SYNC_QA_LINK_BITS").toULongLong(&hasExpected);
         QVERIFY(hasExpected && expected > 0);
 
+        const QSet<quint32> interfaceIndexes{quint32(index)};
+        NetworkResourceMonitor direct;
+        const auto directLink = direct.sample({}, 0, interfaceIndexes);
+        QCOMPARE(directLink.interfaces.size(), 1);
+        QCOMPARE(directLink.interfaces.first().receiveBitsPerSecond, expected);
+        QCOMPARE(directLink.receiveBytesPerSecond, -1.0);
+        QVERIFY(direct.sample({}, 1000, interfaceIndexes).receiveBytesPerSecond >= 0.0);
+        QCOMPARE(direct.m_smbQuery.state(), QProcess::NotRunning);
+        QVERIFY(direct.sample({}, 2000).interfaces.isEmpty());
+
         NetworkResourceMonitor monitor;
         monitor.m_servers.append(QStringLiteral("example.invalid"));
         monitor.m_interfaces.insert(quint32(index));
         monitor.m_nextRefreshMs = 1000;
         monitor.m_smbQueryAllowed = false;
-        const auto sample = monitor.sample(monitor.m_servers, 0);
+        const auto sample = monitor.sample(monitor.m_servers, 0, interfaceIndexes);
         QCOMPARE(sample.interfaces.size(), 1);
         QCOMPARE(sample.interfaces.first().receiveBitsPerSecond, expected);
         QCOMPARE(sample.interfaces.first().sendBitsPerSecond, expected);
@@ -1137,7 +1232,8 @@ private slots:
         auto *timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
         QVERIFY(network && graph && timer);
         QVERIFY(dialog->findChild<QWidget *>("resourceNetworkGraph"));
-        QCOMPARE(network->text(), QStringLiteral("当前无 SMB 同步"));
+        QCOMPARE(network->text(), QStringLiteral("当前无网卡监测任务"));
+        QVERIFY(dialog->findChild<QWidget *>("resourceHttpGraph"));
         QSignalSpy samples(timer, &QTimer::timeout);
         QTRY_VERIFY(samples.count() > 0);
         QVERIFY(!graph->grab().isNull());
@@ -1155,6 +1251,78 @@ private slots:
         QVERIFY(hoverText.contains(QStringLiteral("SyncTool")));
         QVERIFY(hoverText.contains(QStringLiteral("复制进程")));
         QVERIFY(hoverText.contains(QRegularExpression(QStringLiteral("\\d{2}:\\d{2}:\\d{2}"))));
+#else
+        QSKIP("Requires the Windows resource panel");
+#endif
+    }
+
+    void installerDownloadAppearsInResourcePanelWithoutSmb()
+    {
+#ifdef Q_OS_WIN
+        QTcpServer server;
+        server.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray block(64 * 1024, 'x');
+        const QByteArray payload = block + block + block;
+        const QByteArray checksum = QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex() + '\n';
+        QPointer<QTcpSocket> download;
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
+                    return;
+                const QByteArray request = socket->readAll();
+                const bool checksumRequest = request.startsWith("GET /setup.exe.sha256 ");
+                const QByteArray body = checksumRequest ? checksum : block;
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                              + QByteArray::number(checksumRequest ? checksum.size() : payload.size()) + "\r\n\r\n" + body);
+                if (checksumRequest)
+                    socket->disconnectFromHost();
+                else
+                    download = socket;
+            });
+        });
+
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->m_config.silentUpdate = false;
+        main->m_updateNetworkManager = new QNetworkAccessManager(main.get());
+        main->m_updateNetworkManager->setProxy(QNetworkProxy::NoProxy);
+        main->m_installerDownloadVersion = QStringLiteral("qa-") + QFileInfo(m_temp->path()).fileName();
+        main->m_installerDownloadUrl = QUrl(QStringLiteral("http://127.0.0.1:%1/setup.exe").arg(server.serverPort()));
+        main->show();
+        main->showResourceUsage();
+        QPointer<QDialog> panel = main->m_resourceUsageDialog;
+        QVERIFY(panel);
+        auto *http = panel->findChild<QLabel *>("resourceHttpSummary");
+        QVERIFY(http);
+        main->requestInstallerChecksum();
+        QTRY_VERIFY(download);
+        QTRY_VERIFY(main->m_installerFile && main->m_installerFile->size() == block.size());
+        QTRY_VERIFY(http->text().contains(QStringLiteral("下载校验文件")));
+        panel->close();
+        QTRY_VERIFY(panel.isNull());
+
+        main->showResourceUsage();
+        panel = main->m_resourceUsageDialog;
+        QVERIFY(panel);
+        http = panel->findChild<QLabel *>("resourceHttpSummary");
+        auto *nic = panel->findChild<QLabel *>("resourceNetworkSummary");
+        QVERIFY(http && nic);
+        QVERIFY(http->text().contains(QStringLiteral("下载安装包")));
+        QCOMPARE(nic->text(), QStringLiteral("当前无网卡监测任务"));
+
+        // Qt may coalesce the first progress signal when the headers and body arrive together.
+        QTest::qWait(150);
+        QCOMPARE(download->write(block), qint64(block.size()));
+        QTRY_VERIFY(http->text().contains(QRegularExpression(QStringLiteral("接收 [1-9]\\d*(?:\\.\\d+)? (?:KiB|MiB)/s"))));
+        QCOMPARE(download->write(block), qint64(block.size()));
+        download->disconnectFromHost();
+        QTRY_VERIFY(!main->m_readyInstallerPath.isEmpty());
+        const QByteArray downloaded = readFile(main->m_readyInstallerPath);
+        QVERIFY(QFile::remove(main->m_readyInstallerPath));
+        QCOMPARE(downloaded, payload);
+        QTRY_COMPARE(http->text(), QStringLiteral("当前无 HTTP 请求"));
 #else
         QSKIP("Requires the Windows resource panel");
 #endif
@@ -3746,7 +3914,28 @@ private slots:
     void microsoftDebuggerDownload()
     {
         if (!qEnvironmentVariableIsSet("SYNC_QA_REMOTE_DOWNLOAD")) QSKIP("Requires live Microsoft network and Windows Downloads folder");
-        RemoteDebugger dialog;
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        main->showResourceUsage();
+        main->showRemoteDebugger();
+        QVERIFY(main->m_remoteDebugger && main->m_resourceUsageDialog);
+        auto &dialog = *main->m_remoteDebugger;
+        disconnect(&dialog, &RemoteDebugger::downloadFinished, main.get(), nullptr);
+        auto *summary = main->m_resourceUsageDialog->findChild<QLabel *>("resourceHttpSummary");
+        auto *sampling = main->m_resourceUsageDialog->findChild<QTimer *>("resourceSamplingTimer");
+        QVERIFY(summary && sampling && sampling->isActive());
+        QString measuredNetwork;
+        const QRegularExpression receiveRate(QStringLiteral("接收 [1-9]\\d*(?:\\.\\d+)? (?:KiB|MiB)/s"));
+        const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        connect(sampling, &QTimer::timeout, &dialog, [&]() {
+            const QString text = summary->text();
+            if (!measuredNetwork.isEmpty() || !text.contains(QStringLiteral("下载远程调试工具"))
+                || !text.contains(receiveRate)) return;
+            measuredNetwork = text.simplified();
+            if (!screenshots.isEmpty())
+                main->m_resourceUsageDialog->grab().save(screenshots + "/debugger-network.png");
+        });
         const QString requested = qEnvironmentVariable("SYNC_QA_REMOTE_VERSION");
         if (!requested.isEmpty()) {
             auto *versions = dialog.findChild<QComboBox *>("debuggerVersion");
@@ -3759,7 +3948,6 @@ private slots:
         auto *progress = dialog.findChild<QLabel *>("downloadProgressLabel");
         auto *area = dialog.findChild<QWidget *>("downloadProgressArea");
         QVERIFY(bar && progress && area && area->isHidden());
-        const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
         QTimer progressCapture;
         bool progressCaptured = false;
         if (!screenshots.isEmpty()) {
@@ -3796,6 +3984,8 @@ private slots:
         const QString retained = qEnvironmentVariable("SYNC_QA_REMOTE_INSTALLER_COPY");
         if (!retained.isEmpty()) QVERIFY(QFile::copy(path, retained));
         QVERIFY(QFile::remove(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!measuredNetwork.isEmpty(), 3000);
+        qInfo().noquote() << measuredNetwork;
     }
 };
 

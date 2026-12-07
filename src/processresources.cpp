@@ -2,7 +2,9 @@
 #include "processresources.h"
 
 #include <QMutexLocker>
+#include <QNetworkReply>
 #include <QSet>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -74,8 +76,14 @@ QString formatResourceCpuPercent(double percent)
 
 void ProcessResourceMonitor::start()
 {
-#ifdef Q_OS_WIN
     QMutexLocker lock(&m_mutex);
+    m_recentNetworkTargets = {};
+    m_recentHttpActivities.clear();
+    m_receivedBytes = 0;
+    m_sentBytes = 0;
+    m_lastNetworkSampleNs = 0;
+    m_clock.start();
+#ifdef Q_OS_WIN
     m_logicalProcessors = qMax(1, static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
     m_lastSampleNs = -1;
     m_appCpuTime = -1;
@@ -84,17 +92,104 @@ void ProcessResourceMonitor::start()
     m_recentSmbServers.clear();
     for (CopyProcess &process : m_copyProcesses)
         process.cpuTime = -1;
-    m_clock.start();
 #endif
 }
 
 void ProcessResourceMonitor::stop()
 {
-#ifdef Q_OS_WIN
     QMutexLocker lock(&m_mutex);
     m_clock.invalidate();
+    m_recentNetworkTargets = {};
+    m_recentHttpActivities.clear();
+#ifdef Q_OS_WIN
     m_recentSmbServers.clear();
 #endif
+}
+
+void ProcessResourceMonitor::NetworkTargets::merge(const NetworkTargets &other)
+{
+    labels.unite(other.labels);
+    smbServers.unite(other.smbServers);
+    interfaces.unite(other.interfaces);
+}
+
+ProcessResourceMonitor::NetworkActivity::NetworkActivity(ProcessResourceMonitor *monitor,
+                                                         const QString &label,
+                                                         const QStringList &smbServers,
+                                                         const QSet<quint32> &interfaces)
+    : m_monitor(monitor)
+{
+    if (!m_monitor || label.isEmpty())
+        return;
+    QMutexLocker lock(&m_monitor->m_mutex);
+    m_monitor->m_networkActivities.insert(this, {{label},
+        QSet<QString>::fromList(smbServers), interfaces});
+}
+
+ProcessResourceMonitor::NetworkActivity::~NetworkActivity()
+{
+    if (!m_monitor)
+        return;
+    QMutexLocker lock(&m_monitor->m_mutex);
+    const auto it = m_monitor->m_networkActivities.find(this);
+    if (it == m_monitor->m_networkActivities.end())
+        return;
+    if (m_monitor->m_clock.isValid())
+        m_monitor->m_recentNetworkTargets.merge(it.value());
+    m_monitor->m_networkActivities.erase(it);
+}
+
+void ProcessResourceMonitor::trackReply(const std::shared_ptr<ProcessResourceMonitor> &monitor,
+                                        QNetworkReply *reply, const QString &label)
+{
+    if (!monitor || !reply || reply->isFinished() || label.isEmpty())
+        return;
+    {
+        QMutexLocker lock(&monitor->m_mutex);
+        monitor->m_httpRequests.insert(reply, {label});
+    }
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [monitor, reply](qint64 received, qint64) {
+        if (!reply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool())
+            monitor->recordHttpProgress(reply, received, true);
+    });
+    QObject::connect(reply, &QNetworkReply::uploadProgress, reply, [monitor, reply](qint64 sent, qint64) {
+        monitor->recordHttpProgress(reply, sent, false);
+    });
+    QObject::connect(reply, &QNetworkReply::finished, reply, [monitor, reply]() {
+        monitor->finishHttpRequest(reply);
+    });
+    QObject::connect(reply, &QObject::destroyed, [monitor, reply]() {
+        monitor->finishHttpRequest(reply);
+    });
+}
+
+void ProcessResourceMonitor::recordHttpProgress(QNetworkReply *reply, qint64 bytes, bool download)
+{
+    if (bytes < 0)
+        return;
+    QMutexLocker lock(&m_mutex);
+    const auto it = m_httpRequests.find(reply);
+    if (it == m_httpRequests.end())
+        return;
+    qint64 &previous = download ? it->received : it->sent;
+    // Qt reports cumulative progress and can restart a counter after a redirect or retry.
+    const qint64 delta = bytes >= previous ? bytes - previous : bytes;
+    previous = bytes;
+    if (m_clock.isValid()) {
+        qint64 &pending = download ? m_receivedBytes : m_sentBytes;
+        pending += delta;
+    }
+}
+
+void ProcessResourceMonitor::finishHttpRequest(QNetworkReply *reply)
+{
+    QMutexLocker lock(&m_mutex);
+    const auto it = m_httpRequests.find(reply);
+    if (it == m_httpRequests.end())
+        return;
+    if (m_clock.isValid())
+        m_recentHttpActivities.insert(it->label);
+    m_httpRequests.erase(it);
 }
 
 ProcessResourceMonitor::CopyProcessRegistration::CopyProcessRegistration(ProcessResourceMonitor *monitor,
@@ -155,12 +250,35 @@ void ProcessResourceMonitor::unregisterCopyProcess(const CopyProcessRegistration
 ResourceUsageSample ProcessResourceMonitor::sample()
 {
     ResourceUsageSample result;
-#ifdef Q_OS_WIN
     QMutexLocker lock(&m_mutex);
     if (!m_clock.isValid())
         return result;
 
     const qint64 nowNs = m_clock.nsecsElapsed();
+    NetworkTargets targets = std::exchange(m_recentNetworkTargets, {});
+    for (const auto &activity : qAsConst(m_networkActivities))
+        targets.merge(activity);
+
+    QSet<QString> httpActivities;
+    httpActivities.swap(m_recentHttpActivities);
+    for (const auto &request : qAsConst(m_httpRequests))
+        httpActivities.insert(request.label);
+    const qint64 networkElapsedNs = nowNs - m_lastNetworkSampleNs;
+    if (!httpActivities.isEmpty() && networkElapsedNs > 0) {
+        result.httpReceiveBytesPerSecond = double(m_receivedBytes) * 1e9 / networkElapsedNs;
+        result.httpSendBytesPerSecond = double(m_sentBytes) * 1e9 / networkElapsedNs;
+    }
+    m_lastNetworkSampleNs = nowNs;
+    m_receivedBytes = 0;
+    m_sentBytes = 0;
+
+    result.networkInterfaces = std::move(targets.interfaces);
+    result.networkActivities = targets.labels.values();
+    result.networkActivities.sort();
+    result.httpActivities = httpActivities.values();
+    result.httpActivities.sort();
+
+#ifdef Q_OS_WIN
     const qint64 elapsedNs = m_lastSampleNs < 0 ? 0 : nowNs - m_lastSampleNs;
     m_lastSampleNs = nowNs;
 
@@ -201,8 +319,7 @@ ResourceUsageSample ProcessResourceMonitor::sample()
         }
     }
     result.copyProcessCount = static_cast<int>(m_copyProcesses.size());
-    result.smbServers = smbServers.values();
-    result.smbServers.sort();
+    targets.smbServers.unite(smbServers);
     if (m_copyCpuComplete)
         result.copyProcesses.cpuPercent = cpuPercent(copyDelta, elapsedNs, m_logicalProcessors);
     if (memoryComplete) {
@@ -212,5 +329,7 @@ ResourceUsageSample ProcessResourceMonitor::sample()
     m_exitedCopyCpuTime = 0;
     m_copyCpuComplete = true;
 #endif
+    result.smbServers = targets.smbServers.values();
+    result.smbServers.sort();
     return result;
 }

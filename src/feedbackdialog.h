@@ -6,6 +6,9 @@
 #include <QNetworkAccessManager>
 #include <QUrl>
 #include <functional>
+#include <memory>
+
+class ProcessResourceMonitor;
 
 class QCheckBox;
 class QComboBox;
@@ -23,7 +26,8 @@ class FeedbackDialog : public QDialog
 {
     Q_OBJECT
 public:
-    explicit FeedbackDialog(QWidget *parent = nullptr);
+    explicit FeedbackDialog(QWidget *parent = nullptr,
+                            const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor = {});
 
 signals:
     void unreadChanged(int total);
@@ -50,6 +54,7 @@ private:
     void setBusy(bool busy);
     QString credentialKey() const;
 
+    std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
     QNetworkAccessManager m_network;
     QUrl m_endpoint;
     QByteArray m_token;

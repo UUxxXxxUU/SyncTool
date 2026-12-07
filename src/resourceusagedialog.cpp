@@ -38,6 +38,8 @@ struct HistoryPoint
     QTime clockTime;
     double receiveBytesPerSecond = -1;
     double sendBytesPerSecond = -1;
+    double httpReceiveBytesPerSecond = -1;
+    double httpSendBytesPerSecond = -1;
 };
 
 class ResourceHistory
@@ -72,7 +74,7 @@ private:
 class ResourceGraph final : public QWidget
 {
 public:
-    enum class Metric { Cpu, WorkingSet, Network };
+    enum class Metric { Cpu, WorkingSet, Network, Http };
 
     ResourceGraph(const ResourceHistory &history, Metric metric, QWidget *parent)
         : QWidget(parent)
@@ -96,9 +98,12 @@ public:
         } else if (metric == Metric::WorkingSet) {
             setObjectName("resourceMemoryGraph");
             setAccessibleName(QStringLiteral("最近 60 秒内存工作集"));
+        } else if (metric == Metric::Http) {
+            setObjectName("resourceHttpGraph");
+            setAccessibleName(QStringLiteral("最近 60 秒程序内 HTTP 收发速率"));
         } else {
             setObjectName("resourceNetworkGraph");
-            setAccessibleName(QStringLiteral("最近 60 秒同步所用网卡的总收发速率"));
+            setAccessibleName(QStringLiteral("最近 60 秒相关网卡的总收发速率"));
         }
     }
 
@@ -220,8 +225,12 @@ protected:
     }
 
 private:
+    bool isNetworkMetric() const { return m_metric == Metric::Network || m_metric == Metric::Http; }
+
     double reading(const HistoryPoint &point, int series) const
     {
+        if (m_metric == Metric::Http)
+            return series == 0 ? point.httpReceiveBytesPerSecond : point.httpSendBytesPerSecond;
         if (m_metric == Metric::Network)
             return series == 0 ? point.receiveBytesPerSecond : point.sendBytesPerSecond;
         const auto &snapshot = series == 0 ? point.application : point.copyProcesses;
@@ -343,7 +352,7 @@ private:
 
         const auto &point = m_history.at(index);
         const auto format = [this](double value) {
-            if (m_metric == Metric::Network)
+            if (isNetworkMetric())
                 return formatNetworkRate(value);
             if (m_metric == Metric::WorkingSet && value >= 0.0)
                 return QString::number(value / kBytesPerMiB, 'f', 1) + QStringLiteral(" MiB");
@@ -351,8 +360,8 @@ private:
                 return QStringLiteral("—");
             return formatResourceCpuPercent(value);
         };
-        const QString first = m_metric == Metric::Network ? QStringLiteral("接收") : QStringLiteral("SyncTool");
-        const QString second = m_metric == Metric::Network ? QStringLiteral("发送") : QStringLiteral("复制进程");
+        const QString first = isNetworkMetric() ? QStringLiteral("接收") : QStringLiteral("SyncTool");
+        const QString second = isNetworkMetric() ? QStringLiteral("发送") : QStringLiteral("复制进程");
         const QString text = QStringLiteral("%1\n%2  %3\n%4  %5")
             .arg(point.clockTime.toString(QStringLiteral("HH:mm:ss")), first, format(reading(point, 0)),
                  second, format(reading(point, 1)));
@@ -425,7 +434,17 @@ public:
             "<span style='color:#225ec4'>● SyncTool</span>"
             "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 复制进程合计</span>"), body);
         layout->addWidget(legend);
-        addSectionTitle(layout, QStringLiteral("同步所用网卡的总收发速率"));
+        addSectionTitle(layout, QStringLiteral("程序内 HTTP 收发速率"));
+        m_httpSummary = new QLabel(body);
+        m_httpSummary->setObjectName("resourceHttpSummary");
+        m_httpSummary->setWordWrap(true);
+        m_httpSummary->setTextFormat(Qt::PlainText);
+        m_httpSummary->setToolTip(QStringLiteral("按程序内 HTTP 请求的上传和下载进度统计。"));
+        layout->addWidget(m_httpSummary);
+        m_httpGraph = new ResourceGraph(m_history, ResourceGraph::Metric::Http, body);
+        layout->addWidget(m_httpGraph, 1);
+
+        addSectionTitle(layout, QStringLiteral("相关网卡的总收发速率"));
         m_networkSummary = new QLabel(body);
         m_networkSummary->setObjectName("resourceNetworkSummary");
         m_networkSummary->setWordWrap(true);
@@ -508,6 +527,7 @@ private:
             m_networkMonitor.reset();
             m_cpuGraph->clearHover();
             m_memoryGraph->clearHover();
+            m_httpGraph->clearHover();
             m_networkGraph->clearHover();
         }
     }
@@ -516,9 +536,10 @@ private:
     {
         const auto usage = m_monitor->sample();
         const qint64 timeMs = m_elapsed.elapsed();
-        const auto network = m_networkMonitor.sample(usage.smbServers, timeMs);
+        const auto network = m_networkMonitor.sample(usage.smbServers, timeMs, usage.networkInterfaces);
         m_history.append({timeMs, usage.application, usage.copyProcesses, QTime::currentTime(),
-                          network.receiveBytesPerSecond, network.sendBytesPerSecond});
+                          network.receiveBytesPerSecond, network.sendBytesPerSecond,
+                          usage.httpReceiveBytesPerSecond, usage.httpSendBytesPerSecond});
         m_cpuSummary->setText(QStringLiteral("SyncTool %1   ·   复制进程 %2（%3 个进行中的进程）")
             .arg(formatResourceCpuPercent(usage.application.cpuPercent),
                  formatResourceCpuPercent(usage.copyProcesses.cpuPercent))
@@ -532,10 +553,14 @@ private:
                  formatResourceBytes(usage.application.privateBytes),
                  formatResourceBytes(usage.copyProcesses.workingSetBytes),
                  formatResourceBytes(usage.copyProcesses.privateBytes)));
-        if (usage.smbServers.isEmpty()) {
-            m_networkSummary->setText(QStringLiteral("当前无 SMB 同步"));
+        m_httpSummary->setText(usage.httpActivities.isEmpty() ? QStringLiteral("当前无 HTTP 请求")
+            : QStringLiteral("%1\n接收 %2    发送 %3").arg(usage.httpActivities.join(QStringLiteral("、")),
+                formatNetworkRate(usage.httpReceiveBytesPerSecond), formatNetworkRate(usage.httpSendBytesPerSecond)));
+        QStringList networkDetails = usage.networkActivities;
+        if (usage.smbServers.isEmpty() && usage.networkInterfaces.isEmpty()) {
+            networkDetails.append(QStringLiteral("当前无网卡监测任务"));
         } else if (network.interfaces.isEmpty()) {
-            m_networkSummary->setText(QStringLiteral("接口未确认"));
+            networkDetails.append(QStringLiteral("接口未确认"));
         } else {
             QStringList links;
             for (const auto &link : network.interfaces)
@@ -543,11 +568,13 @@ private:
             const QString summary = QStringLiteral("%1\n接收 %2    发送 %3")
                 .arg(links.join(QLatin1Char('\n')),
                      formatNetworkRate(network.receiveBytesPerSecond), formatNetworkRate(network.sendBytesPerSecond));
-            m_networkSummary->setText(network.unconfirmedServers > 0
+            networkDetails.append(network.unconfirmedServers > 0
                 ? summary + QStringLiteral("    部分链路未确认") : summary);
         }
+        m_networkSummary->setText(networkDetails.join(QLatin1Char('\n')));
         m_cpuGraph->refresh();
         m_memoryGraph->refresh();
+        m_httpGraph->refresh();
         m_networkGraph->setReferenceRate(network.referenceBytesPerSecond());
         m_networkGraph->refresh();
     }
@@ -561,6 +588,8 @@ private:
     QLabel *m_memorySummary = nullptr;
     ResourceGraph *m_cpuGraph = nullptr;
     ResourceGraph *m_memoryGraph = nullptr;
+    QLabel *m_httpSummary = nullptr;
+    ResourceGraph *m_httpGraph = nullptr;
     QLabel *m_networkSummary = nullptr;
     ResourceGraph *m_networkGraph = nullptr;
 };
