@@ -15,7 +15,7 @@
    </layout></item>
    <item><layout class="QHBoxLayout" name="typeRow" stretch="0,1">
     <item><widget class="QLabel" name="typeLabel"><property name="text"><string>文件类型：</string></property></widget></item>
-    <item><widget class="QLineEdit" name="typesEdit"><property name="placeholderText"><string>留空为全部文件；多种类型用分号分隔，如 png;jpg 或 .qm</string></property></widget></item>
+    <item><widget class="QLineEdit" name="typesEdit"><property name="placeholderText"><string>留空或填 * 为全部文件；多种类型用分号分隔，如 png;jpg 或 .qm</string></property></widget></item>
    </layout></item>
    <item><widget class="QCheckBox" name="enabledCheck"><property name="text"><string>启用此规则</string></property><property name="checked"><bool>true</bool></property></widget></item>
    <item><widget class="QLabel" name="previewLabel"><property name="text"><string/></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="wordWrap"><bool>true</bool></property><property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property></widget></item>

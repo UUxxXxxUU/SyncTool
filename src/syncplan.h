@@ -26,6 +26,8 @@ struct File
 
 // 文件集合始终使用相对 Release 的路径，允许 ../，按 Windows 大小写规则去重。
 using Files = QHash<QString, File>;
+bool isAllTypesToken(const QString &value);
+bool pathsOverlap(const QString &leftPath, const QString &rightPath);
 bool normalizeTypes(const QStringList &values, QStringList *types, QString *error = nullptr);
 bool normalizeExclusions(const QStringList &values, QStringList *patterns, QString *error);
 bool normalizeRelativePath(const QString &value, QString *path, QString *error = nullptr);

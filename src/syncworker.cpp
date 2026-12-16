@@ -1046,6 +1046,8 @@ SyncWorker::ComparisonSummary compareFiles(const QHash<QString, SyncWorker::Loca
     QSet<QString> localPaths;
     localPaths.reserve(localFiles.size());
 
+    const bool useAllTestCopy = testCopyTypes.contains(QStringLiteral("*"))
+        || testCopyTypes.contains(QStringLiteral("*.*"));
     for (auto it = localFiles.constBegin(); it != localFiles.constEnd(); ++it) {
         const QString relativePath = it.value().relativePath;
         const QString pathKey = relativePath.toCaseFolded();
@@ -1053,7 +1055,8 @@ SyncWorker::ComparisonSummary compareFiles(const QHash<QString, SyncWorker::Loca
         const SyncWorker::LocalFile &local = it.value();
         const auto remoteIt = remotePaths.constFind(pathKey);
         const RemoteFile *remote = remoteIt == remotePaths.constEnd() ? nullptr : remoteIt.value();
-        const bool useTestCopy = testCopyTypes.contains(QFileInfo(relativePath).suffix().toLower());
+        const bool useTestCopy = useAllTestCopy
+            || testCopyTypes.contains(QFileInfo(relativePath).suffix().toLower());
         const bool matches = remote && (useTestCopy
             ? testCopyState.value(pathKey).toArray() == testCopyStamp(local.size, local.modifiedMs, remote->size, remote->modifiedMs)
             : sameFile(local, *remote));

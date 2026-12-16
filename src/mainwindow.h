@@ -118,12 +118,25 @@ private:
         QProgressBar *progressBar = nullptr;
     };
 
+    struct HostRuntimeState
+    {
+        bool hasState = false;
+        int state = 0;
+        int mismatchPercent = 0;
+        QString statusText;
+        QString detail;
+        QString detailTooltip;
+        int progressPercent = 0;
+    };
+
     void setupUi();
     void showPreferences();
     void applyShortcuts();
     bool applyPreferences(const AppConfig &preferences, QString *errorMessage);
     void updateSettingsSummary();
     void showUsageTips();
+    void showFeatureGuide(bool interactive);
+    void maybeShowFeatureGuide();
     void showRemoteDebugger();
     void setPasswordVisible(bool visible);
     void scanNetworkHosts();
@@ -162,6 +175,23 @@ private:
     void installUpdateNow();
     void loadConfiguration();
     void applyConfigToUi();
+    void applyActiveProfileToUi();
+    void applyHostTableColumnWidths();
+    void saveHostTableColumnWidths();
+    void refreshReleaseProfilesUi();
+    void refreshCopySettingsUi();
+    void saveCopySettings();
+    void switchReleaseProfile(const QString &profileId);
+    void createReleaseProfile();
+    void renameReleaseProfile();
+    void removeReleaseProfile();
+    void toggleActiveProfileEnabled(bool enabled);
+    void importHostsFromOtherProfiles();
+    QVector<HostEntry> allConfiguredHosts() const;
+    QString activeProfileName() const;
+    int hostRowForId(const QString &hostId) const;
+    bool findRemoteConflict(const AppConfig &config, QString *conflictMessage) const;
+    QString localFingerprintForProfile(const ReleaseProfile &profile) const;
     void collectUiToConfig();
     void refreshTypeList();
     void refreshHostTable();
@@ -183,7 +213,8 @@ private:
     QVector<int> targetRows() const;
     void copyHostNameFromRow(int row);
     void requestAutoSync(const QString &statusMessage);
-    void startOperations(bool performCopy, bool backgroundPoll = false, bool fromShortcut = false);
+    void startOperations(bool performCopy, bool backgroundPoll = false, bool fromShortcut = false,
+                         const QString &onlyProfileId = QString());
     bool hasRunningWorkers() const;
     void requestWorkerToStop(const QString &hostId);
     void requestWorkersToStop();
@@ -199,11 +230,16 @@ private:
     QString m_configPath;
     bool m_manageSystemStartup = true;
     QString m_lastFingerprint;
+    QHash<QString, QString> m_lastFingerprints;
+    QHash<QString, HostRuntimeState> m_hostRuntimeStates;
     QString m_lastShareOpenPath;
     QElapsedTimer m_shareOpenClickTimer;
     QElapsedTimer m_uptime;
     bool m_isOpeningShare = false;
     bool m_isRefreshingTable = false;
+    bool m_isApplyingColumnWidths = false;
+    bool m_isRefreshingProfiles = false;
+    bool m_featureGuideCheckedOnShow = false;
     bool m_pendingSyncAfterCurrentRun = false;
     bool m_pendingShortcut = false;
     bool m_backgroundTasksPaused = false;
@@ -215,7 +251,9 @@ private:
     QListWidget *m_typeList = nullptr;
     QLineEdit *m_newTypeEdit = nullptr;
     QPointer<QDialog> m_usageTipsDialog;
+    QPointer<QDialog> m_featureGuideDialog;
     QPointer<QDialog> m_preferencesDialog;
+    QTimer *m_columnWidthSaveTimer = nullptr;
     RemoteDebugger *m_remoteDebugger = nullptr;
     QNetworkAccessManager *m_updateNetworkManager = nullptr;
     QPointer<QNetworkReply> m_updateReply;

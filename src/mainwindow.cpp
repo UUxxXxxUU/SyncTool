@@ -56,6 +56,7 @@
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -627,6 +628,47 @@ QString describeDownloadError(QNetworkReply *reply)
 
 }
 
+namespace
+{
+constexpr int kHostTableColumnCount = 8;
+constexpr int kHostTableMinColumnWidth = 36;
+
+QString typeDisplayText(const QString &type)
+{
+    return type == QLatin1String("*") ? QStringLiteral("*（全部文件）") : type;
+}
+
+QString typeKeyForItem(const QListWidgetItem *item)
+{
+    if (item == nullptr) return QString();
+    const QString stored = item->data(Qt::UserRole).toString().trimmed().toLower();
+    if (!stored.isEmpty()) return stored;
+    const QString text = item->text().trimmed().toLower();
+    if (SyncPlan::isAllTypesToken(text) || text.startsWith(QLatin1String("*（"))) {
+        return QStringLiteral("*");
+    }
+    QString normalized = text;
+    if (normalized.startsWith(QLatin1String("*."))) normalized.remove(0, 2);
+    while (normalized.startsWith(QLatin1Char('.'))) normalized.remove(0, 1);
+    return normalized;
+}
+
+QString defaultReleaseProfileName(const QString &releaseDir, int index)
+{
+    const QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(releaseDir.trimmed()));
+    if (!cleaned.isEmpty()) {
+        const QFileInfo info(cleaned);
+        const QString base = info.fileName();
+        const QString parent = QFileInfo(info.path()).fileName();
+        if (!base.isEmpty() && !parent.isEmpty() && parent != base) {
+            return QStringLiteral("%1/%2").arg(parent, base);
+        }
+        if (!base.isEmpty()) return base;
+    }
+    return index == 0 ? QStringLiteral("默认方案") : QStringLiteral("方案 %1").arg(index + 1);
+}
+}
+
 MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSystemStartup)
     : RoundedMainWindow(parent)
     , m_ui(new Ui::MainWindow)
@@ -766,6 +808,10 @@ bool MainWindow::event(QEvent *event)
         QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
     }
 #endif
+    if (event->type() == QEvent::Show && !isMinimized() && !m_isClosing && !m_featureGuideCheckedOnShow) {
+        m_featureGuideCheckedOnShow = true;
+        QTimer::singleShot(0, this, &MainWindow::maybeShowFeatureGuide);
+    }
     return handled;
 }
 
@@ -927,13 +973,19 @@ void MainWindow::requestWorkerToStop(const QString &hostId)
     // 取消标记独立于工作对象存活，避免线程结束时跨线程访问已销毁的对象。
     cancelled->store(true);
     m_stoppingHostIds.insert(hostId);
-    for (int row = 0; row < m_config.hosts.size(); ++row) {
-        if (m_config.hosts.at(row).id == hostId) {
-            const RowWidgets widgets = m_rowWidgets.value(hostId);
-            const int progress = widgets.progressBar != nullptr ? widgets.progressBar->value() : 0;
-            updateHostRow(row, SyncWorker::Stopping, 0, "正在停止", "正在等待后台任务停止...", QString(), progress);
-            break;
-        }
+    HostRuntimeState &runtime = m_hostRuntimeStates[hostId];
+    runtime.hasState = true;
+    runtime.state = SyncWorker::Stopping;
+    runtime.mismatchPercent = 0;
+    runtime.statusText = QStringLiteral("正在停止");
+    runtime.detail = QStringLiteral("正在等待后台任务停止...");
+    runtime.detailTooltip = runtime.detail;
+    const int row = hostRowForId(hostId);
+    if (row >= 0) {
+        const RowWidgets widgets = m_rowWidgets.value(hostId);
+        const int progress = widgets.progressBar != nullptr ? widgets.progressBar->value() : runtime.progressPercent;
+        runtime.progressPercent = progress;
+        updateHostRow(row, SyncWorker::Stopping, 0, runtime.statusText, runtime.detail, QString(), progress);
     }
 }
 
@@ -1031,15 +1083,22 @@ void MainWindow::setupUi()
     releaseHistory->installEventFilter(this);
     releaseHistory->viewport()->installEventFilter(this);
     m_ui->stopButton->setIcon(style()->standardIcon(QStyle::SP_MediaStop));
-    for (int column : {0, 1, 3, 5}) {
-        m_hostTable->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+    auto *hostHeader = m_hostTable->horizontalHeader();
+    hostHeader->setStretchLastSection(false);
+    hostHeader->setMinimumSectionSize(kHostTableMinColumnWidth);
+    for (int column = 0; column < kHostTableColumnCount; ++column) {
+        hostHeader->setSectionResizeMode(column, QHeaderView::Interactive);
     }
-    m_hostTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
-    m_hostTable->setColumnWidth(4, qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40));
-    m_hostTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_hostTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
-    m_hostTable->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
-    m_hostTable->setColumnWidth(7, 160);
+    m_columnWidthSaveTimer = new QTimer(this);
+    m_columnWidthSaveTimer->setSingleShot(true);
+    m_columnWidthSaveTimer->setInterval(400);
+    connect(m_columnWidthSaveTimer, &QTimer::timeout, this, &MainWindow::saveHostTableColumnWidths);
+    connect(hostHeader, &QHeaderView::sectionResized, this, [this](int, int, int) {
+        if (!m_isApplyingColumnWidths && !m_isClosing && m_columnWidthSaveTimer != nullptr) {
+            m_columnWidthSaveTimer->start();
+        }
+    });
+    applyHostTableColumnWidths();
     m_ui->ruleTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_ui->ruleTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_ui->ruleTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
@@ -1056,6 +1115,7 @@ void MainWindow::setupUi()
     splitter->setSizes({settingsHeight, workspaceHeight - settingsHeight});
     addAction(m_ui->usageTipsAction);
     connect(m_ui->usageTipsAction, &QAction::triggered, this, &MainWindow::showUsageTips);
+    connect(m_ui->featureGuideAction, &QAction::triggered, this, [this]() { showFeatureGuide(true); });
     connect(m_ui->preferencesAction, &QAction::triggered, this, &MainWindow::showPreferences);
     connect(m_ui->checkUpdatesAction, &QAction::triggered, this, &MainWindow::checkForUpdates);
     auto *feedbackAction = m_ui->helpMenu->addAction(QStringLiteral("反馈问题 / 提需求"));
@@ -1101,7 +1161,21 @@ void MainWindow::setupUi()
     connect(m_ui->ruleTable, &QTableWidget::itemSelectionChanged, this, &MainWindow::updateRulePreview);
     connect(m_ui->ruleTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (item->column() != 0 || item->row() >= m_config.syncRules.size()) return;
-        m_config.syncRules[item->row()].enabled = item->checkState() == Qt::Checked;
+        const bool wantEnabled = item->checkState() == Qt::Checked;
+        if (wantEnabled) {
+            collectUiToConfig();
+            AppConfig candidate = m_config;
+            candidate.syncRules[item->row()].enabled = true;
+            candidate.syncActiveProfileFromTopLevel();
+            QString conflict;
+            if (findRemoteConflict(candidate, &conflict)) {
+                const QSignalBlocker blocker(m_ui->ruleTable);
+                item->setCheckState(Qt::Unchecked);
+                RoundedMessageBox::warning(this, "远端目录冲突", conflict);
+                return;
+            }
+        }
+        m_config.syncRules[item->row()].enabled = wantEnabled;
         syncRulesChanged();
     });
     connect(m_releaseDirEdit, &QComboBox::editTextChanged, this, &MainWindow::updateRulePreview);
@@ -1138,6 +1212,42 @@ void MainWindow::setupUi()
     connect(m_ui->updateHostButton, &QPushButton::clicked, this, [this]() { addOrUpdateHost(true); });
     connect(m_ui->removeHostButton, &QPushButton::clicked, this, &MainWindow::removeSelectedHost);
     connect(m_ui->clearEditorButton, &QPushButton::clicked, this, &MainWindow::clearHostEditor);
+    connect(m_ui->importHostsButton, &QPushButton::clicked, this, &MainWindow::importHostsFromOtherProfiles);
+    connect(m_ui->releaseProfileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (m_isRefreshingProfiles || m_isClosing || index < 0) return;
+        const QString profileId = m_ui->releaseProfileCombo->itemData(index).toString();
+        if (!profileId.isEmpty()) switchReleaseProfile(profileId);
+    });
+    connect(m_ui->profileEnabledCheck, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (m_isRefreshingProfiles || m_isClosing) return;
+        toggleActiveProfileEnabled(enabled);
+    });
+    connect(m_ui->addProfileButton, &QPushButton::clicked, this, &MainWindow::createReleaseProfile);
+    connect(m_ui->renameProfileButton, &QPushButton::clicked, this, &MainWindow::renameReleaseProfile);
+    connect(m_ui->removeProfileButton, &QPushButton::clicked, this, &MainWindow::removeReleaseProfile);
+
+    m_ui->profileCopyEngineCombo->addItem(QStringLiteral("Robocopy"), int(CopyEngine::Robocopy));
+    m_ui->profileCopyEngineCombo->addItem(QStringLiteral("rclone"), int(CopyEngine::Rclone));
+    m_ui->profileCopyEngineCombo->addItem(QStringLiteral("FastCopy 3.63"), int(CopyEngine::FastCopy));
+    connect(m_ui->applyCopySettingsButton, &QPushButton::clicked, this, &MainWindow::saveCopySettings);
+    connect(m_ui->profileCopyEngineCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int) { saveCopySettings(); });
+    connect(m_ui->profileTestCopyTypesEdit, &QLineEdit::textChanged, this, [this]() { m_ui->profileCopyError->hide(); });
+    {
+        const QString customCopyDir = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CustomCopy"));
+        const QString customCopyNativePath = QDir::toNativeSeparators(customCopyDir);
+        m_ui->profileCopyHelpLabel->setToolTip(customCopyNativePath);
+        connect(m_ui->profileCopyHelpLabel, &QLabel::linkActivated, this, [this, customCopyDir, customCopyNativePath]() {
+            if (QApplication::keyboardModifiers() != Qt::ControlModifier) return;
+            const QString error = QStringLiteral("无法打开自定义组件目录：%1").arg(customCopyNativePath);
+            if (!QDir().mkpath(customCopyDir) || !QDesktopServices::openUrl(QUrl::fromLocalFile(customCopyDir))) {
+                m_ui->profileCopyError->setText(error);
+                m_ui->profileCopyError->show();
+            } else if (m_ui->profileCopyError->text() == error) {
+                m_ui->profileCopyError->hide();
+            }
+        });
+    }
+
     connect(m_hostTable, &QTableWidget::itemChanged, this, &MainWindow::handleHostTableItemChanged);
     connect(m_hostTable, &QTableWidget::cellClicked, this, &MainWindow::handleHostTableCellClicked);
     connect(m_hostTable, &QTableWidget::cellDoubleClicked, this, &MainWindow::handleHostTableCellDoubleClicked);
@@ -1158,10 +1268,22 @@ void MainWindow::showRemoteDebugger()
             else showNotice("远程调试器下载失败", error, true);
         });
         connect(m_remoteDebugger, &RemoteDebugger::deploymentFinished, this, [this]() {
-            m_remoteDebugger->setHosts(m_config.hosts, -1);
+            m_remoteDebugger->setHosts(allConfiguredHosts(), -1);
         });
     }
-    m_remoteDebugger->setHosts(m_config.hosts, m_hostTable->currentRow());
+    const QVector<HostEntry> allHosts = allConfiguredHosts();
+    int selectedIndex = -1;
+    const int currentRow = m_hostTable->currentRow();
+    if (currentRow >= 0 && currentRow < m_config.hosts.size()) {
+        const QString selectedId = m_config.hosts.at(currentRow).id;
+        for (int i = 0; i < allHosts.size(); ++i) {
+            if (allHosts.at(i).id == selectedId) {
+                selectedIndex = i;
+                break;
+            }
+        }
+    }
+    m_remoteDebugger->setHosts(allHosts, selectedIndex);
     m_remoteDebugger->show();
     m_remoteDebugger->raise();
     m_remoteDebugger->activateWindow();
@@ -1193,7 +1315,7 @@ void MainWindow::scanNetworkHosts()
 {
     NetworkHostDialog dialog(this, true, m_resourceMonitor);
     QStringList configuredServers;
-    for (const auto &host : m_config.hosts) {
+    for (const auto &host : allConfiguredHosts()) {
         const QString path = normalizePathForUi(host.sharePath);
         if (path.startsWith("\\\\")) configuredServers.append(hostNameFromSharePath(path));
     }
@@ -1296,6 +1418,7 @@ void MainWindow::saveExclusions()
         AppConfig next = m_config;
         next.excludedFilePatterns = patterns;
         for (HostEntry &host : next.hosts) host.lastSyncUtc = QDateTime();
+        next.syncActiveProfileFromTopLevel();
         if (ConfigManager::save(m_configPath, next, &error)) {
             m_config = std::move(next);
             for (const HostEntry &host : m_config.hosts) ++m_syncContextRevisions[host.id];
@@ -1303,6 +1426,7 @@ void MainWindow::saveExclusions()
             m_ui->exclusionsEdit->setPlainText(patterns.join('\n'));
             refreshSyncTabBadges();
             m_lastFingerprint.clear();
+            m_lastFingerprints.remove(m_config.activeProfileId);
             Diagnostics::record("config.exclusions_saved", QString("count=%1").arg(patterns.size()));
             statusBar()->showMessage("排除规则已保存", 3000);
             requestAutoSync("排除规则已更新，开始自动同步");
@@ -1387,6 +1511,8 @@ void MainWindow::showPreferences()
     ui.autoSyncCheck->setChecked(m_config.autoSync);
     ui.startWithSystemCheck->setChecked(m_config.startWithSystem);
     ui.intervalSpin->setValue(m_config.scanIntervalSeconds);
+    ui.copyEngineLabel->setText(QStringLiteral("复制引擎（%1）：").arg(activeProfileName()));
+    ui.testCopyTypesLabel->setText(QStringLiteral("当前方案「%1」由自定义复制组件处理的文件类型").arg(activeProfileName()));
     ui.copyEngineCombo->addItem(QStringLiteral("Robocopy"), int(CopyEngine::Robocopy));
     ui.copyEngineCombo->addItem(QStringLiteral("rclone"), int(CopyEngine::Rclone));
     ui.copyEngineCombo->addItem(QStringLiteral("FastCopy 3.63"), int(CopyEngine::FastCopy));
@@ -1475,6 +1601,7 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     next.checkUpdatesOnStartup = preferences.checkUpdatesOnStartup;
     next.silentUpdate = preferences.silentUpdate;
     next.logRetentionDays = qBound(0, preferences.logRetentionDays, 365);
+    next.syncActiveProfileFromTopLevel();
 
     const bool previousStartup = m_manageSystemStartup && isSystemAutoStartEnabled();
     const bool startupChanged = m_manageSystemStartup && previousStartup != next.startWithSystem;
@@ -1494,6 +1621,8 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     Diagnostics::record("config.preferences_saved", QString("auto=%1 interval=%2 retention_days=%3")
                         .arg(m_config.autoSync).arg(m_config.scanIntervalSeconds).arg(m_config.logRetentionDays));
     Diagnostics::maintain(m_config.logRetentionDays);
+    refreshCopySettingsUi();
+    refreshSyncTabBadges();
     updateTimerInterval();
     updateSettingsSummary();
     statusBar()->showMessage("设置已保存", 3000);
@@ -1536,7 +1665,8 @@ void MainWindow::refreshRuleTable()
         const QString displayPath = rule.relativePath.startsWith('.') ? rule.relativePath : "./" + rule.relativePath;
         auto *path = new QTableWidgetItem(displayPath);
         path->setToolTip(rule.relativePath);
-        auto *types = new QTableWidgetItem(rule.fileTypes.isEmpty() ? QString("全部文件") : rule.fileTypes.join(';'));
+        const bool allRuleTypes = rule.fileTypes.isEmpty() || rule.fileTypes.contains(QStringLiteral("*"));
+        auto *types = new QTableWidgetItem(allRuleTypes ? QString("全部文件") : rule.fileTypes.join(';'));
         types->setToolTip(types->text());
         m_ui->ruleTable->setItem(row, 0, enabled);
         m_ui->ruleTable->setItem(row, 1, path);
@@ -1576,9 +1706,11 @@ void MainWindow::refreshSyncTabBadges()
     const int exclusions = m_config.excludedFilePatterns.size();
     const int enabledRules = int(std::count_if(m_config.syncRules.cbegin(), m_config.syncRules.cend(),
                                                [](const SyncRule &rule) { return rule.enabled; }));
+    const int testCopyCount = m_config.testCopyFileTypes.size();
     setBadge(m_ui->basicTab, selected, m_typeList->count());
     setBadge(m_ui->exclusionsTab, exclusions, exclusions);
     setBadge(m_ui->rulesTab, enabledRules, m_config.syncRules.size());
+    setBadge(m_ui->copyTab, testCopyCount, testCopyCount);
 }
 
 void MainWindow::updateRulePreview()
@@ -1613,6 +1745,7 @@ void MainWindow::syncRulesChanged()
     refreshRuleTable();
     saveConfiguration();
     m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
     requestAutoSync("附加同步规则已更新，开始自动同步");
 }
 
@@ -1681,6 +1814,16 @@ void MainWindow::editSyncRule(bool editExisting)
                 RoundedMessageBox::warning(&dialog, "规则无效", error);
                 return;
             }
+            collectUiToConfig();
+            AppConfig candidate = m_config;
+            if (editExisting) candidate.syncRules[row] = result;
+            else candidate.syncRules.append(result);
+            candidate.syncActiveProfileFromTopLevel();
+            QString conflict;
+            if (findRemoteConflict(candidate, &conflict)) {
+                RoundedMessageBox::warning(&dialog, "远端目录冲突", conflict);
+                return;
+            }
         }
         dialog.accept();
     });
@@ -1729,6 +1872,63 @@ void MainWindow::showUsageTips()
     ui.buttonBox->button(QDialogButtonBox::Ok)->setText("知道了");
     connect(ui.buttonBox, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
     dialog->show();
+}
+
+void MainWindow::showFeatureGuide(bool interactive)
+{
+    if (m_isClosing) return;
+    if (m_featureGuideDialog != nullptr) {
+        m_featureGuideDialog->showNormal();
+        m_featureGuideDialog->raise();
+        m_featureGuideDialog->activateWindow();
+        return;
+    }
+
+    QFile resource(":/feature-guide.html");
+    if (!resource.open(QIODevice::ReadOnly)) {
+        if (interactive) RoundedMessageBox::warning(this, "新功能指引", "无法读取新功能指引内容。");
+        return;
+    }
+
+    auto *dialog = new RoundedDialog(this);
+    m_featureGuideDialog = dialog;
+    dialog->setObjectName(QStringLiteral("featureGuideDialog"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setModal(false);
+    dialog->setWindowTitle(QStringLiteral("新功能指引"));
+    dialog->setWindowFlags(dialog->windowFlags() & ~Qt::WindowContextHelpButtonHint);
+
+    auto *layout = new QVBoxLayout(dialog);
+    auto *browser = new QTextBrowser(dialog);
+    browser->setObjectName(QStringLiteral("featureGuideDocument"));
+    browser->setHtml(QString::fromUtf8(resource.readAll()));
+    layout->addWidget(browser);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("我知道了"));
+    connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+
+    connect(dialog, &QDialog::finished, this, [this](int) {
+        if (m_isClosing) return;
+        if (m_config.seenFeatureGuideVersion < AppConfig::kCurrentFeatureGuideVersion) {
+            m_config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
+            QString error;
+            ConfigManager::save(m_configPath, m_config, &error);
+        }
+    });
+
+    QScreen *screen = QGuiApplication::screenAt(frameGeometry().center());
+    const QSize preferred(720, 560);
+    dialog->resize(screen ? preferred.boundedTo(screen->availableGeometry().size() - QSize(32, 48)) : preferred);
+    dialog->show();
+}
+
+void MainWindow::maybeShowFeatureGuide()
+{
+    if (m_isClosing || isMinimized() || !isVisible()) return;
+    if (m_config.seenFeatureGuideVersion >= AppConfig::kCurrentFeatureGuideVersion) return;
+    showFeatureGuide(false);
 }
 
 void MainWindow::checkForUpdates()
@@ -2496,6 +2696,7 @@ void MainWindow::onReleaseDirEditFinished(bool explicitSelection)
         addToReleaseDirHistory(path);
     }
     m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
 }
 
@@ -2572,20 +2773,445 @@ void MainWindow::loadConfiguration()
 
 void MainWindow::applyConfigToUi()
 {
-    m_ui->exclusionsEdit->setPlainText(m_config.excludedFilePatterns.join('\n'));
-    refreshReleaseDirHistory(normalizePathForUi(m_config.releaseDir));
-
+    applyHostTableColumnWidths();
     updateSettingsSummary();
+    applyActiveProfileToUi();
+    m_lastFingerprints.clear();
+    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
+        if (profile.enabled) {
+            m_lastFingerprints.insert(profile.id, localFingerprintForProfile(profile));
+        }
+    }
+    m_lastFingerprint = m_lastFingerprints.value(m_config.activeProfileId, currentLocalFingerprint());
+}
 
+void MainWindow::applyActiveProfileToUi()
+{
     if (m_config.fileTypes.isEmpty()) {
         m_config.fileTypes = QStringList() << "dll" << "exe" << "pdb";
     }
-
+    refreshReleaseProfilesUi();
+    m_ui->exclusionsEdit->setPlainText(m_config.excludedFilePatterns.join('\n'));
+    m_ui->exclusionsError->hide();
+    refreshReleaseDirHistory(normalizePathForUi(m_config.releaseDir));
     refreshTypeList();
+    refreshCopySettingsUi();
     refreshRuleTable();
     refreshHostTable();
     clearHostEditor();
-    m_lastFingerprint = currentLocalFingerprint();
+}
+
+void MainWindow::applyHostTableColumnWidths()
+{
+    if (!m_hostTable) return;
+    m_isApplyingColumnWidths = true;
+    const int progressDefault = qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40);
+    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140};
+    const bool useSaved = m_config.hostTableColumnWidths.size() == kHostTableColumnCount
+        && std::all_of(m_config.hostTableColumnWidths.cbegin(), m_config.hostTableColumnWidths.cend(),
+                       [](int width) { return width >= kHostTableMinColumnWidth; });
+    for (int col = 0; col < kHostTableColumnCount; ++col) {
+        m_hostTable->setColumnWidth(col, useSaved ? m_config.hostTableColumnWidths.at(col) : defaults.at(col));
+    }
+    m_isApplyingColumnWidths = false;
+}
+
+void MainWindow::saveHostTableColumnWidths()
+{
+    if (m_isClosing || m_isApplyingColumnWidths || !m_hostTable) return;
+    QVector<int> widths;
+    widths.reserve(kHostTableColumnCount);
+    for (int col = 0; col < kHostTableColumnCount; ++col) {
+        widths.append(qMax(kHostTableMinColumnWidth, m_hostTable->columnWidth(col)));
+    }
+    if (widths == m_config.hostTableColumnWidths) return;
+    m_config.hostTableColumnWidths = widths;
+    QString error;
+    ConfigManager::save(m_configPath, m_config, &error);
+}
+
+QString MainWindow::activeProfileName() const
+{
+    const int index = m_config.activeProfileIndex();
+    if (index >= 0 && index < m_config.releaseProfiles.size()) {
+        return m_config.releaseProfiles.at(index).name;
+    }
+    return QStringLiteral("默认方案");
+}
+
+int MainWindow::hostRowForId(const QString &hostId) const
+{
+    for (int row = 0; row < m_config.hosts.size(); ++row) {
+        if (m_config.hosts.at(row).id == hostId) return row;
+    }
+    return -1;
+}
+
+QVector<HostEntry> MainWindow::allConfiguredHosts() const
+{
+    QVector<HostEntry> all;
+    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
+        for (const HostEntry &host : profile.hosts) {
+            all.append(host);
+        }
+    }
+    if (all.isEmpty()) return m_config.hosts;
+    return all;
+}
+
+bool MainWindow::findRemoteConflict(const AppConfig &config, QString *conflictMessage) const
+{
+    struct EffectiveTarget
+    {
+        QString profileId;
+        QString profileName;
+        QString hostName;
+        QString path;
+    };
+    QVector<EffectiveTarget> targets;
+    for (const ReleaseProfile &profile : config.releaseProfiles) {
+        if (!profile.enabled) continue;
+        for (const HostEntry &host : profile.hosts) {
+            if (!host.enabled || host.sharePath.trimmed().isEmpty()) continue;
+            const QString hostLabel = hostDisplayText(host);
+            const QString rootRemote = SyncPlan::resolvePath(host.sharePath, QStringLiteral("."));
+            if (!rootRemote.isEmpty()) {
+                targets.append({profile.id, profile.name, hostLabel, rootRemote});
+            }
+            for (const SyncRule &rule : profile.syncRules) {
+                if (!rule.enabled) continue;
+                QString normalizedRel;
+                if (!SyncPlan::normalizeRelativePath(rule.relativePath, &normalizedRel)) continue;
+                const QString ruleRemote = SyncPlan::resolvePath(host.sharePath, normalizedRel);
+                if (!ruleRemote.isEmpty()) {
+                    targets.append({profile.id, profile.name, hostLabel, ruleRemote});
+                }
+            }
+        }
+    }
+    for (int i = 0; i < targets.size(); ++i) {
+        for (int j = i + 1; j < targets.size(); ++j) {
+            if (targets.at(i).profileId == targets.at(j).profileId) continue;
+            if (SyncPlan::pathsOverlap(targets.at(i).path, targets.at(j).path)) {
+                if (conflictMessage != nullptr) {
+                    *conflictMessage = QStringLiteral("方案「%1」的主机「%2」（%3）与方案「%4」的主机「%5」（%6）指向了相同或互相包含的远端目录，不能同时启用以防互相覆盖。")
+                        .arg(targets.at(i).profileName, targets.at(i).hostName, QDir::toNativeSeparators(targets.at(i).path),
+                             targets.at(j).profileName, targets.at(j).hostName, QDir::toNativeSeparators(targets.at(j).path));
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void MainWindow::refreshReleaseProfilesUi()
+{
+    m_isRefreshingProfiles = true;
+    const QSignalBlocker comboBlocker(m_ui->releaseProfileCombo);
+    const QSignalBlocker checkBlocker(m_ui->profileEnabledCheck);
+    m_ui->releaseProfileCombo->clear();
+
+    const int activeIdx = m_config.activeProfileIndex();
+    bool hasOtherProfileHosts = false;
+    for (int index = 0; index < m_config.releaseProfiles.size(); ++index) {
+        const ReleaseProfile &profile = m_config.releaseProfiles.at(index);
+        if (index != activeIdx && !profile.hosts.isEmpty()) hasOtherProfileHosts = true;
+        int enabledHosts = 0;
+        bool copying = false;
+        for (const HostEntry &host : profile.hosts) {
+            if (host.enabled) ++enabledHosts;
+            if (m_hostsCopying.contains(host.id)) copying = true;
+        }
+        const QString mark = profile.enabled ? QStringLiteral("☑ ") : QStringLiteral("☐ ");
+        const QString statusSuffix = copying ? QStringLiteral(" · 同步中") : QString();
+        const QString label = QStringLiteral("%1%2（%3/%4 主机）%5")
+            .arg(mark, profile.name).arg(enabledHosts).arg(profile.hosts.size()).arg(statusSuffix);
+        m_ui->releaseProfileCombo->addItem(label, profile.id);
+    }
+    if (activeIdx >= 0 && activeIdx < m_config.releaseProfiles.size()) {
+        m_ui->releaseProfileCombo->setCurrentIndex(activeIdx);
+        m_ui->profileEnabledCheck->setChecked(m_config.releaseProfiles.at(activeIdx).enabled);
+    }
+    m_ui->removeProfileButton->setEnabled(m_config.releaseProfiles.size() > 1);
+    m_ui->importHostsButton->setEnabled(hasOtherProfileHosts);
+    m_isRefreshingProfiles = false;
+}
+
+void MainWindow::refreshCopySettingsUi()
+{
+    const QSignalBlocker engineBlocker(m_ui->profileCopyEngineCombo);
+    const QSignalBlocker typesBlocker(m_ui->profileTestCopyTypesEdit);
+    m_ui->profileCopyEngineCombo->setCurrentIndex(
+        qMax(0, m_ui->profileCopyEngineCombo->findData(int(m_config.copyEngine))));
+    m_ui->profileTestCopyTypesEdit->setText(m_config.testCopyFileTypes.join(QStringLiteral("; ")));
+    m_ui->profileCopyError->hide();
+}
+
+void MainWindow::saveCopySettings()
+{
+    if (m_isClosing) return;
+    collectUiToConfig();
+    QString error;
+    const auto rawTypes = m_ui->profileTestCopyTypesEdit->text().split(
+        QRegularExpression(QStringLiteral("[\\s,;，；、]+")), QString::SkipEmptyParts);
+    QStringList normalizedTypes;
+    if (!SyncPlan::normalizeTypes(rawTypes, &normalizedTypes, &error)) {
+        m_ui->profileCopyError->setText(error);
+        m_ui->profileCopyError->show();
+        return;
+    }
+    const CopyEngine engine = static_cast<CopyEngine>(m_ui->profileCopyEngineCombo->currentData().toInt());
+    if (engine == m_config.copyEngine && normalizedTypes == m_config.testCopyFileTypes) {
+        m_ui->profileCopyError->hide();
+        return;
+    }
+    AppConfig next = m_config;
+    next.copyEngine = engine;
+    next.testCopyFileTypes = normalizedTypes;
+    next.syncActiveProfileFromTopLevel();
+    if (!ConfigManager::save(m_configPath, next, &error)) {
+        m_ui->profileCopyError->setText(error);
+        m_ui->profileCopyError->show();
+        return;
+    }
+    m_config = std::move(next);
+    refreshCopySettingsUi();
+    refreshSyncTabBadges();
+    statusBar()->showMessage(QStringLiteral("方案「%1」的复制方式已保存").arg(activeProfileName()), 3000);
+    requestAutoSync(QStringLiteral("方案「%1」复制方式已更新，开始自动同步").arg(activeProfileName()));
+}
+
+void MainWindow::switchReleaseProfile(const QString &profileId)
+{
+    if (m_isClosing || profileId.isEmpty() || profileId == m_config.activeProfileId) return;
+    collectUiToConfig();
+    int targetIndex = -1;
+    for (int index = 0; index < m_config.releaseProfiles.size(); ++index) {
+        if (m_config.releaseProfiles.at(index).id == profileId) {
+            targetIndex = index;
+            break;
+        }
+    }
+    if (targetIndex < 0) return;
+    m_config.activeProfileId = profileId;
+    m_config.syncTopLevelFromActiveProfile();
+    applyActiveProfileToUi();
+    m_lastFingerprint = m_lastFingerprints.value(m_config.activeProfileId, currentLocalFingerprint());
+    QString error;
+    ConfigManager::save(m_configPath, m_config, &error);
+    statusBar()->showMessage(QStringLiteral("已切换到同步方案：%1").arg(activeProfileName()), 3000);
+}
+
+void MainWindow::createReleaseProfile()
+{
+    if (m_isClosing) return;
+    collectUiToConfig();
+    const QString suggested = QStringLiteral("方案 %1").arg(m_config.releaseProfiles.size() + 1);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("新建同步方案"),
+                                               QStringLiteral("请输入新 Release 同步方案名称："),
+                                               QLineEdit::Normal, suggested, &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+
+    ReleaseProfile profile;
+    profile.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    profile.name = name;
+    profile.enabled = true;
+    profile.fileTypes = QStringList() << "dll" << "exe" << "pdb";
+    profile.selectedFileTypes = profile.fileTypes;
+    profile.copyEngine = CopyEngine::Robocopy;
+
+    QSet<QString> seenSharePaths;
+    auto reuseHostsFrom = [&](const QVector<HostEntry> &sourceHosts) {
+        for (const HostEntry &existing : sourceHosts) {
+            const QString key = QDir::cleanPath(QDir::fromNativeSeparators(existing.sharePath.trimmed())).toCaseFolded();
+            if (key.isEmpty() || seenSharePaths.contains(key)) continue;
+            seenSharePaths.insert(key);
+            HostEntry clone = existing;
+            clone.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            clone.enabled = false;
+            clone.lastSyncUtc = QDateTime();
+            profile.hosts.append(clone);
+        }
+    };
+    reuseHostsFrom(m_config.hosts);
+    for (const ReleaseProfile &existingProfile : m_config.releaseProfiles) {
+        if (existingProfile.id == m_config.activeProfileId) continue;
+        reuseHostsFrom(existingProfile.hosts);
+    }
+
+    m_config.releaseProfiles.append(profile);
+    m_config.activeProfileId = profile.id;
+    m_config.syncTopLevelFromActiveProfile();
+    applyActiveProfileToUi();
+    saveConfiguration();
+    const QString message = profile.hosts.isEmpty()
+        ? QStringLiteral("已创建并切换到新方案：%1").arg(profile.name)
+        : QStringLiteral("已创建并切换到新方案：%1（已复用 %2 台主机，默认未勾选）")
+              .arg(profile.name).arg(profile.hosts.size());
+    statusBar()->showMessage(message, 4000);
+}
+
+void MainWindow::renameReleaseProfile()
+{
+    if (m_isClosing) return;
+    const int activeIdx = m_config.activeProfileIndex();
+    if (activeIdx < 0 || activeIdx >= m_config.releaseProfiles.size()) return;
+    bool ok = false;
+    const QString current = m_config.releaseProfiles.at(activeIdx).name;
+    const QString name = QInputDialog::getText(this, QStringLiteral("重命名同步方案"),
+                                               QStringLiteral("请输入新的方案名称："),
+                                               QLineEdit::Normal, current, &ok).trimmed();
+    if (!ok || name.isEmpty() || name == current) return;
+    m_config.releaseProfiles[activeIdx].name = name;
+    refreshReleaseProfilesUi();
+    saveConfiguration();
+    statusBar()->showMessage(QStringLiteral("方案已重命名为：%1").arg(name), 3000);
+}
+
+void MainWindow::removeReleaseProfile()
+{
+    if (m_isClosing) return;
+    if (m_config.releaseProfiles.size() <= 1) {
+        RoundedMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("至少需要保留一个同步方案。"));
+        return;
+    }
+    const int activeIdx = m_config.activeProfileIndex();
+    if (activeIdx < 0 || activeIdx >= m_config.releaseProfiles.size()) return;
+    const ReleaseProfile profile = m_config.releaseProfiles.at(activeIdx);
+    for (const HostEntry &host : profile.hosts) {
+        if (m_runningThreads.contains(host.id)) {
+            RoundedMessageBox::warning(this, QStringLiteral("提示"),
+                                       QStringLiteral("方案「%1」中有主机正在执行任务，请先停止后再删除。").arg(profile.name));
+            return;
+        }
+    }
+    const auto answer = RoundedMessageBox::question(
+        this, QStringLiteral("删除同步方案"),
+        QStringLiteral("确定删除方案「%1」（包含 %2 台远程主机配置）吗？").arg(profile.name).arg(profile.hosts.size()));
+    if (answer != QMessageBox::Yes) return;
+
+    m_lastFingerprints.remove(profile.id);
+    for (const HostEntry &host : profile.hosts) {
+        m_hostRuntimeStates.remove(host.id);
+        m_syncContextRevisions.remove(host.id);
+        m_checkDisplays.remove(host.id);
+        m_copyPreview->removeHost(host.id);
+    }
+    m_config.releaseProfiles.removeAt(activeIdx);
+    const int nextIdx = qBound(0, activeIdx, m_config.releaseProfiles.size() - 1);
+    m_config.activeProfileId = m_config.releaseProfiles.at(nextIdx).id;
+    m_config.syncTopLevelFromActiveProfile();
+    applyActiveProfileToUi();
+    saveConfiguration();
+    statusBar()->showMessage(QStringLiteral("已删除方案：%1").arg(profile.name), 3000);
+}
+
+void MainWindow::toggleActiveProfileEnabled(bool enabled)
+{
+    if (m_isClosing) return;
+    collectUiToConfig();
+    const int activeIdx = m_config.activeProfileIndex();
+    if (activeIdx < 0 || activeIdx >= m_config.releaseProfiles.size()) return;
+    if (m_config.releaseProfiles.at(activeIdx).enabled == enabled) return;
+
+    if (enabled) {
+        AppConfig candidate = m_config;
+        candidate.releaseProfiles[activeIdx].enabled = true;
+        QString conflict;
+        if (findRemoteConflict(candidate, &conflict)) {
+            const QSignalBlocker blocker(m_ui->profileEnabledCheck);
+            m_ui->profileEnabledCheck->setChecked(false);
+            RoundedMessageBox::warning(this, QStringLiteral("远端目录冲突"), conflict);
+            return;
+        }
+    }
+
+    m_config.releaseProfiles[activeIdx].enabled = enabled;
+    refreshReleaseProfilesUi();
+    if (!enabled) {
+        for (const HostEntry &host : m_config.hosts) {
+            requestWorkerToStop(host.id);
+        }
+    }
+    saveConfiguration();
+    if (enabled) {
+        requestAutoSync(QStringLiteral("已启用方案「%1」，开始自动同步").arg(activeProfileName()));
+    } else {
+        statusBar()->showMessage(QStringLiteral("已停用方案「%1」").arg(activeProfileName()), 3000);
+    }
+}
+
+void MainWindow::importHostsFromOtherProfiles()
+{
+    if (m_isClosing) return;
+    collectUiToConfig();
+    struct CandidateHost {
+        QString profileName;
+        HostEntry host;
+    };
+    QVector<CandidateHost> candidates;
+    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
+        if (profile.id == m_config.activeProfileId) continue;
+        for (const HostEntry &host : profile.hosts) {
+            candidates.append({profile.name, host});
+        }
+    }
+    if (candidates.isEmpty()) {
+        RoundedMessageBox::information(this, QStringLiteral("导入远程主机"), QStringLiteral("其他同步方案中暂无可导入的远程主机。"));
+        return;
+    }
+
+    RoundedDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("importHostsDialog"));
+    dialog.setWindowTitle(QStringLiteral("从其他方案导入远程主机"));
+    dialog.resize(620, 380);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *hint = new QLabel(QStringLiteral("勾选要复制到当前方案「%1」的远程主机（仅表示导入，导入后默认保持未勾选状态，确认共享路径无误后再勾选参与同步）：").arg(activeProfileName()), &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto *list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("importHostsList"));
+    for (int index = 0; index < candidates.size(); ++index) {
+        const CandidateHost &entry = candidates.at(index);
+        const QString text = QStringLiteral("[%1] %2 — %3").arg(entry.profileName, hostDisplayText(entry.host), normalizePathForUi(entry.host.sharePath));
+        auto *item = new QListWidgetItem(text, list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+        item->setCheckState(Qt::Unchecked);
+        item->setData(Qt::UserRole, index);
+    }
+    layout->addWidget(list);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("导入选中"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    int importedCount = 0;
+    for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->checkState() != Qt::Checked) continue;
+        const int idx = list->item(row)->data(Qt::UserRole).toInt();
+        if (idx < 0 || idx >= candidates.size()) continue;
+        HostEntry clone = candidates.at(idx).host;
+        clone.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        clone.lastSyncUtc = QDateTime();
+        clone.enabled = false;
+        m_config.hosts.append(clone);
+        ++importedCount;
+    }
+    if (importedCount == 0) return;
+
+    m_config.syncActiveProfileFromTopLevel();
+    refreshHostTable();
+    refreshReleaseProfilesUi();
+    saveConfiguration();
+    statusBar()->showMessage(QStringLiteral("已导入 %1 台远程主机（默认未勾选，确认路径后再勾选参与同步）").arg(importedCount), 4000);
 }
 
 void MainWindow::collectUiToConfig()
@@ -2601,9 +3227,11 @@ void MainWindow::collectUiToConfig()
     QStringList allTypes;
     for (int index = 0; index < m_typeList->count(); ++index) {
         QListWidgetItem *item = m_typeList->item(index);
-        allTypes.append(normalizedExtension(item->text()));
+        const QString key = typeKeyForItem(item);
+        if (key.isEmpty()) continue;
+        allTypes.append(key);
         if (item->checkState() == Qt::Checked) {
-            types.append(normalizedExtension(item->text()));
+            types.append(key);
         }
     }
 
@@ -2621,6 +3249,7 @@ void MainWindow::collectUiToConfig()
         }
         refreshLastSyncTimes();
     }
+    m_config.syncActiveProfileFromTopLevel();
 }
 
 void MainWindow::refreshTypeList()
@@ -2632,10 +3261,18 @@ void MainWindow::refreshTypeList()
     QStringList selectedTypes = m_config.selectedFileTypes;
     allTypes.removeDuplicates();
     selectedTypes.removeDuplicates();
-    std::sort(allTypes.begin(), allTypes.end());
+    std::sort(allTypes.begin(), allTypes.end(), [](const QString &a, const QString &b) {
+        if (a == QLatin1String("*")) return b != QLatin1String("*");
+        if (b == QLatin1String("*")) return false;
+        return a < b;
+    });
 
     for (const QString &type : allTypes) {
-        auto *item = new QListWidgetItem(type, m_typeList);
+        auto *item = new QListWidgetItem(typeDisplayText(type), m_typeList);
+        item->setData(Qt::UserRole, type);
+        if (type == QLatin1String("*")) {
+            item->setToolTip(QStringLiteral("同步整个 Release 目录下的全部文件（含无扩展名文件），仍适用排除文件与按类型复制"));
+        }
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
         item->setCheckState(selectedTypes.contains(type) ? Qt::Checked : Qt::Unchecked);
     }
@@ -2646,7 +3283,6 @@ void MainWindow::refreshHostTable()
     m_copyPreview->dismiss();
     m_isRefreshingTable = true;
     m_rowWidgets.clear();
-    m_checkDisplays.clear();
     m_hostTable->setRowCount(m_config.hosts.size());
 
     for (int row = 0; row < m_config.hosts.size(); ++row) {
@@ -2689,8 +3325,13 @@ void MainWindow::refreshHostTable()
         widgets.progressBar = progressBar;
         m_rowWidgets.insert(host.id, widgets);
 
+        const auto cached = m_hostRuntimeStates.constFind(host.id);
         if (m_stoppingHostIds.contains(host.id)) {
-            updateHostRow(row, SyncWorker::Stopping, 0, "正在停止", "正在等待后台任务停止...", QString(), 0);
+            updateHostRow(row, SyncWorker::Stopping, 0, "正在停止", "正在等待后台任务停止...", QString(),
+                          cached != m_hostRuntimeStates.cend() ? cached->progressPercent : 0);
+        } else if (cached != m_hostRuntimeStates.cend() && cached->hasState) {
+            updateHostRow(row, cached->state, cached->mismatchPercent, cached->statusText,
+                          cached->detail, cached->detailTooltip, cached->progressPercent);
         } else {
             updateHostRow(row, SyncWorker::Checking, 0, "未检测", "等待状态刷新", "等待状态刷新", 0);
         }
@@ -2698,6 +3339,7 @@ void MainWindow::refreshHostTable()
 
     m_isRefreshingTable = false;
     refreshLastSyncTimes();
+    refreshReleaseProfilesUi();
 }
 
 void MainWindow::refreshLastSyncTimes()
@@ -2753,6 +3395,7 @@ void MainWindow::browseReleaseDir()
 
     addToReleaseDirHistory(dir);
     m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
     requestAutoSync("本地目录已更新，开始自动同步");
 }
@@ -2786,17 +3429,38 @@ void MainWindow::addOrUpdateHost(bool updateExisting)
         host.id = previousHost.id;
         if (normalizePathForUi(previousHost.sharePath).compare(host.sharePath, Qt::CaseInsensitive) == 0) {
             host.lastSyncUtc = previousHost.lastSyncUtc;
-        } else {
-            ++m_syncContextRevisions[host.id];
         }
-        m_config.hosts[row] = host;
     } else {
         host.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (host.name.isEmpty()) {
             host.name = defaultHostNameFromPath(host.sharePath);
         }
+    }
+
+    if (host.enabled) {
+        collectUiToConfig();
+        AppConfig candidate = m_config;
+        if (updateExisting) candidate.hosts[row] = host;
+        else candidate.hosts.push_back(host);
+        candidate.syncActiveProfileFromTopLevel();
+        QString conflict;
+        if (findRemoteConflict(candidate, &conflict)) {
+            RoundedMessageBox::warning(this, QStringLiteral("远端目录冲突"), conflict);
+            return;
+        }
+    }
+
+    if (updateExisting) {
+        const HostEntry &previousHost = m_config.hosts.at(row);
+        if (normalizePathForUi(previousHost.sharePath).compare(host.sharePath, Qt::CaseInsensitive) != 0) {
+            ++m_syncContextRevisions[host.id];
+            m_hostRuntimeStates.remove(host.id);
+        }
+        m_config.hosts[row] = host;
+    } else {
         m_config.hosts.push_back(host);
     }
+    m_config.syncActiveProfileFromTopLevel();
 
     refreshHostTable();
     if (!host.enabled) {
@@ -2823,11 +3487,15 @@ void MainWindow::removeSelectedHost()
         return;
     }
 
-    m_syncContextRevisions.remove(m_config.hosts.at(row).id);
-    m_copyPreview->removeHost(m_config.hosts.at(row).id);
-    Diagnostics::event("host.removed", {{"host", m_config.hosts.at(row).id}, {"name", m_config.hosts.at(row).name},
+    const QString removedId = m_config.hosts.at(row).id;
+    m_syncContextRevisions.remove(removedId);
+    m_hostRuntimeStates.remove(removedId);
+    m_checkDisplays.remove(removedId);
+    m_copyPreview->removeHost(removedId);
+    Diagnostics::event("host.removed", {{"host", removedId}, {"name", m_config.hosts.at(row).name},
         {"share", m_config.hosts.at(row).sharePath}});
     m_config.hosts.removeAt(row);
+    m_config.syncActiveProfileFromTopLevel();
     refreshHostTable();
     clearHostEditor();
     saveConfiguration();
@@ -2878,7 +3546,8 @@ void MainWindow::saveConfiguration()
         return;
     }
 
-    if (m_remoteDebugger) m_remoteDebugger->setHosts(m_config.hosts, -1);
+    if (m_remoteDebugger) m_remoteDebugger->setHosts(allConfiguredHosts(), -1);
+    refreshReleaseProfilesUi();
     statusBar()->showMessage("配置已保存", 3000);
     Diagnostics::record("config.saved", QString("hosts=%1 types=%2 rules=%3")
                         .arg(m_config.hosts.size()).arg(m_config.selectedFileTypes.size()).arg(m_config.syncRules.size()));
@@ -2907,6 +3576,7 @@ void MainWindow::syncNow()
         startOperations(true, false, fromShortcut);
     }
     m_lastFingerprint = currentLocalFingerprint();
+    m_lastFingerprints.insert(m_config.activeProfileId, m_lastFingerprint);
 }
 
 void MainWindow::stopAllOperations()
@@ -2934,23 +3604,31 @@ void MainWindow::addFileType()
 {
     const QString type = normalizedExtension(m_newTypeEdit->text());
     if (type.isEmpty()) {
-        RoundedMessageBox::warning(this, "提示", "请输入有效的扩展名，如 dll。");
+        RoundedMessageBox::warning(this, "提示", "请输入有效的扩展名（如 dll），或输入 * 表示同步全部文件。");
         return;
     }
 
     for (int index = 0; index < m_typeList->count(); ++index) {
-        if (normalizedExtension(m_typeList->item(index)->text()) == type) {
+        if (typeKeyForItem(m_typeList->item(index)) == type) {
             m_typeList->item(index)->setCheckState(Qt::Checked);
             m_newTypeEdit->clear();
+            m_lastFingerprint.clear();
+            m_lastFingerprints.remove(m_config.activeProfileId);
             saveConfiguration();
             return;
         }
     }
 
-    auto *item = new QListWidgetItem(type, m_typeList);
+    auto *item = new QListWidgetItem(typeDisplayText(type), m_typeList);
+    item->setData(Qt::UserRole, type);
+    if (type == QLatin1String("*")) {
+        item->setToolTip(QStringLiteral("同步整个 Release 目录下的全部文件（含无扩展名文件），仍适用排除文件与按类型复制"));
+    }
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
     item->setCheckState(Qt::Checked);
     m_newTypeEdit->clear();
+    m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
 }
 
@@ -2963,14 +3641,16 @@ void MainWindow::removeSelectedFileType()
     }
 
     delete m_typeList->takeItem(m_typeList->row(item));
-    saveConfiguration();
     m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
+    saveConfiguration();
 }
 
 void MainWindow::handleTypeItemChanged(QListWidgetItem *item)
 {
     Q_UNUSED(item);
     m_lastFingerprint.clear();
+    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
     requestAutoSync("同步类型已更新，开始自动同步");
 }
@@ -2986,7 +3666,24 @@ void MainWindow::handleHostTableItemChanged(QTableWidgetItem *item)
         return;
     }
 
-    m_config.hosts[row].enabled = item->checkState() == Qt::Checked;
+    const bool wantEnabled = item->checkState() == Qt::Checked;
+    if (wantEnabled) {
+        collectUiToConfig();
+        AppConfig candidate = m_config;
+        candidate.hosts[row].enabled = true;
+        candidate.syncActiveProfileFromTopLevel();
+        QString conflict;
+        if (findRemoteConflict(candidate, &conflict)) {
+            m_isRefreshingTable = true;
+            item->setCheckState(Qt::Unchecked);
+            m_isRefreshingTable = false;
+            RoundedMessageBox::warning(this, QStringLiteral("远端目录冲突"), conflict);
+            return;
+        }
+    }
+
+    m_config.hosts[row].enabled = wantEnabled;
+    m_config.syncActiveProfileFromTopLevel();
     if (!m_config.hosts[row].enabled) {
         requestWorkerToStop(m_config.hosts.at(row).id);
     }
@@ -3094,31 +3791,37 @@ void MainWindow::handleWorkerProgress(const QString &hostId, int percent, const 
         return;
     }
 
+    HostRuntimeState &runtime = m_hostRuntimeStates[hostId];
+    runtime.progressPercent = percent;
+    runtime.detail = detail;
+    runtime.detailTooltip = detail;
+    m_copyPreview->setDetails(hostId, detail, false);
+
     RowWidgets widgets = m_rowWidgets.value(hostId);
     if (widgets.progressBar != nullptr) {
         widgets.progressBar->setValue(percent);
     }
 
-    for (int row = 0; row < m_config.hosts.size(); ++row) {
-        if (m_config.hosts.at(row).id == hostId) {
-            if (m_hostTable->item(row, 6) != nullptr) {
-                m_hostTable->item(row, 6)->setText(detail);
-                m_hostTable->item(row, 6)->setToolTip(detail);
-                m_copyPreview->setDetails(hostId, detail, false);
-            }
-            break;
-        }
+    const int row = hostRowForId(hostId);
+    if (row >= 0 && m_hostTable->item(row, 6) != nullptr) {
+        m_hostTable->item(row, 6)->setText(detail);
+        m_hostTable->item(row, 6)->setToolTip(detail);
     }
 }
 
 void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state)
 {
-    if (state == SyncWorker::Syncing) {
+    const bool wasCopying = m_hostsCopying.contains(hostId);
+    const bool nowCopying = state == SyncWorker::Syncing;
+    if (nowCopying) {
         m_hostsCopying.insert(hostId);
     } else {
         m_hostsCopying.remove(hostId);
     }
     m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
+    if (wasCopying != nowCopying && m_config.releaseProfiles.size() > 1) {
+        refreshReleaseProfilesUi();
+    }
 }
 
 void MainWindow::handleWorkerState(const QString &hostId,
@@ -3135,13 +3838,23 @@ void MainWindow::handleWorkerState(const QString &hostId,
 
     updateCopyActivityForHostState(hostId, state);
 
-    for (int row = 0; row < m_config.hosts.size(); ++row) {
-        if (m_config.hosts.at(row).id == hostId) {
-            RowWidgets widgets = m_rowWidgets.value(hostId);
-            const int currentProgress = widgets.progressBar != nullptr ? widgets.progressBar->value() : 0;
-            updateHostRow(row, state, mismatchPercent, statusText, detail, detailTooltip, currentProgress);
-            break;
-        }
+    HostRuntimeState &runtime = m_hostRuntimeStates[hostId];
+    runtime.hasState = true;
+    runtime.state = state;
+    runtime.mismatchPercent = mismatchPercent;
+    runtime.statusText = statusText;
+    runtime.detail = detail;
+    runtime.detailTooltip = detailTooltip.isEmpty() ? detail : detailTooltip;
+    const bool remember = state != SyncWorker::Checking && state != SyncWorker::Syncing
+        && state != SyncWorker::Stopping;
+    m_copyPreview->setDetails(hostId, runtime.detailTooltip, remember);
+
+    const int row = hostRowForId(hostId);
+    if (row >= 0) {
+        RowWidgets widgets = m_rowWidgets.value(hostId);
+        const int currentProgress = widgets.progressBar != nullptr ? widgets.progressBar->value() : runtime.progressPercent;
+        if (state != SyncWorker::Checking) runtime.progressPercent = currentProgress;
+        updateHostRow(row, state, mismatchPercent, statusText, detail, detailTooltip, currentProgress);
     }
 }
 
@@ -3156,18 +3869,30 @@ bool MainWindow::handleWorkerCopySucceeded(const QString &hostId, const QDateTim
         return false;
     }
 
-    for (HostEntry &host : m_config.hosts) {
-        if (host.id == hostId) {
-            host.lastSyncUtc = completedUtc.toUTC();
-            refreshLastSyncTimes();
-            QString error;
-            if (!ConfigManager::save(m_configPath, m_config, &error)) {
-                RoundedMessageBox::warning(this, "同步时间保存失败", QString("文件同步已完成，但同步时间无法写入配置：%1").arg(error));
+    bool updated = false;
+    bool updatedActive = false;
+    for (ReleaseProfile &profile : m_config.releaseProfiles) {
+        for (HostEntry &host : profile.hosts) {
+            if (host.id == hostId) {
+                host.lastSyncUtc = completedUtc.toUTC();
+                updated = true;
+                if (profile.id == m_config.activeProfileId) updatedActive = true;
+                break;
             }
-            return true;
         }
+        if (updated) break;
     }
-    return false;
+    if (!updated) return false;
+
+    if (updatedActive) {
+        m_config.syncTopLevelFromActiveProfile();
+        refreshLastSyncTimes();
+    }
+    QString error;
+    if (!ConfigManager::save(m_configPath, m_config, &error)) {
+        RoundedMessageBox::warning(this, "同步时间保存失败", QString("文件同步已完成，但同步时间无法写入配置：%1").arg(error));
+    }
+    return true;
 }
 
 void MainWindow::handleWorkerFinished(const QString &hostId)
@@ -3188,25 +3913,37 @@ void MainWindow::pollForChanges()
         return;
     }
 
-    const QString fingerprint = currentLocalFingerprint();
-    if (m_lastFingerprint.isEmpty()) {
-        m_lastFingerprint = fingerprint;
+    collectUiToConfig();
+    bool hasMissingBaseline = false;
+    bool changed = false;
+    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
+        if (!profile.enabled) continue;
+        const QString fingerprint = localFingerprintForProfile(profile);
+        const QString previous = m_lastFingerprints.value(profile.id);
+        if (previous.isEmpty()) {
+            hasMissingBaseline = true;
+        } else if (fingerprint != previous) {
+            changed = true;
+        }
+        m_lastFingerprints.insert(profile.id, fingerprint);
+        if (profile.id == m_config.activeProfileId) {
+            m_lastFingerprint = fingerprint;
+        }
+    }
+
+    if (hasMissingBaseline) {
         startOperations(m_config.autoSync, true);
         return;
     }
 
-    const bool changed = fingerprint != m_lastFingerprint;
     // 本地无新变化且没有任务运行时视为空闲，此时执行已下载好的无感更新。
     if (!changed && installSilentUpdateIfIdle()) {
         return;
     }
-    if (changed) {
-        m_lastFingerprint = fingerprint;
-        if (m_config.autoSync) {
-            statusBar()->showMessage("检测到本地文件变化，开始自动同步", 3000);
-            startOperations(true, true);
-            return;
-        }
+    if (changed && m_config.autoSync) {
+        statusBar()->showMessage("检测到本地文件变化，开始自动同步", 3000);
+        startOperations(true, true);
+        return;
     }
 
     startOperations(m_config.autoSync, true);
@@ -3281,30 +4018,42 @@ QColor MainWindow::colorForState(int state, int mismatchPercent) const
     }
 }
 
-QString MainWindow::currentLocalFingerprint() const
+QString MainWindow::localFingerprintForProfile(const ReleaseProfile &profile) const
 {
-    QStringList selectedTypes;
-    for (int index = 0; index < m_typeList->count(); ++index) {
-        const QListWidgetItem *item = m_typeList->item(index);
-        if (item->checkState() == Qt::Checked) selectedTypes.append(normalizedExtension(item->text()));
-    }
-    const QString releaseDir = m_releaseDirEdit->currentText();
+    QStringList selectedTypes = profile.selectedFileTypes;
+    selectedTypes.removeDuplicates();
 #ifdef Q_OS_WIN
     const QString server = m_resourceUsageDialog && m_resourceUsageDialog->isVisible() && !m_resourceUsageDialog->isMinimized()
-        ? smbServerForPath(releaseDir) : QString();
+        ? smbServerForPath(profile.releaseDir) : QString();
     const ProcessResourceMonitor::NetworkActivity networkActivity(
         server.isEmpty() ? nullptr : m_resourceMonitor.get(), QStringLiteral("检查 Release 目录变化"),
         server.isEmpty() ? QStringList() : QStringList{server});
 #endif
-    return SyncPlan::fingerprint(releaseDir, selectedTypes, m_config.syncRules, m_config.excludedFilePatterns);
+    return SyncPlan::fingerprint(profile.releaseDir, selectedTypes, profile.syncRules, profile.excludedFilePatterns);
 }
+
+QString MainWindow::currentLocalFingerprint() const
+{
+    ReleaseProfile active = m_config.topLevelAsProfile();
+    active.releaseDir = m_releaseDirEdit->currentText();
+    active.selectedFileTypes.clear();
+    for (int index = 0; index < m_typeList->count(); ++index) {
+        const QListWidgetItem *item = m_typeList->item(index);
+        if (item->checkState() == Qt::Checked) {
+            const QString key = typeKeyForItem(item);
+            if (!key.isEmpty()) active.selectedFileTypes.append(key);
+        }
+    }
+    return localFingerprintForProfile(active);
+}
+
 QString MainWindow::normalizedExtension(const QString &value) const
 {
-    QString type = value.trimmed().toLower();
-    while (type.startsWith('.')) {
-        type.remove(0, 1);
+    QStringList normalized;
+    if (!SyncPlan::normalizeTypes(QStringList{value}, &normalized) || normalized.isEmpty()) {
+        return QString();
     }
-    return type;
+    return normalized.first();
 }
 
 void MainWindow::requestAutoSync(const QString &statusMessage)
@@ -3314,6 +4063,7 @@ void MainWindow::requestAutoSync(const QString &statusMessage)
     }
 
     m_lastFingerprint = currentLocalFingerprint();
+    m_lastFingerprints.insert(m_config.activeProfileId, m_lastFingerprint);
     if (hasRunningWorkers()) {
         m_pendingSyncAfterCurrentRun = true;
         m_pendingSyncStatusMessage = statusMessage;
@@ -3338,7 +4088,7 @@ QVector<int> MainWindow::targetRows() const
     return rows;
 }
 
-void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fromShortcut)
+void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fromShortcut, const QString &onlyProfileId)
 {
     if (m_isClosing || m_backgroundTasksPaused) {
         return;
@@ -3351,8 +4101,60 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         if (backgroundPoll) Diagnostics::backgroundState(m_configPath + "/eligibility", {}, result, {{"trigger", "background_poll"}, {"configuration", m_configPath}});
         else Diagnostics::event("sync.skipped", result);
     };
-    const QVector<int> rows = targetRows();
-    if (rows.isEmpty()) {
+
+    QString conflict;
+    if (findRemoteConflict(m_config, &conflict)) {
+        logSkipped("remote_conflict");
+        statusBar()->showMessage("同步已阻止：存在冲突的远端共享目录", 5000);
+        if (!backgroundPoll) {
+            if (feedback) m_syncCompletionToast->present("无法同步", "存在冲突的远端目录", SyncCompletionToast::Warning);
+            else RoundedMessageBox::warning(this, QStringLiteral("远端目录冲突"), conflict);
+        }
+        return;
+    }
+
+    struct PlannedTask {
+        ReleaseProfile profile;
+        HostEntry host;
+        QStringList selectedTypes;
+    };
+    QVector<PlannedTask> tasks;
+    int enabledProfiles = 0;
+    int enabledHostsCount = 0;
+    int profilesWithRulesOrTypes = 0;
+    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
+        if (!onlyProfileId.isEmpty() && profile.id != onlyProfileId) continue;
+        if (!profile.enabled) continue;
+        ++enabledProfiles;
+
+        QVector<HostEntry> enabledHosts;
+        for (const HostEntry &host : profile.hosts) {
+            if (host.enabled) enabledHosts.append(host);
+        }
+        enabledHostsCount += enabledHosts.size();
+        if (enabledHosts.isEmpty()) continue;
+
+        QStringList selectedTypes = profile.selectedFileTypes;
+        selectedTypes.removeDuplicates();
+        const bool hasRules = std::any_of(profile.syncRules.cbegin(), profile.syncRules.cend(),
+                                          [](const SyncRule &rule) { return rule.enabled; });
+        if (selectedTypes.isEmpty() && !hasRules) continue;
+        ++profilesWithRulesOrTypes;
+
+        for (const HostEntry &host : enabledHosts) {
+            tasks.append({profile, host, selectedTypes});
+        }
+    }
+
+    if (enabledProfiles == 0) {
+        logSkipped("no_enabled_profiles");
+        if (performCopy) {
+            statusBar()->showMessage("没有启用参与同步的 Release 方案。", 3000);
+            if (feedback) m_syncCompletionToast->present("无法同步", "请先勾选至少一个参与同步的方案", SyncCompletionToast::Warning);
+        }
+        return;
+    }
+    if (enabledHostsCount == 0) {
         logSkipped("no_target_hosts");
         if (performCopy) {
             statusBar()->showMessage("没有可同步的主机被勾选。", 3000);
@@ -3360,10 +4162,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         }
         return;
     }
-
-    QStringList selectedTypes = m_config.selectedFileTypes;
-    selectedTypes.removeDuplicates();
-    if (selectedTypes.isEmpty() && std::none_of(m_config.syncRules.cbegin(), m_config.syncRules.cend(), [](const SyncRule &rule) { return rule.enabled; })) {
+    if (profilesWithRulesOrTypes == 0 || tasks.isEmpty()) {
         logSkipped("no_types_or_rules");
         if (performCopy) {
             statusBar()->showMessage("请勾选基本同步类型，或启用至少一条附加同步规则。", 3000);
@@ -3375,16 +4174,19 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
     if (backgroundPoll) Diagnostics::backgroundState(m_configPath + "/eligibility", {}, {{"reason", "ready"}, {"copy", performCopy}}, {{"trigger", "background_poll"}, {"configuration", m_configPath}});
     if (feedback) m_syncCompletionToast->present("已收到手动同步请求", "正在检查文件", SyncCompletionToast::Information);
     const auto round = std::make_shared<SyncRoundFeedback>();
-    for (int row : rows) {
-        const HostEntry host = m_config.hosts.at(row);
+    const bool multipleEnabledProfiles = enabledProfiles > 1;
+    for (const PlannedTask &task : tasks) {
+        const ReleaseProfile &profile = task.profile;
+        const HostEntry &host = task.host;
+        const QString profileName = profile.name;
         if (m_runningThreads.contains(host.id)) {
             continue;
         }
 
         auto *thread = new QThread(this);
-        auto *worker = new SyncWorker(host, m_config.releaseDir, selectedTypes, performCopy,
-                                      m_config.syncRules, nullptr, m_config.excludedFilePatterns,
-                                      m_resourceMonitor, m_config.copyEngine, m_config.testCopyFileTypes);
+        auto *worker = new SyncWorker(host, profile.releaseDir, task.selectedTypes, performCopy,
+                                      profile.syncRules, nullptr, profile.excludedFilePatterns,
+                                      m_resourceMonitor, profile.copyEngine, profile.testCopyFileTypes);
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);
@@ -3440,12 +4242,17 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(worker, &SyncWorker::finished, this, &MainWindow::handleWorkerFinished);
         connect(worker, &SyncWorker::finished, worker, &QObject::deleteLater);
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-        connect(thread, &QThread::finished, this, [this, host, revision, display, round, feedback]() {
-            m_hostsCopying.remove(host.id);
+        connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback]() {
+            const bool wasCopying = m_hostsCopying.remove(host.id);
             m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
+            if (wasCopying && m_config.releaseProfiles.size() > 1) {
+                refreshReleaseProfilesUi();
+            }
             // 同一轮的工作线程可能以任意顺序退出，最后一个负责发布本轮的实际结果。
             if (m_syncContextRevisions.value(host.id) == revision && !m_stoppingHostIds.contains(host.id)) {
-                const auto name = hostDisplayText(host);
+                const auto name = multipleEnabledProfiles
+                    ? QStringLiteral("[%1] %2").arg(profileName, hostDisplayText(host))
+                    : hostDisplayText(host);
                 if (display->copied) round->copied.append(name);
                 else if (display->finalState == SyncWorker::InSync) ++round->upToDate;
                 else if (!display->finalStatus.isEmpty())
@@ -3456,13 +4263,19 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             m_runningThreads.remove(host.id);
             m_cancellationFlags.remove(host.id);
             if (m_stoppingHostIds.remove(host.id)) {
-                for (int row = 0; row < m_config.hosts.size(); ++row) {
-                    if (m_config.hosts.at(row).id == host.id) {
-                        const RowWidgets widgets = m_rowWidgets.value(host.id);
-                        const int progress = widgets.progressBar != nullptr ? widgets.progressBar->value() : 0;
-                        updateHostRow(row, SyncWorker::Stopped, 0, "已停止", "操作已被用户停止", QString(), progress);
-                        break;
-                    }
+                HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
+                runtime.hasState = true;
+                runtime.state = SyncWorker::Stopped;
+                runtime.mismatchPercent = 0;
+                runtime.statusText = QStringLiteral("已停止");
+                runtime.detail = QStringLiteral("操作已被用户停止");
+                runtime.detailTooltip = runtime.detail;
+                const int row = hostRowForId(host.id);
+                if (row >= 0) {
+                    const RowWidgets widgets = m_rowWidgets.value(host.id);
+                    const int progress = widgets.progressBar != nullptr ? widgets.progressBar->value() : runtime.progressPercent;
+                    runtime.progressPercent = progress;
+                    updateHostRow(row, SyncWorker::Stopped, 0, runtime.statusText, runtime.detail, QString(), progress);
                 }
             }
             if (!hasRunningWorkers()) {
@@ -3490,11 +4303,23 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 
         m_runningThreads.insert(host.id, thread);
         m_cancellationFlags.insert(host.id, worker->cancellationFlag());
-        if (!preserveChecking) updateHostRow(row, SyncWorker::Checking, 0,
-                      "检测中",
-                      "准备检测...",
-                      "准备检测...",
-                      0);
+        if (!preserveChecking) {
+            HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
+            runtime.hasState = true;
+            runtime.state = SyncWorker::Checking;
+            runtime.mismatchPercent = 0;
+            runtime.statusText = QStringLiteral("检测中");
+            runtime.detail = QStringLiteral("准备检测...");
+            runtime.detailTooltip = runtime.detail;
+            const int row = hostRowForId(host.id);
+            if (row >= 0) {
+                updateHostRow(row, SyncWorker::Checking, 0,
+                              runtime.statusText,
+                              runtime.detail,
+                              runtime.detailTooltip,
+                              0);
+            }
+        }
         thread->start();
     }
 }

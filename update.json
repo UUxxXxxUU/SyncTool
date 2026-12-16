@@ -1,21 +1,30 @@
 {
-  "version": "1.1.14",
-  "notes": "优化 Robocopy 和 FastCopy 的多目录小文件同步，并在资源占用面板显示程序内的网络收发速率。",
+  "version": "1.1.15",
+  "notes": "支持多 Release 方案独立配置与并行同步、输入 * 同步整个 Release 目录、远程主机状态表格自由拖动列宽，并新增升级后的新功能指引。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.14",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.14/RemoteReleaseSync-1.1.14-windows-x64-setup.exe",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.15",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.15/RemoteReleaseSync-1.1.15-windows-x64-setup.exe",
   "sections": [
     {
-      "title": "复制性能",
+      "title": "多 Release 方案并行同步",
       "items": [
-        "Robocopy 和 FastCopy 可并行处理不同目标目录的小批次，提高分散 DLL、PDB 等文件的同步效率。"
+        "支持新建、重命名、删除与切换多个 Release 方案，每个方案独立保存本地目录、基本同步类型、排除文件、附加规则、复制引擎、按类型复制及远程主机列表。",
+        "旧版 sync_config.json 启动时自动无损迁移为首个同步方案；勾选「参与同步」的多个方案在手动和自动同步时并行处理，无需来回切换。",
+        "新增远端共享目录冲突检测，阻止两个同时启用的方案指向相同或互相包含的远端目录，防止互相覆盖。",
+        "新建方案自动复用已有远程主机列表，且支持「从其他方案导入...」；复用和导入的主机均默认处于未勾选状态，避免误同步。"
       ]
     },
     {
-      "title": "资源占用",
+      "title": "全量通配符 *",
       "items": [
-        "新增程序内 HTTP 收发曲线，覆盖检查更新、下载校验文件与安装包、下载远程调试工具以及反馈请求。",
-        "相关网卡曲线覆盖共享目录检查与同步、设备扫描及远程部署中的 SMB 活动，并继续显示已确认网卡的链路速率。"
+        "基本同步、附加规则和「按类型复制」均支持输入 *（兼容 *.*）匹配全部文件（含无扩展名文件），仍继续生效排除文件、跳过 .lnk 快捷方式及按类型复制分流。"
+      ]
+    },
+    {
+      "title": "界面交互与指引",
+      "items": [
+        "「远程主机状态」全部列宽改为可人工拖动调整，自动记忆并在下次启动时恢复。",
+        "新增升级后首次自动弹出的「新功能指引」弹窗（可随时从「帮助 → 新功能指引...」查看），并同步更新 F1 使用技巧。"
       ]
     }
   ]

@@ -105,11 +105,29 @@ QRegularExpression fileNamePattern(const QString &pattern)
 }
 }
 
+bool SyncPlan::isAllTypesToken(const QString &value)
+{
+    const QString trimmed = value.trimmed();
+    return trimmed == QLatin1String("*") || trimmed == QLatin1String("*.*");
+}
+
+bool SyncPlan::pathsOverlap(const QString &leftPath, const QString &rightPath)
+{
+    if (leftPath.trimmed().isEmpty() || rightPath.trimmed().isEmpty()) return false;
+    const QString left = clean(leftPath);
+    const QString right = clean(rightPath);
+    return isWithin(left, right) || isWithin(right, left);
+}
+
 bool SyncPlan::normalizeTypes(const QStringList &values, QStringList *types, QString *error)
 {
     types->clear();
     for (QString value : values) {
         value = value.trimmed().toLower();
+        if (isAllTypesToken(value)) {
+            if (!types->contains(QStringLiteral("*"))) types->append(QStringLiteral("*"));
+            continue;
+        }
         if (value.startsWith("*.")) {
             value.remove(0, 2);
         }
@@ -117,7 +135,7 @@ bool SyncPlan::normalizeTypes(const QStringList &values, QStringList *types, QSt
             value.remove(0, 1);
         }
         if (value.isEmpty() || value.contains(QRegularExpression("[\\s\\\\/:*?\"<>|.;,]"))) {
-            if (error) *error = QString("无效的文件类型：%1；请填写 png、.qm 或 *.dll，多种类型用分号分隔。").arg(value);
+            if (error) *error = QString("无效的文件类型：%1；请填写 png、.qm、*.dll 或 *，多种类型用分号分隔。").arg(value);
             return false;
         }
 #ifdef Q_OS_WIN
@@ -216,6 +234,7 @@ bool SyncPlan::build(const QString &localBase, const QString &remoteBase, const 
         scope.localPath = local;
         scope.remotePath = remote;
         if (!normalizeTypes(baseTypes, &scope.fileTypes, error)) return false;
+        if (scope.fileTypes.contains(QStringLiteral("*"))) scope.fileTypes.clear();
         scopes->append(scope);
     }
     for (const SyncRule &rule : rules) {
@@ -223,6 +242,7 @@ bool SyncPlan::build(const QString &localBase, const QString &remoteBase, const 
         Scope scope;
         if (!normalizeRelativePath(rule.relativePath, &scope.relativePath, error)
             || !normalizeTypes(rule.fileTypes, &scope.fileTypes, error)) return false;
+        if (scope.fileTypes.contains(QStringLiteral("*"))) scope.fileTypes.clear();
         scope.localPath = resolvePath(local, scope.relativePath);
         scope.remotePath = resolvePath(remote, scope.relativePath);
         if (!validateRemotePath(remoteBase, scope.relativePath, error)) return false;

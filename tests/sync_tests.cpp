@@ -35,6 +35,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QInputDialog>
 #include <QInputMethodEvent>
 #include <QLineEdit>
 #include <QListWidget>
@@ -219,6 +220,7 @@ private:
         host.name = "测试主机";
         host.sharePath = target();
         config.hosts.append(host);
+        config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
         QString error;
         if (!ConfigManager::save(configPath(), config, &error)) qFatal("Cannot save test config");
         auto result = std::make_unique<MainWindow>(nullptr, configPath(), false);
@@ -233,7 +235,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.14");
+        QApplication::setApplicationVersion("1.1.15");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -319,7 +321,10 @@ private slots:
         QStringList types;
         QVERIFY(SyncPlan::normalizeTypes({".PNG", "*.qm", "png"}, &types, &error));
         QCOMPARE(types, QStringList({"png", "qm"}));
-        QVERIFY(!SyncPlan::normalizeTypes({"*"}, &types, &error));
+        QVERIFY(SyncPlan::normalizeTypes({"*", "*.*"}, &types, &error));
+        QCOMPARE(types, QStringList({"*"}));
+        QVERIFY(!SyncPlan::normalizeTypes({"a*b"}, &types, &error));
+        QVERIFY(!SyncPlan::normalizeTypes({"?"}, &types, &error));
     }
     void ctrlClickOpensCurrentReleaseDirectory()
     {
@@ -1338,7 +1343,7 @@ private slots:
         auto *table = main->findChild<QTableWidget *>("ruleTable");
         QVERIFY(tabs && table);
         QCOMPARE(main->centralWidget()->objectName(), QString("centralWidget"));
-        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->count(), 4);
         tabs->setCurrentWidget(main->findChild<QWidget *>("rulesTab"));
         QTimer::singleShot(0, [&]() {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -3986,6 +3991,280 @@ private slots:
         QVERIFY(QFile::remove(path));
         QTRY_VERIFY_WITH_TIMEOUT(!measuredNetwork.isEmpty(), 3000);
         qInfo().noquote() << measuredNetwork;
+    }
+
+    void hostTableColumnsAreInteractiveAndPersisted()
+    {
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        auto *table = main->findChild<QTableWidget *>("hostTable");
+        QVERIFY(table);
+        auto *header = table->horizontalHeader();
+        QVERIFY(header);
+        for (int col = 0; col < table->columnCount(); ++col) {
+            QCOMPARE(header->sectionResizeMode(col), QHeaderView::Interactive);
+        }
+
+        const QVector<int> resized{64, 150, 260, 110, 175, 108, 240, 185};
+        for (int col = 0; col < resized.size(); ++col) {
+            table->setColumnWidth(col, resized.at(col));
+        }
+        main->saveHostTableColumnWidths();
+
+        const AppConfig reloaded = ConfigManager::load(configPath());
+        QCOMPARE(reloaded.hostTableColumnWidths, resized);
+
+        auto reopened = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*reopened);
+        auto *reopenedTable = reopened->findChild<QTableWidget *>("hostTable");
+        QVERIFY(reopenedTable);
+        for (int col = 0; col < resized.size(); ++col) {
+            QCOMPARE(reopenedTable->columnWidth(col), resized.at(col));
+        }
+    }
+
+    void wildcardStarSyncsEntireReleaseWithExclusionsAndTestCopy()
+    {
+        QStringList normalized;
+        QString error;
+        QVERIFY2(SyncPlan::normalizeTypes(QStringList{"*", "*.*", ".DLL"}, &normalized, &error), qPrintable(error));
+        QCOMPARE(normalized, QStringList({"*", "dll"}));
+
+        QVERIFY(writeFile(source() + "/app.exe", "EXE-DATA"));
+        QVERIFY(writeFile(source() + "/sub/data.bin", "BIN-DATA"));
+        QVERIFY(writeFile(source() + "/README", "NO-EXT-FILE"));
+        QVERIFY(writeFile(source() + "/skip.tmp", "TEMP-EXCLUDED"));
+        QVERIFY(writeFile(source() + "/sub/secret.txt", "SECRET-EXCLUDED"));
+
+        HostEntry host;
+        host.id = "star-host";
+        host.sharePath = target();
+        SyncWorker worker(host, source(), QStringList{"*"}, true, {}, nullptr,
+                          QStringList{"*.tmp", "secret.txt"});
+        int finalState = -1;
+        QString finalDetail;
+        QObject::connect(&worker, &SyncWorker::stateChanged,
+                         [&](const QString &, int state, int, const QString &, const QString &detail, const QString &) {
+            finalState = state;
+            finalDetail = detail;
+        });
+        worker.process();
+        QVERIFY2(finalState == SyncWorker::InSync, qPrintable(finalDetail));
+        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("EXE-DATA"));
+        QCOMPARE(readFile(target() + "/sub/data.bin"), QByteArray("BIN-DATA"));
+        QCOMPARE(readFile(target() + "/README"), QByteArray("NO-EXT-FILE"));
+        QVERIFY(!QFileInfo::exists(target() + "/skip.tmp"));
+        QVERIFY(!QFileInfo::exists(target() + "/sub/secret.txt"));
+
+        // Verify testCopyFileTypes="*" routes all files to CustomCopy/test.exe (errors cleanly when absent).
+        QVERIFY(writeFile(source() + "/extra.dat", "DAT-DATA"));
+        SyncWorker testCopyAll(host, source(), QStringList{"*"}, true, {}, nullptr,
+                               QStringList{"*.tmp", "secret.txt"}, {}, CopyEngine::Robocopy, QStringList{"*"});
+        QString testCopyStatus;
+        QString testCopyDetail;
+        QObject::connect(&testCopyAll, &SyncWorker::stateChanged,
+                         [&](const QString &, int state, int, const QString &status, const QString &detail, const QString &) {
+            finalState = state;
+            testCopyStatus = status;
+            testCopyDetail = detail;
+        });
+        testCopyAll.process();
+        QCOMPARE(finalState, int(SyncWorker::Error));
+        QVERIFY2(testCopyDetail.contains(QStringLiteral("CustomCopy\\test.exe")), qPrintable(testCopyDetail));
+
+        // Verify UI allows adding * in basic sync types and persists "*".
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        auto *newTypeEdit = main->findChild<QLineEdit *>("newTypeEdit");
+        auto *addTypeButton = main->findChild<QPushButton *>("addTypeButton");
+        QVERIFY(newTypeEdit && addTypeButton);
+        newTypeEdit->setText(QStringLiteral("*"));
+        addTypeButton->click();
+        const AppConfig saved = ConfigManager::load(configPath());
+        QVERIFY(saved.fileTypes.contains(QStringLiteral("*")));
+        QVERIFY(saved.selectedFileTypes.contains(QStringLiteral("*")));
+    }
+
+    void multiReleaseProfilesIsolateSyncParallelAndBlockConflicts()
+    {
+        const QString sourceA = root() + "/ProjectA/Release";
+        const QString targetA = root() + "/RemoteA/Release";
+        const QString sourceB = root() + "/ProjectB/Release";
+        const QString targetB = root() + "/RemoteB/Release";
+        QVERIFY(writeFile(sourceA + "/a.exe", "A-EXE"));
+        QVERIFY(writeFile(sourceA + "/a.note", "A-NOTE"));
+        QVERIFY(writeFile(sourceA + "/ignore.log", "A-LOG"));
+        QVERIFY(writeFile(sourceB + "/b.dll", "B-DLL"));
+        QVERIFY(writeFile(sourceB + "/b.exe", "B-EXE"));
+
+        AppConfig config;
+        config.autoSync = false;
+        config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
+
+        ReleaseProfile profileA;
+        profileA.id = QStringLiteral("profile-a");
+        profileA.name = QStringLiteral("项目A");
+        profileA.enabled = true;
+        profileA.releaseDir = sourceA;
+        profileA.fileTypes = QStringList{"*", "exe", "dll"};
+        profileA.selectedFileTypes = QStringList{"*"};
+        profileA.excludedFilePatterns = QStringList{"*.log"};
+        profileA.copyEngine = CopyEngine::Robocopy;
+        HostEntry hostA;
+        hostA.id = QStringLiteral("host-a");
+        hostA.name = QStringLiteral("主机A");
+        hostA.sharePath = targetA;
+        hostA.enabled = true;
+        profileA.hosts.append(hostA);
+
+        ReleaseProfile profileB;
+        profileB.id = QStringLiteral("profile-b");
+        profileB.name = QStringLiteral("项目B");
+        profileB.enabled = true;
+        profileB.releaseDir = sourceB;
+        profileB.fileTypes = QStringList{"dll", "exe"};
+        profileB.selectedFileTypes = QStringList{"dll"};
+        profileB.copyEngine = CopyEngine::FastCopy;
+        profileB.testCopyFileTypes = QStringList{"pdb"};
+        HostEntry hostB;
+        hostB.id = QStringLiteral("host-b");
+        hostB.name = QStringLiteral("主机B");
+        hostB.sharePath = targetB;
+        hostB.enabled = true;
+        profileB.hosts.append(hostB);
+
+        config.releaseProfiles = {profileA, profileB};
+        config.activeProfileId = profileA.id;
+        QString error;
+        QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
+
+        const AppConfig reloaded = ConfigManager::load(configPath());
+        QCOMPARE(reloaded.releaseProfiles.size(), 2);
+        QCOMPARE(reloaded.activeProfileId, profileA.id);
+        QCOMPARE(reloaded.releaseProfiles.at(1).copyEngine, CopyEngine::FastCopy);
+        QCOMPARE(reloaded.releaseProfiles.at(1).testCopyFileTypes, QStringList{"pdb"});
+
+        // Switch profiles in UI and verify full isolation.
+        auto main = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*main);
+        main->m_backgroundTasksPaused = true;
+        auto *profileCombo = main->findChild<QComboBox *>("releaseProfileCombo");
+        auto *hostTable = main->findChild<QTableWidget *>("hostTable");
+        auto *engineCombo = main->findChild<QComboBox *>("profileCopyEngineCombo");
+        auto *testCopyEdit = main->findChild<QLineEdit *>("profileTestCopyTypesEdit");
+        QVERIFY(profileCombo && hostTable && engineCombo && testCopyEdit);
+        QCOMPARE(profileCombo->count(), 2);
+        QCOMPARE(hostTable->rowCount(), 1);
+        QCOMPARE(hostTable->item(0, 1)->text(), QStringLiteral("主机A"));
+        QCOMPARE(engineCombo->currentData().toInt(), int(CopyEngine::Robocopy));
+        QVERIFY(testCopyEdit->text().isEmpty());
+
+        profileCombo->setCurrentIndex(1);
+        QCOMPARE(hostTable->rowCount(), 1);
+        QCOMPARE(hostTable->item(0, 1)->text(), QStringLiteral("主机B"));
+        QCOMPARE(engineCombo->currentData().toInt(), int(CopyEngine::FastCopy));
+        QCOMPARE(testCopyEdit->text(), QStringLiteral("pdb"));
+
+        // Switch back to Robocopy on profile B for real parallel Robocopy sync test.
+        engineCombo->setCurrentIndex(engineCombo->findData(int(CopyEngine::Robocopy)));
+        testCopyEdit->clear();
+        main->saveCopySettings();
+        profileCombo->setCurrentIndex(0);
+
+        // Run parallel manual sync for both enabled profiles without switching!
+        main->m_backgroundTasksPaused = false;
+        main->syncNow();
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+
+        QCOMPARE(readFile(targetA + "/a.exe"), QByteArray("A-EXE"));
+        QCOMPARE(readFile(targetA + "/a.note"), QByteArray("A-NOTE"));
+        QVERIFY(!QFileInfo::exists(targetA + "/ignore.log"));
+        QCOMPARE(readFile(targetB + "/b.dll"), QByteArray("B-DLL"));
+        QVERIFY(!QFileInfo::exists(targetB + "/b.exe"));
+
+        // Verify remote path conflict detection blocks overlapping targets between two enabled profiles.
+        AppConfig conflicting = main->m_config;
+        conflicting.releaseProfiles[1].hosts[0].sharePath = targetA + "/SubDir";
+        QString conflictMessage;
+        QVERIFY(main->findRemoteConflict(conflicting, &conflictMessage));
+        QVERIFY(conflictMessage.contains(QStringLiteral("项目A")));
+        QVERIFY(conflictMessage.contains(QStringLiteral("项目B")));
+
+        // Disabling one of the profiles resolves the conflict.
+        conflicting.releaseProfiles[1].enabled = false;
+        conflictMessage.clear();
+        QVERIFY(!main->findRemoteConflict(conflicting, &conflictMessage));
+
+        // Creating a new profile reuses existing hosts as unchecked copies.
+        main->m_backgroundTasksPaused = true;
+        auto *addProfileButton = main->findChild<QPushButton *>("addProfileButton");
+        auto *importHostsButton = main->findChild<QPushButton *>("importHostsButton");
+        QVERIFY(addProfileButton && importHostsButton);
+        QTimer::singleShot(0, main.get(), []() {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (auto *input = qobject_cast<QInputDialog *>(w); input && input->isVisible()) {
+                    input->setTextValue(QStringLiteral("项目C"));
+                    input->accept();
+                    return;
+                }
+            }
+        });
+        addProfileButton->click();
+        QCOMPARE(main->m_config.releaseProfiles.size(), 3);
+        QCOMPARE(main->m_config.hosts.size(), 2);
+        QVERIFY(!main->m_config.hosts.at(0).enabled);
+        QVERIFY(!main->m_config.hosts.at(1).enabled);
+        QVERIFY(main->m_config.hosts.at(0).id != hostA.id);
+        QVERIFY(main->m_config.hosts.at(1).id != hostB.id);
+        QCOMPARE(hostTable->rowCount(), 2);
+        QCOMPARE(hostTable->item(0, 0)->checkState(), Qt::Unchecked);
+        QCOMPARE(hostTable->item(1, 0)->checkState(), Qt::Unchecked);
+
+        // Importing hosts from other profiles keeps imported hosts unchecked (checkbox only selects which to import).
+        const int beforeImportCount = main->m_config.hosts.size();
+        QTimer::singleShot(0, main.get(), []() {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QStringLiteral("importHostsDialog") && w->isVisible()) {
+                    auto *list = w->findChild<QListWidget *>(QStringLiteral("importHostsList"));
+                    if (list && list->count() > 0) list->item(0)->setCheckState(Qt::Checked);
+                    if (auto *dialog = qobject_cast<QDialog *>(w)) dialog->accept();
+                    return;
+                }
+            }
+        });
+        importHostsButton->click();
+        QCOMPARE(main->m_config.hosts.size(), beforeImportCount + 1);
+        QVERIFY(!main->m_config.hosts.last().enabled);
+        QCOMPARE(hostTable->item(beforeImportCount, 0)->checkState(), Qt::Unchecked);
+    }
+
+    void featureGuideAutoShowsOnceAndPersistsSeenVersion()
+    {
+        AppConfig config;
+        config.releaseDir = source();
+        config.fileTypes = QStringList{"exe"};
+        config.selectedFileTypes = QStringList{"exe"};
+        config.autoSync = false;
+        config.seenFeatureGuideVersion = 0;
+        QString error;
+        QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
+
+        auto main = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*main);
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        QTRY_VERIFY_WITH_TIMEOUT(main->m_featureGuideDialog != nullptr && main->m_featureGuideDialog->isVisible(), 3000);
+        main->m_featureGuideDialog->accept();
+        QTRY_VERIFY_WITH_TIMEOUT(main->m_featureGuideDialog == nullptr, 3000);
+
+        QCOMPARE(ConfigManager::load(configPath()).seenFeatureGuideVersion, AppConfig::kCurrentFeatureGuideVersion);
+
+        auto second = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*second);
+        second->m_backgroundTasksPaused = true;
+        second->show();
+        QTest::qWait(100);
+        QVERIFY(second->m_featureGuideDialog == nullptr);
     }
 };
 

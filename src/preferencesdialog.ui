@@ -96,10 +96,10 @@
        <property name="buddy"><cstring>testCopyTypesEdit</cstring></property>
       </widget></item>
       <item><widget class="QLineEdit" name="testCopyTypesEdit">
-       <property name="placeholderText"><string>例如 dll、pdb</string></property>
+       <property name="placeholderText"><string>例如 dll、pdb 或 *</string></property>
       </widget></item>
       <item><widget class="QLabel" name="testCopyHelpLabel">
-       <property name="text"><string>用逗号、分号或空格分隔。留空时，所有文件使用常规复制引擎。</string></property>
+       <property name="text"><string>用逗号、分号或空格分隔，支持 * 表示全部文件。留空时，所有文件使用常规复制引擎。（此设置及复制引擎作用于当前 Release 方案）</string></property>
        <property name="wordWrap"><bool>true</bool></property>
       </widget></item>
       <item><widget class="QLabel" name="testCopyDirectoryLabel">

@@ -63,6 +63,60 @@
                     </property>
                     <layout class="QVBoxLayout" name="localLayout">
                       <item>
+                        <layout class="QHBoxLayout" name="profileLayout" stretch="0,1,0,0,0,0">
+                          <item>
+                            <widget class="QLabel" name="profileLabel">
+                              <property name="text">
+                                <string>同步方案</string>
+                              </property>
+                              <property name="buddy"><cstring>releaseProfileCombo</cstring></property>
+                            </widget>
+                          </item>
+                          <item>
+                            <widget class="QComboBox" name="releaseProfileCombo">
+                              <property name="sizeAdjustPolicy">
+                                <enum>QComboBox::AdjustToMinimumContentsLengthWithIcon</enum>
+                              </property>
+                              <property name="minimumContentsLength"><number>12</number></property>
+                              <property name="toolTip">
+                                <string>每个 Release 方案独立保存目录、规则、复制方式与远程主机配置</string>
+                              </property>
+                            </widget>
+                          </item>
+                          <item>
+                            <widget class="QCheckBox" name="profileEnabledCheck">
+                              <property name="text">
+                                <string>参与同步</string>
+                              </property>
+                              <property name="toolTip">
+                                <string>勾选后，手动同步和自动同步都会处理此 Release 方案</string>
+                              </property>
+                            </widget>
+                          </item>
+                          <item>
+                            <widget class="QPushButton" name="addProfileButton">
+                              <property name="text">
+                                <string>新建方案</string>
+                              </property>
+                            </widget>
+                          </item>
+                          <item>
+                            <widget class="QPushButton" name="renameProfileButton">
+                              <property name="text">
+                                <string>重命名</string>
+                              </property>
+                            </widget>
+                          </item>
+                          <item>
+                            <widget class="QPushButton" name="removeProfileButton">
+                              <property name="text">
+                                <string>删除方案</string>
+                              </property>
+                            </widget>
+                          </item>
+                        </layout>
+                      </item>
+                      <item>
                         <layout class="QHBoxLayout" name="dirLayout" stretch="0,1,0,0,0,0">
                           <item>
                             <widget class="QLabel" name="dirLabel">
@@ -129,7 +183,7 @@
                                   <item>
                                     <widget class="QLineEdit" name="newTypeEdit">
                                       <property name="placeholderText">
-                                        <string>输入扩展名如 dll</string>
+                                        <string>输入扩展名如 dll，或 * 同步全部</string>
                                       </property>
                                     </widget>
                                   </item>
@@ -281,6 +335,79 @@
                               </item>
                             </layout>
                           </widget>
+                          <widget class="QWidget" name="copyTab">
+                            <attribute name="title">
+                              <string>复制方式</string>
+                            </attribute>
+                            <layout class="QVBoxLayout" name="profileCopyLayout">
+                              <item>
+                                <layout class="QHBoxLayout" name="profileCopyEngineRow" stretch="0,1,0">
+                                  <item>
+                                    <widget class="QLabel" name="profileCopyEngineLabel">
+                                      <property name="text">
+                                        <string>常规复制引擎</string>
+                                      </property>
+                                      <property name="buddy"><cstring>profileCopyEngineCombo</cstring></property>
+                                    </widget>
+                                  </item>
+                                  <item>
+                                    <widget class="QComboBox" name="profileCopyEngineCombo" />
+                                  </item>
+                                  <item>
+                                    <widget class="QPushButton" name="applyCopySettingsButton">
+                                      <property name="text">
+                                        <string>应用复制方式</string>
+                                      </property>
+                                    </widget>
+                                  </item>
+                                </layout>
+                              </item>
+                              <item>
+                                <layout class="QHBoxLayout" name="profileTestCopyRow" stretch="0,1">
+                                  <item>
+                                    <widget class="QLabel" name="profileTestCopyLabel">
+                                      <property name="text">
+                                        <string>按类型复制</string>
+                                      </property>
+                                      <property name="buddy"><cstring>profileTestCopyTypesEdit</cstring></property>
+                                    </widget>
+                                  </item>
+                                  <item>
+                                    <widget class="QLineEdit" name="profileTestCopyTypesEdit">
+                                      <property name="placeholderText">
+                                        <string>例如 dll; pdb，或输入 * 全部走自定义组件；留空则全部用常规引擎</string>
+                                      </property>
+                                    </widget>
+                                  </item>
+                                </layout>
+                              </item>
+                              <item>
+                                <widget class="QLabel" name="profileCopyHelpLabel">
+                                  <property name="text">
+                                    <string>此处的复制引擎与按类型复制仅对当前 Release 方案生效。自定义组件位于程序目录下的 &lt;a href="custom-copy"&gt;CustomCopy&lt;/a&gt;（Ctrl+单击打开）。</string>
+                                  </property>
+                                  <property name="textFormat"><enum>Qt::RichText</enum></property>
+                                  <property name="textInteractionFlags"><set>Qt::LinksAccessibleByMouse</set></property>
+                                  <property name="wordWrap"><bool>true</bool></property>
+                                </widget>
+                              </item>
+                              <item>
+                                <widget class="QLabel" name="profileCopyError">
+                                  <property name="visible"><bool>false</bool></property>
+                                  <property name="text"><string /></property>
+                                  <property name="textFormat"><enum>Qt::PlainText</enum></property>
+                                  <property name="wordWrap"><bool>true</bool></property>
+                                  <property name="styleSheet"><string>color: #b42318;</string></property>
+                                </widget>
+                              </item>
+                              <item>
+                                <spacer name="profileCopySpacer">
+                                  <property name="orientation"><enum>Qt::Vertical</enum></property>
+                                  <property name="sizeHint" stdset="0"><size><width>20</width><height>0</height></size></property>
+                                </spacer>
+                              </item>
+                            </layout>
+                          </widget>
                         </widget>
                       </item>
                     </layout>
@@ -400,6 +527,16 @@
                             </widget>
                           </item>
                           <item>
+                            <widget class="QPushButton" name="importHostsButton">
+                              <property name="text">
+                                <string>从其他方案导入...</string>
+                              </property>
+                              <property name="toolTip">
+                                <string>从其他 Release 方案复制远程主机配置到当前方案</string>
+                              </property>
+                            </widget>
+                          </item>
+                          <item>
                             <spacer name="hostSpacer">
                               <property name="orientation">
                                 <enum>Qt::Horizontal</enum>
@@ -510,6 +647,7 @@
       <widget class="QMenu" name="helpMenu">
         <property name="title"><string>帮助(&amp;H)</string></property>
         <addaction name="usageTipsAction" />
+        <addaction name="featureGuideAction" />
         <addaction name="checkUpdatesAction" />
       </widget>
       <widget class="QMenu" name="toolsMenu">
@@ -585,8 +723,18 @@
         <string>F1</string>
       </property>
     </action>
+    <action name="featureGuideAction">
+      <property name="text">
+        <string>新功能指引...</string>
+      </property>
+    </action>
   </widget>
   <tabstops>
+    <tabstop>releaseProfileCombo</tabstop>
+    <tabstop>profileEnabledCheck</tabstop>
+    <tabstop>addProfileButton</tabstop>
+    <tabstop>renameProfileButton</tabstop>
+    <tabstop>removeProfileButton</tabstop>
     <tabstop>releaseDirEdit</tabstop>
     <tabstop>browseButton</tabstop>
     <tabstop>refreshButton</tabstop>

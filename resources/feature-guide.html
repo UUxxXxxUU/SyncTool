@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>新功能指引</title>
+<style>
+body { font-family: 'Microsoft YaHei', sans-serif; color: #243247; line-height: 1.65; margin: 4px 8px; }
+h2 { color: #1b4f9c; margin: 0 0 8px 0; font-size: 18px; }
+p.lead { color: #52606d; margin: 0 0 14px 0; }
+.card { background: #f6f9fc; border: 1px solid #d9e4f2; border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+.card h3 { margin: 0 0 6px 0; color: #1d3557; font-size: 14px; }
+.card ul { margin: 4px 0 0 0; padding-left: 20px; }
+.card li { margin-bottom: 4px; }
+code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: Consolas, monospace; color: #163a70; }
+.note { color: #52606d; font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h2>欢迎使用新版远程 Release 同步工具</h2>
+<p class="lead">您原有的配置、主机列表与同步规则已自动迁移为首个同步方案，以下为本次新增的核心功能：</p>
+
+<div class="card">
+  <h3>1. 多 Release 方案并行同步（配置隔离 + 防误覆盖）</h3>
+  <ul>
+    <li>在「本地目录与同步规则」顶部可<b>新建、重命名、删除、切换</b>多个 Release 方案。</li>
+    <li>每个方案独立保存自己的 <b>Release 目录、基本同步类型、排除文件、附加规则、复制方式（复制引擎与按类型复制）以及远程主机列表</b>，切换目录不会再影响其他方案的主机勾选。</li>
+    <li>勾选方案旁的「参与同步」后，<b>手动同步与自动同步会同时处理所有已启用方案</b>，无需来回切换。</li>
+    <li>新建方案会自动复用已有远程主机列表，也可通过「从其他方案导入...」补充；复用和导入的主机均默认处于<b>未勾选</b>状态，避免误同步。</li>
+    <li>若两个同时启用的方案指向了相同或互相包含的远端共享目录，程序会自动拦截提示，防止互相覆盖。</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>2. 输入 <code>*</code> 同步整个 Release 目录</h3>
+  <ul>
+    <li>在「基本同步」中输入 <code>*</code>（兼容 <code>*.*</code>）并勾选，即可同步整个 Release 目录下的全部文件（含无扩展名文件）。</li>
+    <li>使用 <code>*</code> 时，<b>排除文件</b>、跳过 Windows 快捷方式（<code>.lnk</code>）以及<b>按类型复制</b>分流仍然生效；建议配合「排除文件」过滤临时文件。</li>
+    <li>「附加规则」和「按类型复制」同样支持输入 <code>*</code> 表示全部文件。</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>3. 远程主机状态表格列宽自由拖动</h3>
+  <ul>
+    <li>「远程主机状态」表头各列现已支持人工拖动调节宽度，双击分隔线可自适应内容宽度。</li>
+    <li>拖动后的列宽会自动保存到配置，下次启动软件时自动恢复。</li>
+  </ul>
+</div>
+
+<p class="note">随时可通过菜单栏「帮助 → 新功能指引」或按 F1 查看「使用技巧」再次回顾以上内容。</p>
+</body>
+</html>

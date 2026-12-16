@@ -3,6 +3,7 @@
         <file>interface.qss</file>
         <file>exclusions-example.html</file>
         <file>hostname-help.html</file>
+        <file>feature-guide.html</file>
         <file>hostname-guide.png</file>
         <file>remote-deploy.ps1</file>
         <file>remote-launch.ps1</file>

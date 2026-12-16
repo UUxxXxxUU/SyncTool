@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <optional>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -15,6 +16,18 @@ struct HostEntry
     QString password;
     bool enabled = true;
     QDateTime lastSyncUtc;
+
+    bool operator==(const HostEntry &other) const
+    {
+        return id == other.id
+            && name == other.name
+            && sharePath == other.sharePath
+            && username == other.username
+            && password == other.password
+            && enabled == other.enabled
+            && lastSyncUtc == other.lastSyncUtc;
+    }
+    bool operator!=(const HostEntry &other) const { return !(*this == other); }
 };
 
 // 路径同时相对于本地和远端 Release 目录；空类型列表表示全部文件。
@@ -44,9 +57,45 @@ struct ShortcutBinding
 
 enum class CopyEngine { Robocopy, Rclone, FastCopy };
 
+// 单个 Release 目录的独立同步配置方案。
+struct ReleaseProfile
+{
+    QString id;
+    QString name;
+    bool enabled = true;
+    QString releaseDir;
+    QStringList fileTypes;
+    QStringList selectedFileTypes;
+    QStringList excludedFilePatterns;
+    QVector<SyncRule> syncRules;
+    QVector<HostEntry> hosts;
+    CopyEngine copyEngine = CopyEngine::Robocopy;
+    QStringList testCopyFileTypes;
+
+    bool sameConfiguration(const ReleaseProfile &other) const
+    {
+        return releaseDir == other.releaseDir
+            && fileTypes == other.fileTypes
+            && selectedFileTypes == other.selectedFileTypes
+            && excludedFilePatterns == other.excludedFilePatterns
+            && syncRules == other.syncRules
+            && hosts == other.hosts
+            && copyEngine == other.copyEngine
+            && testCopyFileTypes == other.testCopyFileTypes;
+    }
+
+    bool operator==(const ReleaseProfile &other) const
+    {
+        return id == other.id && name == other.name && enabled == other.enabled && sameConfiguration(other);
+    }
+    bool operator!=(const ReleaseProfile &other) const { return !(*this == other); }
+};
+
 // 应用持久化配置。
 struct AppConfig
 {
+    static constexpr int kCurrentFeatureGuideVersion = 1;
+
     QString releaseDir;
     QStringList fileTypes;
     QStringList selectedFileTypes;
@@ -64,4 +113,79 @@ struct AppConfig
     bool showShortcutFeedback = true;
     CopyEngine copyEngine = CopyEngine::Robocopy;
     QStringList testCopyFileTypes;
+    QVector<ReleaseProfile> releaseProfiles;
+    QString activeProfileId;
+    QVector<int> hostTableColumnWidths;
+    int seenFeatureGuideVersion = 0;
+    std::optional<ReleaseProfile> loadedActiveProfileSnapshot;
+
+    int activeProfileIndex() const
+    {
+        if (releaseProfiles.isEmpty()) return -1;
+        for (int index = 0; index < releaseProfiles.size(); ++index) {
+            if (releaseProfiles.at(index).id == activeProfileId) return index;
+        }
+        return 0;
+    }
+
+    ReleaseProfile topLevelAsProfile() const
+    {
+        ReleaseProfile profile;
+        profile.releaseDir = releaseDir;
+        profile.fileTypes = fileTypes;
+        profile.selectedFileTypes = selectedFileTypes;
+        profile.excludedFilePatterns = excludedFilePatterns;
+        profile.syncRules = syncRules;
+        profile.hosts = hosts;
+        profile.copyEngine = copyEngine;
+        profile.testCopyFileTypes = testCopyFileTypes;
+        return profile;
+    }
+
+    void applyTopLevelToProfile(ReleaseProfile &profile) const
+    {
+        profile.releaseDir = releaseDir;
+        profile.fileTypes = fileTypes;
+        profile.selectedFileTypes = selectedFileTypes;
+        profile.excludedFilePatterns = excludedFilePatterns;
+        profile.syncRules = syncRules;
+        profile.hosts = hosts;
+        profile.copyEngine = copyEngine;
+        profile.testCopyFileTypes = testCopyFileTypes;
+    }
+
+    void applyProfileToTopLevel(const ReleaseProfile &profile)
+    {
+        releaseDir = profile.releaseDir;
+        fileTypes = profile.fileTypes;
+        selectedFileTypes = profile.selectedFileTypes;
+        excludedFilePatterns = profile.excludedFilePatterns;
+        syncRules = profile.syncRules;
+        hosts = profile.hosts;
+        copyEngine = profile.copyEngine;
+        testCopyFileTypes = profile.testCopyFileTypes;
+    }
+
+    void syncActiveProfileFromTopLevel()
+    {
+        if (releaseProfiles.isEmpty()) {
+            ReleaseProfile profile;
+            profile.id = activeProfileId;
+            profile.enabled = true;
+            applyTopLevelToProfile(profile);
+            releaseProfiles.append(profile);
+            return;
+        }
+        const int index = activeProfileIndex();
+        applyTopLevelToProfile(releaseProfiles[index]);
+        activeProfileId = releaseProfiles.at(index).id;
+    }
+
+    void syncTopLevelFromActiveProfile()
+    {
+        if (releaseProfiles.isEmpty()) return;
+        const int index = activeProfileIndex();
+        activeProfileId = releaseProfiles.at(index).id;
+        applyProfileToTopLevel(releaseProfiles.at(index));
+    }
 };

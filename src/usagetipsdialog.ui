@@ -359,6 +359,63 @@
                 </widget>
               </item>
               <item>
+                <widget class="QGroupBox" name="section4">
+                  <property name="title">
+                    <string>多方案同步与通配符</string>
+                  </property>
+                  <layout class="QFormLayout" name="form4">
+                    <property name="rowWrapPolicy">
+                      <enum>QFormLayout::WrapLongRows</enum>
+                    </property>
+                    <property name="horizontalSpacing">
+                      <number>18</number>
+                    </property>
+                    <property name="verticalSpacing">
+                      <number>12</number>
+                    </property>
+                    <item row="0" column="0">
+                      <widget class="QLabel" name="gesture4_0">
+                        <property name="font"><font><bold>true</bold></font></property>
+                        <property name="text"><string>多 Release 方案并行</string></property>
+                      </widget>
+                    </item>
+                    <item row="0" column="1">
+                      <widget class="QLabel" name="detail4_0">
+                        <property name="text"><string>在顶部可管理多个 Release 方案，各自独立保存目录、规则、复制方式和远程主机。勾选「参与同步」的方案会在手动与自动同步时同时执行，且会自动阻止不同方案覆盖同一远端目录。</string></property>
+                        <property name="wordWrap"><bool>true</bool></property>
+                        <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+                      </widget>
+                    </item>
+                    <item row="1" column="0">
+                      <widget class="QLabel" name="gesture4_1">
+                        <property name="font"><font><bold>true</bold></font></property>
+                        <property name="text"><string>输入 * 同步整个 Release</string></property>
+                      </widget>
+                    </item>
+                    <item row="1" column="1">
+                      <widget class="QLabel" name="detail4_1">
+                        <property name="text"><string>基本同步、附加规则和按类型复制均支持输入 *（兼容 *.*）表示全部文件（含无扩展名文件）；排除文件、跳过 .lnk 快捷方式和按类型复制分流仍然适用。</string></property>
+                        <property name="wordWrap"><bool>true</bool></property>
+                        <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+                      </widget>
+                    </item>
+                    <item row="2" column="0">
+                      <widget class="QLabel" name="gesture4_2">
+                        <property name="font"><font><bold>true</bold></font></property>
+                        <property name="text"><string>拖动远程主机表头分隔线</string></property>
+                      </widget>
+                    </item>
+                    <item row="2" column="1">
+                      <widget class="QLabel" name="detail4_2">
+                        <property name="text"><string>可人工调整「远程主机状态」每一列的列宽，程序会自动保存并在下次启动时恢复。</string></property>
+                        <property name="wordWrap"><bool>true</bool></property>
+                        <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+                      </widget>
+                    </item>
+                  </layout>
+                </widget>
+              </item>
+              <item>
                 <spacer name="spacer">
                   <property name="orientation">
                     <enum>Qt::Vertical</enum>
