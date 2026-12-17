@@ -49,6 +49,7 @@
 #include <QDirIterator>
 #include <QEvent>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -554,6 +555,9 @@ static const char *kUpdateInfoUrl = "https://raw.githubusercontent.com/UUxxXxxUU
 static const char *kReleaseListUrl = "https://github.com/UUxxXxxUU/SyncTool/releases";
 static const char *kReleaseTagUrl = "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v%1";
 static const char *kInstallerUrl = "https://github.com/UUxxXxxUU/SyncTool/releases/download/v%1/RemoteReleaseSync-%1-windows-x64-setup.exe";
+static const char *kRcloneComponentUrl = "https://github.com/UUxxXxxUU/SyncTool/releases/download/components-rclone-v1.76.0/rclone-1.76.0-windows-x64.zip";
+static const char *kRcloneComponentSha256 = "193059fb53b628a303f81c89c5d361c037395fc3d8062007408044656466d2f7";
+static const qint64 kMaxRcloneArchiveBytes = 128LL * 1024 * 1024;
 static const int kInstallerStallTimeoutMs = 60000;
 static const qint64 kMaxInstallerBytes = 512LL * 1024 * 1024;
 static const int kInstallDialogResult = 2;
@@ -1574,6 +1578,10 @@ void MainWindow::showPreferences()
             ui.errorLabel->show();
             return;
         }
+        if (preferences.copyEngine == CopyEngine::Rclone && m_manageSystemStartup
+            && SyncWorker::findRcloneExecutable().isEmpty()) {
+            ensureRcloneComponentAvailable(&dialog);
+        }
         if (!applyPreferences(preferences, &error)) {
             ui.errorLabel->setText(error);
             ui.errorLabel->show();
@@ -2094,6 +2102,8 @@ void MainWindow::requestUpdateInfo(bool useRawFallback)
                                                      QUrl(QString::fromLatin1(kReleaseTagUrl).arg(latestVersionText)));
             m_availableInstallerUrl = optionalHttpsUrl(info, "installerUrl",
                                                        QUrl(QString::fromLatin1(kInstallerUrl).arg(latestVersionText)));
+            m_availablePatchUrl = optionalHttpsUrl(info, "patchUrl", QUrl());
+            m_availableMinPatchBaseVersion = info.value("minPatchBaseVersion").toString().trimmed();
             m_availableUpdateSections = sections;
         } else {
             m_availableUpdateVersion.clear();
@@ -2101,6 +2111,8 @@ void MainWindow::requestUpdateInfo(bool useRawFallback)
             m_availableUpdateUrl = QUrl();
             m_availableReleaseUrl = QUrl();
             m_availableInstallerUrl = QUrl();
+            m_availablePatchUrl = QUrl();
+            m_availableMinPatchBaseVersion.clear();
             m_availableUpdateSections.clear();
         }
         finishUpdateCheck();
@@ -2318,7 +2330,9 @@ void MainWindow::startInstallerDownload(bool interactive)
     abortInstallerDownload();
     m_installAfterDownload = installAfterDownload;
     m_installerDownloadVersion = m_availableUpdateVersion;
-    m_installerDownloadUrl = m_availableInstallerUrl;
+    const QVersionNumber currentVer = QVersionNumber::fromString(QCoreApplication::applicationVersion());
+    m_installerDownloadIsPatch = canUsePatchUpdate(currentVer);
+    m_installerDownloadUrl = m_installerDownloadIsPatch ? m_availablePatchUrl : m_availableInstallerUrl;
     m_installerDownloadInteractive = interactive;
     if (!QSslSocket::supportsSsl()) {
         failInstallerDownload("当前发布包缺少 HTTPS 支持，请补齐与 Qt 配套的 TLS 运行库。");
@@ -2362,6 +2376,13 @@ void MainWindow::requestInstallerChecksum()
         }
         const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (reply->error() != QNetworkReply::NoError || statusCode != 200) {
+            if (m_installerDownloadIsPatch && m_availableInstallerUrl.isValid() && m_availableInstallerUrl != m_installerDownloadUrl) {
+                Diagnostics::event("update.patch_fallback", {{"reason", "checksum_fetch_failed"}, {"version", m_installerDownloadVersion}}, true);
+                m_installerDownloadIsPatch = false;
+                m_installerDownloadUrl = m_availableInstallerUrl;
+                requestInstallerChecksum();
+                return;
+            }
             failInstallerDownload(describeDownloadError(reply));
             return;
         }
@@ -2386,7 +2407,8 @@ void MainWindow::requestInstallerFile(const QString &expectedSha256)
         return;
     }
     const QString partPath = QDir(dirPath).filePath(
-        QString("RemoteReleaseSync-%1-windows-x64-setup.exe.part").arg(m_installerDownloadVersion));
+        QString(m_installerDownloadIsPatch ? "RemoteReleaseSync-%1-windows-x64-patch.zip.part"
+                                           : "RemoteReleaseSync-%1-windows-x64-setup.exe.part").arg(m_installerDownloadVersion));
     QFile::remove(partPath);
     m_installerFile = new QFile(partPath, this);
     if (!m_installerFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -2415,7 +2437,8 @@ void MainWindow::requestInstallerFile(const QString &expectedSha256)
         stallTimer->start(kInstallerStallTimeoutMs);
         if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
         const QString stage = total > 0 && received >= total
-            ? QString("正在完成下载与校验：%1") : QString("下载安装包：%1");
+            ? QString("正在完成下载与校验：%1")
+            : (m_installerDownloadIsPatch ? QString("下载增量补丁：%1") : QString("下载安装包：%1"));
         setUpdateDialogStatus(stage.arg(DownloadProgress::text(received, total)), DownloadProgress::percentage(received, total));
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, stallTimer, expectedSha256]() {
@@ -2432,6 +2455,21 @@ void MainWindow::requestInstallerFile(const QString &expectedSha256)
             return;
         }
         if (!succeeded) {
+            if (m_installerDownloadIsPatch && m_availableInstallerUrl.isValid() && m_availableInstallerUrl != m_installerDownloadUrl) {
+                if (m_installerFile != nullptr) {
+                    const QString failedPart = m_installerFile->fileName();
+                    m_installerFile->close();
+                    delete m_installerFile;
+                    m_installerFile = nullptr;
+                    QFile::remove(failedPart);
+                }
+                m_installerHash.reset();
+                Diagnostics::event("update.patch_fallback", {{"reason", "patch_download_failed"}, {"version", m_installerDownloadVersion}}, true);
+                m_installerDownloadIsPatch = false;
+                m_installerDownloadUrl = m_availableInstallerUrl;
+                requestInstallerChecksum();
+                return;
+            }
             failInstallerDownload(describeDownloadError(reply));
             return;
         }
@@ -2463,6 +2501,7 @@ void MainWindow::requestInstallerFile(const QString &expectedSha256)
         }
         m_readyInstallerPath = finalPath;
         m_readyInstallerVersion = m_installerDownloadVersion;
+        m_readyInstallerIsPatch = m_installerDownloadIsPatch;
         finishInstallerDownload();
     });
     stallTimer->start(kInstallerStallTimeoutMs);
@@ -2577,13 +2616,300 @@ void MainWindow::finishInstallerDownload()
     }
 }
 
+bool MainWindow::canUsePatchUpdate(const QVersionNumber &currentVersion) const
+{
+    if (!m_availablePatchUrl.isValid() || m_availablePatchUrl.scheme() != QStringLiteral("https")) {
+        return false;
+    }
+    if (!m_availableMinPatchBaseVersion.isEmpty()) {
+        const QVersionNumber minBase = QVersionNumber::fromString(m_availableMinPatchBaseVersion);
+        if (!minBase.isNull() && QVersionNumber::compare(currentVersion, minBase) < 0) {
+            return false;
+        }
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    return QFileInfo::exists(QDir(appDir).filePath(QStringLiteral("Qt5Core.dll")));
+}
+
+bool MainWindow::launchPatchUpdater(bool silent, QString *errorMessage)
+{
+#ifdef Q_OS_WIN
+    const QString appDir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
+    const bool writable = isDirectoryWritable(appDir);
+    if (silent && !writable) {
+        if (errorMessage) *errorMessage = QString("程序目录没有写入权限：%1").arg(appDir);
+        return false;
+    }
+    const QString scriptPath = QDir::toNativeSeparators(QDir(updateDownloadDir()).filePath(QStringLiteral("apply-patch.ps1")));
+    const QString logPath = QDir::toNativeSeparators(QDir(updateDownloadDir()).filePath(QStringLiteral("patch-install.log")));
+    const QString patchScript = QString::fromUtf8(R"PS(param([int]$ParentPid, [string]$PatchZip, [string]$AppDir, [string]$Relaunch, [string]$LogFile)
+$ErrorActionPreference = 'Stop'
+function Write-Log([string]$m) { Add-Content -LiteralPath $LogFile -Value ("[" + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "] " + $m) -Encoding UTF8 }
+try {
+  Write-Log "Applying patch $PatchZip to $AppDir (parent=$ParentPid, relaunch=$Relaunch)"
+  for ($i = 0; $i -lt 80; $i++) {
+    if (!(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
+  }
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $extractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("synctool-patch-" + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+  try {
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($PatchZip, $extractDir)
+    $exeCandidate = Join-Path $extractDir 'RemoteReleaseSync.exe'
+    if (!(Test-Path -LiteralPath $exeCandidate -PathType Leaf)) { throw 'Missing RemoteReleaseSync.exe in patch zip' }
+    Get-ChildItem -LiteralPath $extractDir -Recurse -File | ForEach-Object {
+      $rel = $_.FullName.Substring($extractDir.Length).TrimStart('\', '/')
+      $dest = Join-Path $AppDir $rel
+      $destParent = Split-Path -Parent $dest
+      if ($destParent -and !(Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+      $copied = $false
+      for ($try = 0; $try -lt 20; $try++) {
+        try { Copy-Item -LiteralPath $_.FullName -Destination $dest -Force; $copied = $true; break }
+        catch { Start-Sleep -Milliseconds 300 }
+      }
+      if (!$copied) { throw "Cannot overwrite file: $dest" }
+    }
+    Write-Log 'Patch files copied successfully.'
+  } finally {
+    Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  $exePath = Join-Path $AppDir 'RemoteReleaseSync.exe'
+  $launchArgs = if ($Relaunch -eq 'hidden') { @('--startup', '--updated') } else { @('--updated') }
+  Start-Process -FilePath $exePath -ArgumentList $launchArgs -WorkingDirectory $AppDir
+  Write-Log 'Relaunched updated application.'
+} catch {
+  Write-Log ("ERROR: " + $_.Exception.Message)
+  exit 1
+}
+)PS");
+    QSaveFile scriptFile(scriptPath);
+    if (!scriptFile.open(QIODevice::WriteOnly)) {
+        if (errorMessage) *errorMessage = QString("无法写入补丁脚本：%1").arg(scriptFile.errorString());
+        return false;
+    }
+    const char utf8Bom[3] = {static_cast<char>(0xEF), static_cast<char>(0xBB), static_cast<char>(0xBF)};
+    scriptFile.write(utf8Bom, 3);
+    scriptFile.write(patchScript.toUtf8());
+    if (!scriptFile.commit()) {
+        if (errorMessage) *errorMessage = QString("无法保存补丁脚本：%1").arg(scriptPath);
+        return false;
+    }
+
+    const QString parameters = QStringLiteral(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%1\" "
+        "-ParentPid %2 -PatchZip \"%3\" -AppDir \"%4\" -Relaunch %5 -LogFile \"%6\"")
+                                   .arg(scriptPath)
+                                   .arg(QCoreApplication::applicationPid())
+                                   .arg(QDir::toNativeSeparators(m_readyInstallerPath))
+                                   .arg(appDir)
+                                   .arg(isVisible() ? QStringLiteral("show") : QStringLiteral("hidden"))
+                                   .arg(logPath);
+    const LPCWSTR verb = writable ? L"open" : L"runas";
+    const HINSTANCE result = ShellExecuteW(nullptr,
+                                           verb,
+                                           L"powershell.exe",
+                                           reinterpret_cast<LPCWSTR>(parameters.utf16()),
+                                           nullptr,
+                                           SW_HIDE);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        if (errorMessage) *errorMessage = QString("无法启动补丁更新脚本（错误码 %1）。").arg(static_cast<qlonglong>(reinterpret_cast<INT_PTR>(result)));
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(silent);
+    if (errorMessage) *errorMessage = QString("当前系统不支持自动补丁更新。");
+    return false;
+#endif
+}
+
+bool MainWindow::ensureRcloneComponentAvailable(QWidget *dialogParent)
+{
+    if (!SyncWorker::findRcloneExecutable().isEmpty()) {
+        return true;
+    }
+    QWidget *parentWidget = dialogParent ? dialogParent : this;
+    const auto answer = RoundedMessageBox::question(
+        parentWidget,
+        QStringLiteral("下载 rclone 组件"),
+        QStringLiteral("为减小主安装包体积，软件默认未内置 rclone（约 28.5 MB）。\n"
+                       "是否现在自动下载并安装 rclone v1.76.0？（仅首次需要下载，后续升级软件无需重复下载）"));
+    if (answer != QMessageBox::Yes) {
+        return false;
+    }
+    if (!QSslSocket::supportsSsl()) {
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("无法下载 rclone"),
+                                   QStringLiteral("当前环境缺少 HTTPS 支持，无法自动下载 rclone 组件。"));
+        return false;
+    }
+    if (m_updateNetworkManager == nullptr) {
+        m_updateNetworkManager = new QNetworkAccessManager(this);
+    }
+
+    const QString targetDir = SyncWorker::managedRcloneDir();
+    if (!QDir().mkpath(targetDir)) {
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("无法下载 rclone"),
+                                   QStringLiteral("无法创建组件目录：%1").arg(QDir::toNativeSeparators(targetDir)));
+        return false;
+    }
+    const QString partPath = QDir(targetDir).filePath(QStringLiteral("rclone-1.76.0-windows-x64.zip.part"));
+    QFile::remove(partPath);
+    QFile archiveFile(partPath);
+    if (!archiveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("无法下载 rclone"),
+                                   QStringLiteral("无法写入临时文件：%1").arg(archiveFile.errorString()));
+        return false;
+    }
+
+    QDialog progressDialog(parentWidget);
+    progressDialog.setWindowTitle(QStringLiteral("下载 rclone 组件"));
+    progressDialog.setModal(true);
+    progressDialog.resize(440, 140);
+    auto *box = new QVBoxLayout(&progressDialog);
+    auto *statusLabel = new QLabel(QStringLiteral("正在连接组件下载服务器..."), &progressDialog);
+    statusLabel->setWordWrap(true);
+    auto *progressBar = new QProgressBar(&progressDialog);
+    progressBar->setRange(0, 0);
+    auto *cancelBtn = new QPushButton(QStringLiteral("取消"), &progressDialog);
+    box->addWidget(statusLabel);
+    box->addWidget(progressBar);
+    box->addWidget(cancelBtn, 0, Qt::AlignRight);
+
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    bool canceled = false;
+    bool downloadOk = false;
+    QString failReason;
+
+    QNetworkReply *reply = m_updateNetworkManager->get(makeDownloadRequest(QUrl(QString::fromLatin1(kRcloneComponentUrl))));
+    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("下载 rclone 组件"));
+    QTimer stallTimer(&progressDialog);
+    stallTimer.setSingleShot(true);
+    connect(&stallTimer, &QTimer::timeout, reply, [reply]() {
+        reply->setProperty("timedOut", true);
+        reply->abort();
+    });
+    connect(cancelBtn, &QPushButton::clicked, &progressDialog, [&]() {
+        canceled = true;
+        reply->abort();
+        progressDialog.reject();
+    });
+    connect(reply, &QNetworkReply::readyRead, &progressDialog, [&]() {
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+            reply->readAll();
+            return;
+        }
+        const QByteArray chunk = reply->readAll();
+        if (chunk.isEmpty()) return;
+        if (archiveFile.size() + chunk.size() > kMaxRcloneArchiveBytes) {
+            failReason = QStringLiteral("组件压缩包体积异常。");
+            reply->abort();
+            return;
+        }
+        if (archiveFile.write(chunk) != chunk.size()) {
+            failReason = QStringLiteral("写入磁盘失败：%1").arg(archiveFile.errorString());
+            reply->abort();
+            return;
+        }
+        hasher.addData(chunk);
+    });
+    connect(reply, &QNetworkReply::downloadProgress, &progressDialog, [&](qint64 received, qint64 total) {
+        stallTimer.start(kInstallerStallTimeoutMs);
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
+        statusLabel->setText(QStringLiteral("正在下载 rclone v1.76.0：%1").arg(DownloadProgress::text(received, total)));
+        DownloadProgress::apply(progressBar, DownloadProgress::percentage(received, total));
+    });
+    connect(reply, &QNetworkReply::finished, &progressDialog, [&]() {
+        stallTimer.stop();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 200 && reply->error() == QNetworkReply::NoError) {
+            const QByteArray rest = reply->readAll();
+            if (!rest.isEmpty() && archiveFile.write(rest) == rest.size()) {
+                hasher.addData(rest);
+            }
+            downloadOk = archiveFile.flush();
+        } else if (!canceled && failReason.isEmpty()) {
+            failReason = describeDownloadError(reply);
+        }
+        reply->deleteLater();
+        progressDialog.accept();
+    });
+    stallTimer.start(kInstallerStallTimeoutMs);
+    progressDialog.exec();
+    archiveFile.close();
+
+    if (canceled) {
+        QFile::remove(partPath);
+        return false;
+    }
+    if (!downloadOk) {
+        QFile::remove(partPath);
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("下载 rclone 失败"),
+                                   failReason.isEmpty() ? QStringLiteral("下载未完成，请稍后重试。") : failReason);
+        return false;
+    }
+
+    const QString actualHash = QString::fromLatin1(hasher.result().toHex()).toLower();
+    if (actualHash != QString::fromLatin1(kRcloneComponentSha256)) {
+        QFile::remove(partPath);
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("校验 rclone 失败"),
+                                   QStringLiteral("下载的 rclone 压缩包 SHA256 校验未通过，已删除临时文件，请稍后重试。"));
+        return false;
+    }
+
+    const QString zipPath = QDir(targetDir).filePath(QStringLiteral("rclone-1.76.0-windows-x64.zip"));
+    QFile::remove(zipPath);
+    if (!QFile::rename(partPath, zipPath)) {
+        QFile::remove(partPath);
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("安装 rclone 失败"),
+                                   QStringLiteral("无法保存压缩包到组件目录。"));
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    QProcess extract;
+    const QString extractCmd = QStringLiteral(
+        "Add-Type -AssemblyName System.IO.Compression; "
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+        "$z = '%1'; $d = '%2'; "
+        "$arc = [System.IO.Compression.ZipFile]::OpenRead($z); "
+        "try { foreach ($e in $arc.Entries) { "
+        "  if ([string]::IsNullOrEmpty($e.Name)) { continue }; "
+        "  $dest = Join-Path $d $e.FullName; "
+        "  $p = Split-Path -Parent $dest; if ($p -and !(Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }; "
+        "  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true) "
+        "} } finally { $arc.Dispose() }")
+                                   .arg(QString(QDir::toNativeSeparators(zipPath)).replace(QLatin1Char('\''), QStringLiteral("''")),
+                                        QString(QDir::toNativeSeparators(targetDir)).replace(QLatin1Char('\''), QStringLiteral("''")));
+    extract.start(QStringLiteral("powershell.exe"),
+                  {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                   QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"), QStringLiteral("-Command"), extractCmd});
+    const bool finished = extract.waitForFinished(60000) && extract.exitCode() == 0;
+    QFile::remove(zipPath);
+    if (!finished || SyncWorker::findRcloneExecutable().isEmpty()) {
+        RoundedMessageBox::warning(parentWidget, QStringLiteral("解压 rclone 失败"),
+                                   QStringLiteral("组件解压未成功，请检查磁盘空间后重试。"));
+        return false;
+    }
+    statusBar()->showMessage(QStringLiteral("rclone v1.76.0 组件已安装完成"), 5000);
+    return true;
+#else
+    QFile::remove(zipPath);
+    return false;
+#endif
+}
+
 bool MainWindow::launchInstaller(bool silent, QString *errorMessage)
 {
     Diagnostics::event("update.install_requested", {{"silent", silent}, {"version", m_readyInstallerVersion}, {"path", m_readyInstallerPath},
-        {"directory", QCoreApplication::applicationDirPath()}});
+        {"patch", m_readyInstallerIsPatch}, {"directory", QCoreApplication::applicationDirPath()}});
     if (m_remoteDebugger && m_remoteDebugger->isDeploying()) {
         if (errorMessage) *errorMessage = "远程部署正在进行，请等待完成后再更新本程序。";
         return false;
+    }
+    if (m_readyInstallerIsPatch) {
+        return launchPatchUpdater(silent, errorMessage);
     }
 #ifdef Q_OS_WIN
     const QString appDir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
@@ -2975,6 +3301,9 @@ void MainWindow::saveCopySettings()
     if (engine == m_config.copyEngine && normalizedTypes == m_config.testCopyFileTypes) {
         m_ui->profileCopyError->hide();
         return;
+    }
+    if (engine == CopyEngine::Rclone && m_manageSystemStartup && SyncWorker::findRcloneExecutable().isEmpty()) {
+        ensureRcloneComponentAvailable(this);
     }
     AppConfig next = m_config;
     next.copyEngine = engine;

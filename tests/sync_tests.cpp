@@ -4383,6 +4383,34 @@ private slots:
         QVERIFY(service->isVisible());
         QSettings().remove(QStringLiteral("feedback"));
     }
+    void patchUpdateEligibilityAndManagedRclonePath()
+    {
+        const QString rcloneDir = QDir::fromNativeSeparators(SyncWorker::managedRcloneDir());
+        QVERIFY(rcloneDir.endsWith(QStringLiteral("RemoteReleaseSync/Components/Rclone")));
+
+        auto main = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*main);
+        main->m_backgroundTasksPaused = true;
+
+        // Without patchUrl -> false
+        main->m_availablePatchUrl = QUrl();
+        main->m_availableMinPatchBaseVersion.clear();
+        QVERIFY(!main->canUsePatchUpdate(QVersionNumber(1, 1, 18)));
+
+        // Non-HTTPS patchUrl -> rejected
+        main->m_availablePatchUrl = QUrl(QStringLiteral("http://example.com/patch.zip"));
+        QVERIFY(!main->canUsePatchUpdate(QVersionNumber(1, 1, 18)));
+
+        // Valid HTTPS patchUrl with higher minPatchBaseVersion -> rejected
+        main->m_availablePatchUrl = QUrl(QStringLiteral("https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.19/RemoteReleaseSync-1.1.19-windows-x64-patch.zip"));
+        main->m_availableMinPatchBaseVersion = QStringLiteral("1.1.20");
+        QVERIFY(!main->canUsePatchUpdate(QVersionNumber(1, 1, 18)));
+
+        // Valid HTTPS patchUrl with satisfied minPatchBaseVersion -> matches local Qt5Core.dll presence
+        main->m_availableMinPatchBaseVersion = QStringLiteral("1.1.16");
+        const bool hasQtCoreBesideExe = QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Qt5Core.dll")));
+        QCOMPARE(main->canUsePatchUpdate(QVersionNumber(1, 1, 18)), hasQtCoreBesideExe);
+    }
 };
 
 int main(int argc, char *argv[])

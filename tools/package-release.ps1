@@ -11,6 +11,7 @@ param(
     [string]$RcloneSourceDir,
     [string]$RcloneGoExe,
     [string]$RuntimeNoticesDir,
+    [switch]$IncludeRclone,
     [switch]$Upload
 )
 
@@ -320,11 +321,16 @@ $fastCopyPackageDir = Join-Path $stageDir 'FastCopy'
 Assert-X64Binary (Join-Path $fastCopyPackageDir 'FastCopy.exe')
 Assert-File (Join-Path $fastCopyPackageDir 'FastCopy-3.63-source.zip')
 
-$rclonePackageDir = Join-Path $stageDir 'Rclone'
-& (Join-Path $PSScriptRoot 'build-rclone.ps1') -SourceDir $RcloneSourceDir -GoExe $RcloneGoExe -OutputDir $rclonePackageDir
-Assert-X64Binary (Join-Path $rclonePackageDir 'rclone.exe')
-foreach ($name in @('rclone-1.76.0-source.zip', 'COPYING', 'rclone-dependency-notices.zip', 'build-info.txt')) {
-    Assert-File (Join-Path $rclonePackageDir $name)
+if ($IncludeRclone) {
+    Add-Type -AssemblyName System.IO.Compression
+    $rclonePackageDir = Join-Path $stageDir 'Rclone'
+    & (Join-Path $PSScriptRoot 'build-rclone.ps1') -SourceDir $RcloneSourceDir -GoExe $RcloneGoExe -OutputDir $rclonePackageDir
+    Assert-X64Binary (Join-Path $rclonePackageDir 'rclone.exe')
+    foreach ($name in @('rclone-1.76.0-source.zip', 'COPYING', 'rclone-dependency-notices.zip', 'build-info.txt')) {
+        Assert-File (Join-Path $rclonePackageDir $name)
+    }
+} else {
+    Write-Host 'Skipping bundled Rclone (on-demand download enabled; pass -IncludeRclone to bundle it).'
 }
 
 $licensesDir = Join-Path $stageDir 'LICENSES'
@@ -361,6 +367,7 @@ if (Get-ChildItem -LiteralPath $stageDir -Recurse -File -Filter 'sync_config.jso
 
 $zipPath = Join-Path $runDir "$packageName.zip"
 $checksumPath = "$zipPath.sha256"
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $uncheckedZipPath = "$zipPath.unchecked"
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $uncheckedZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
@@ -387,6 +394,24 @@ $installerChecksum = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256
 [System.IO.File]::WriteAllText($installerChecksumPath, "$installerChecksum *$installerName`n", [System.Text.Encoding]::ASCII)
 Write-Host "Setup:  $installerPath"
 Write-Host "SHA256: $installerChecksumPath"
+
+# Also emit lightweight incremental patch zip (< 1 MB) for fast in-place upgrades
+$patchName = "$packageName-patch.zip"
+$patchStageDir = Join-Path $runDir 'patch-stage'
+New-Item -ItemType Directory -Path $patchStageDir -Force | Out-Null
+foreach ($patchFile in @('RemoteReleaseSync.exe', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
+    $srcFile = Join-Path $stageDir $patchFile
+    if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
+        Copy-Item -LiteralPath $srcFile -Destination $patchStageDir
+    }
+}
+$patchZipPath = Join-Path $runDir $patchName
+$patchChecksumPath = "$patchZipPath.sha256"
+[System.IO.Compression.ZipFile]::CreateFromDirectory($patchStageDir, $patchZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+$patchChecksum = (Get-FileHash -LiteralPath $patchZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText($patchChecksumPath, "$patchChecksum *$patchName`n", [System.Text.Encoding]::ASCII)
+Write-Host "Patch:  $patchZipPath"
+Write-Host "SHA256: $patchChecksumPath"
 
 if ($Upload) {
     # Recheck after the build so edits or a changed remote branch cannot be published under the original commit.

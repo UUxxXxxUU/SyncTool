@@ -1437,14 +1437,10 @@ void SyncWorker::process()
         m_copyProgressSpan = regularSpan;
         QString rcloneProgram;
         if (useRclone) {
-            const auto executable = QStringLiteral("rclone.exe");
-            const QString appDir = QCoreApplication::applicationDirPath();
-            rcloneProgram = QStandardPaths::findExecutable(executable, {QDir(appDir).filePath(QStringLiteral("Rclone")), appDir});
-            if (rcloneProgram.isEmpty())
-                rcloneProgram = QStandardPaths::findExecutable(executable);
+            rcloneProgram = findRcloneExecutable();
             if (rcloneProgram.isEmpty()) {
                 regularStatus = QStringLiteral("找不到 rclone");
-                regularError = QStringLiteral("请检查程序目录下的 Rclone\\rclone.exe。也可以把 rclone.exe 放在 SyncTool 同一目录或加入 Windows PATH。");
+                regularError = QStringLiteral("尚未安装 rclone 组件。请在复制方式中重新选择 rclone 以自动下载，或手动将 rclone.exe 放入程序目录的 Rclone 子目录。");
             }
         }
         QString fastCopyProgram;
@@ -1518,4 +1514,23 @@ void SyncWorker::process()
         emit copySucceeded(m_host.id, QDateTime::currentDateTimeUtc());
     }
     emitFinished();
+}
+
+
+QString SyncWorker::managedRcloneDir()
+{
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    return QDir(root).filePath(QStringLiteral("RemoteReleaseSync/Components/Rclone"));
+}
+
+QString SyncWorker::findRcloneExecutable()
+{
+    const auto executable = QStringLiteral("rclone.exe");
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QString found = QStandardPaths::findExecutable(
+        executable, {QDir(appDir).filePath(QStringLiteral("Rclone")), appDir, managedRcloneDir()});
+    if (found.isEmpty()) {
+        found = QStandardPaths::findExecutable(executable);
+    }
+    return found;
 }

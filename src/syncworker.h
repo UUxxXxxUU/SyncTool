@@ -57,6 +57,8 @@ public:
     void recordDiagnostic(const char *name, const QJsonObject &fields, bool warning = false);
     void flushDiagnostics(bool force = true);
     bool isCancelled() const;
+    static QString managedRcloneDir();
+    static QString findRcloneExecutable();
     std::shared_ptr<std::atomic<bool>> cancellationFlag() const;
     static void releaseShareConnections();
 

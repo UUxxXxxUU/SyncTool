@@ -17,6 +17,7 @@
 #include <QSystemTrayIcon>
 #include <QStringList>
 #include <QUrl>
+#include <QVersionNumber>
 #include <QVector>
 
 QT_BEGIN_NAMESPACE
@@ -171,7 +172,10 @@ private:
     void setUpdateDialogStatus(const QString &text, int percent = -1);
     bool isReadyInstallerCurrent() const;
     bool installSilentUpdateIfIdle();
+    bool canUsePatchUpdate(const QVersionNumber &currentVersion) const;
     bool launchInstaller(bool silent, QString *errorMessage);
+    bool launchPatchUpdater(bool silent, QString *errorMessage);
+    bool ensureRcloneComponentAvailable(QWidget *dialogParent = nullptr);
     void installUpdateNow();
     void loadConfiguration();
     void applyConfigToUi();
@@ -266,6 +270,8 @@ private:
     QUrl m_availableUpdateUrl;
     QUrl m_availableReleaseUrl;
     QUrl m_availableInstallerUrl;
+    QUrl m_availablePatchUrl;
+    QString m_availableMinPatchBaseVersion;
     QVector<UpdateNoteSection> m_availableUpdateSections;
     QString m_dismissedUpdateVersion;
 
@@ -281,6 +287,8 @@ private:
     bool m_installAfterDownload = false;
     QString m_readyInstallerPath;
     QString m_readyInstallerVersion;
+    bool m_installerDownloadIsPatch = false;
+    bool m_readyInstallerIsPatch = false;
     bool m_isInstallingUpdate = false;
     QString m_silentInstallFailedVersion;
     QPointer<QDialog> m_updateDialog;
