@@ -1,7 +1,16 @@
 {
-  "version": "1.1.16",
-  "notes": "反馈中心升级为开箱即用的云端反馈服务，免配置免邀请码即可直接提交问题与需求，支持选填称呼、自动附带脱敏错误摘要、大截图自动压缩，以及修复发布后一键检查更新。",
+  "version": "1.1.17",
+  "notes": "更新「新功能指引」内容以覆盖开箱即用云端反馈中心及近期重点功能，支持弹窗标题与正文动态展示当前版本号，升级后自动展示新版指引。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.16",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.16/RemoteReleaseSync-1.1.16-windows-x64-setup.exe"
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.17",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.17/RemoteReleaseSync-1.1.17-windows-x64-setup.exe",
+  "sections": [
+    {
+      "title": "优化改进",
+      "items": [
+        "更新「新功能指引」页面内容，新增开箱即用云端反馈中心介绍，并保留多 Release 方案并行同步、* 全量同步及列宽自由拖动等近期重点功能回顾。",
+        "「新功能指引」弹窗标题与正文支持自动注入并安全转义当前应用版本号，升级后将为已查看过旧版指引的用户自动弹出一次新版指引。"
+      ]
+    }
+  ]
 }
