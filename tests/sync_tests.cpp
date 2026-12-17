@@ -235,7 +235,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.15");
+        QApplication::setApplicationVersion("1.1.16");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -4240,12 +4240,15 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 2);
+
         AppConfig config;
         config.releaseDir = source();
         config.fileTypes = QStringList{"exe"};
         config.selectedFileTypes = QStringList{"exe"};
         config.autoSync = false;
-        config.seenFeatureGuideVersion = 0;
+        // Simulate an existing user who saw v1 (1.1.15) feature guide and upgraded.
+        config.seenFeatureGuideVersion = 1;
         QString error;
         QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
 
@@ -4254,6 +4257,20 @@ private slots:
         main->m_backgroundTasksPaused = true;
         main->show();
         QTRY_VERIFY_WITH_TIMEOUT(main->m_featureGuideDialog != nullptr && main->m_featureGuideDialog->isVisible(), 3000);
+        const QString currentVersion = QCoreApplication::applicationVersion();
+        QCOMPARE(main->m_featureGuideDialog->windowTitle(), QStringLiteral("新功能指引 · v%1").arg(currentVersion));
+        auto *browser = main->m_featureGuideDialog->findChild<QTextBrowser *>(QStringLiteral("featureGuideDocument"));
+        QVERIFY(browser != nullptr);
+        const QString plainText = browser->toPlainText();
+        QVERIFY(plainText.contains(currentVersion));
+        QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
+        QVERIFY(plainText.contains(QStringLiteral("云端反馈中心")));
+        QVERIFY(plainText.contains(QStringLiteral("高级连接")));
+        QVERIFY(plainText.contains(QStringLiteral("检查更新")));
+        QVERIFY(plainText.contains(QStringLiteral("近期重点功能回顾")));
+        QVERIFY(plainText.contains(QStringLiteral("多 Release 方案并行同步")));
+        QVERIFY(!plainText.contains(QChar(0xFFFD)));
+        QVERIFY(!plainText.contains(QStringLiteral("????")));
         main->m_featureGuideDialog->accept();
         QTRY_VERIFY_WITH_TIMEOUT(main->m_featureGuideDialog == nullptr, 3000);
 
@@ -4265,6 +4282,49 @@ private slots:
         second->show();
         QTest::qWait(100);
         QVERIFY(second->m_featureGuideDialog == nullptr);
+
+        // Manual reopen via menu action should work and reuse the single dialog instance.
+        auto *featureGuideAction = second->findChild<QAction *>(QStringLiteral("featureGuideAction"));
+        QVERIFY(featureGuideAction != nullptr);
+        featureGuideAction->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog != nullptr && second->m_featureGuideDialog->isVisible(), 3000);
+        QDialog *firstDialog = second->m_featureGuideDialog.data();
+        featureGuideAction->trigger();
+        QTest::qWait(50);
+        QCOMPARE(second->m_featureGuideDialog.data(), firstDialog);
+        int guideDialogCount = 0;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QStringLiteral("featureGuideDialog")) ++guideDialogCount;
+        }
+        QCOMPARE(guideDialogCount, 1);
+        second->m_featureGuideDialog->accept();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog == nullptr, 3000);
+
+        // Fallback check when applicationVersion() is empty or contains HTML special characters.
+        struct RestoreVersion {
+            QString version = QCoreApplication::applicationVersion();
+            ~RestoreVersion() { QCoreApplication::setApplicationVersion(version); }
+        } restoreVersion;
+
+        QCoreApplication::setApplicationVersion(QString());
+        featureGuideAction->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog != nullptr && second->m_featureGuideDialog->isVisible(), 3000);
+        QCOMPARE(second->m_featureGuideDialog->windowTitle(), QStringLiteral("新功能指引"));
+        auto *emptyBrowser = second->m_featureGuideDialog->findChild<QTextBrowser *>(QStringLiteral("featureGuideDocument"));
+        QVERIFY(emptyBrowser != nullptr);
+        QVERIFY(!emptyBrowser->toPlainText().contains(QStringLiteral("{{APP_VERSION}}")));
+        second->m_featureGuideDialog->accept();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog == nullptr, 3000);
+
+        QCoreApplication::setApplicationVersion(QStringLiteral("1.1.16<beta>"));
+        featureGuideAction->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog != nullptr && second->m_featureGuideDialog->isVisible(), 3000);
+        auto *escapedBrowser = second->m_featureGuideDialog->findChild<QTextBrowser *>(QStringLiteral("featureGuideDocument"));
+        QVERIFY(escapedBrowser != nullptr);
+        QVERIFY(escapedBrowser->toPlainText().contains(QStringLiteral("v1.1.16<beta>")));
+        QVERIFY(!escapedBrowser->toPlainText().contains(QStringLiteral("{{APP_VERSION}}")));
+        second->m_featureGuideDialog->accept();
+        QTRY_VERIFY_WITH_TIMEOUT(second->m_featureGuideDialog == nullptr, 3000);
     }
     void feedbackDialogDefaultsAndSanitizesDiagnostics()
     {

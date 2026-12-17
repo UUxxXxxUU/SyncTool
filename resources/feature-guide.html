@@ -7,7 +7,9 @@
 body { font-family: 'Microsoft YaHei', sans-serif; color: #243247; line-height: 1.65; margin: 4px 8px; }
 h2 { color: #1b4f9c; margin: 0 0 8px 0; font-size: 18px; }
 p.lead { color: #52606d; margin: 0 0 14px 0; }
+.section-title { color: #3d5270; font-size: 13px; font-weight: bold; margin: 14px 0 8px 0; }
 .card { background: #f6f9fc; border: 1px solid #d9e4f2; border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+.card.highlight { background: #eef5ff; border: 1px solid #bfd6f6; }
 .card h3 { margin: 0 0 6px 0; color: #1d3557; font-size: 14px; }
 .card ul { margin: 4px 0 0 0; padding-left: 20px; }
 .card li { margin-bottom: 4px; }
@@ -16,11 +18,23 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </style>
 </head>
 <body>
-<h2>欢迎使用新版远程 Release 同步工具</h2>
-<p class="lead">您原有的配置、主机列表与同步规则已自动迁移为首个同步方案，以下为本次新增的核心功能：</p>
+<h2>欢迎使用远程 Release 同步工具 {{APP_VERSION}}</h2>
+<p class="lead">以下为当前版本的新增特性与近期重点功能回顾，帮助您更快上手：</p>
+
+<div class="card highlight">
+  <h3>1. 云端反馈中心全面升级（开箱即用）</h3>
+  <ul>
+    <li>打开「帮助 → 反馈问题 / 提需求」即可自动启用云端反馈服务，<b>免填服务地址与邀请码</b>；如需自定义服务地址，可展开「高级连接」单独配置。</li>
+    <li>支持选填称呼与联系方式；默认自动附带当前版本、系统信息及脱敏后的最近错误摘要（自动脱敏 UNC 路径、IPv4、Windows 用户名及密码/Token）。</li>
+    <li>支持选择、拖入或直接粘贴截图（最多 5 张，单张原始 ≤ 20 MB，超过 4 MB 自动压缩转为 JPEG）；逐张控制「允许 AI 分析」，发送后也可右键撤销后续 AI 访问。</li>
+    <li>维护者发布修复版本后，原反馈会话内直接提供「检查更新」一键入口，升级验证后可标记「已解决」或「问题仍在」。</li>
+  </ul>
+</div>
+
+<p class="section-title">近期重点功能回顾</p>
 
 <div class="card">
-  <h3>1. 多 Release 方案并行同步（配置隔离 + 防误覆盖）</h3>
+  <h3>2. 多 Release 方案并行同步（配置隔离 + 防误覆盖）</h3>
   <ul>
     <li>在「本地目录与同步规则」顶部可<b>新建、重命名、删除、切换</b>多个 Release 方案。</li>
     <li>每个方案独立保存自己的 <b>Release 目录、基本同步类型、排除文件、附加规则、复制方式（复制引擎与按类型复制）以及远程主机列表</b>，切换目录不会再影响其他方案的主机勾选。</li>
@@ -31,7 +45,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card">
-  <h3>2. 输入 <code>*</code> 同步整个 Release 目录</h3>
+  <h3>3. 输入 <code>*</code> 同步整个 Release 目录</h3>
   <ul>
     <li>在「基本同步」中输入 <code>*</code>（兼容 <code>*.*</code>）并勾选，即可同步整个 Release 目录下的全部文件（含无扩展名文件）。</li>
     <li>使用 <code>*</code> 时，<b>排除文件</b>、跳过 Windows 快捷方式（<code>.lnk</code>）以及<b>按类型复制</b>分流仍然生效；建议配合「排除文件」过滤临时文件。</li>
@@ -40,7 +54,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card">
-  <h3>3. 远程主机状态表格列宽自由拖动</h3>
+  <h3>4. 远程主机状态表格列宽自由拖动</h3>
   <ul>
     <li>「远程主机状态」表头各列现已支持人工拖动调节宽度，双击分隔线可自适应内容宽度。</li>
     <li>拖动后的列宽会自动保存到配置，下次启动软件时自动恢复。</li>

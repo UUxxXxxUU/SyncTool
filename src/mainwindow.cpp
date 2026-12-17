@@ -1891,18 +1891,27 @@ void MainWindow::showFeatureGuide(bool interactive)
         return;
     }
 
+    const QString appVersion = QCoreApplication::applicationVersion().trimmed();
+    const QString versionLabel = appVersion.isEmpty()
+        ? QString()
+        : QStringLiteral("v") + appVersion.toHtmlEscaped();
+    QString guideHtml = QString::fromUtf8(resource.readAll());
+    guideHtml.replace(QStringLiteral("{{APP_VERSION}}"), versionLabel);
+
     auto *dialog = new RoundedDialog(this);
     m_featureGuideDialog = dialog;
     dialog->setObjectName(QStringLiteral("featureGuideDialog"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setModal(false);
-    dialog->setWindowTitle(QStringLiteral("新功能指引"));
+    dialog->setWindowTitle(appVersion.isEmpty()
+        ? QStringLiteral("新功能指引")
+        : QStringLiteral("新功能指引 · v%1").arg(appVersion));
     dialog->setWindowFlags(dialog->windowFlags() & ~Qt::WindowContextHelpButtonHint);
 
     auto *layout = new QVBoxLayout(dialog);
     auto *browser = new QTextBrowser(dialog);
     browser->setObjectName(QStringLiteral("featureGuideDocument"));
-    browser->setHtml(QString::fromUtf8(resource.readAll()));
+    browser->setHtml(guideHtml);
     layout->addWidget(browser);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, dialog);
