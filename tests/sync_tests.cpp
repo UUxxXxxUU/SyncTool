@@ -18,6 +18,7 @@
 #include <QAbstractItemView>
 #include <QCursor>
 #include <QFrame>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QAction>
 #include <QCheckBox>
@@ -4410,6 +4411,88 @@ private slots:
         main->m_availableMinPatchBaseVersion = QStringLiteral("1.1.16");
         const bool hasQtCoreBesideExe = QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Qt5Core.dll")));
         QCOMPARE(main->canUsePatchUpdate(QVersionNumber(1, 1, 18)), hasQtCoreBesideExe);
+    }
+
+    void profileAndReleaseDirCombosStayAligned()
+    {
+        const QString longDir = root() + QStringLiteral("/VeryLongProjectDirectory/SubModule/BuildArtifacts/x64/Release_2026_Final");
+        QVERIFY(QDir().mkpath(longDir));
+
+        AppConfig config;
+        config.autoSync = false;
+        config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
+
+        ReleaseProfile longProfile;
+        longProfile.id = QStringLiteral("profile-long");
+        longProfile.name = QStringLiteral("超长同步方案名称_用于验证下拉框左右对齐与宽度稳定性_ProjectAlpha_2026");
+        longProfile.enabled = true;
+        longProfile.releaseDir = longDir;
+        longProfile.fileTypes = QStringList{"exe", "dll"};
+        longProfile.selectedFileTypes = QStringList{"dll"};
+
+        ReleaseProfile shortProfile;
+        shortProfile.id = QStringLiteral("profile-short");
+        shortProfile.name = QStringLiteral("默认方案");
+        shortProfile.enabled = true;
+        shortProfile.releaseDir = source();
+
+        config.releaseDirHistory = QStringList{longDir, source()};
+        config.releaseProfiles = {longProfile, shortProfile};
+        config.activeProfileId = longProfile.id;
+        QString error;
+        QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
+
+        auto main = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*main);
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        if (QGuiApplication::platformName() == "windows") QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        QTest::qWait(50);
+
+        auto *localGroup = main->findChild<QGroupBox *>("localGroup");
+        auto *profileCombo = main->findChild<QComboBox *>("releaseProfileCombo");
+        auto *dirCombo = main->findChild<QComboBox *>("releaseDirEdit");
+        auto *removeButton = main->findChild<QPushButton *>("removeProfileButton");
+        auto *stopButton = main->findChild<QPushButton *>("stopButton");
+        auto *settingsScroll = main->findChild<QScrollArea *>("settingsScroll");
+        QVERIFY(localGroup && profileCombo && dirCombo && removeButton && stopButton && settingsScroll);
+
+        const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        if (!screenshots.isEmpty()) QVERIFY(QDir().mkpath(screenshots));
+
+        auto verifyState = [&](const QString &stage) {
+            QCoreApplication::processEvents();
+            QTest::qWait(40);
+            QCoreApplication::processEvents();
+            const QRect profileRect(profileCombo->mapTo(localGroup, QPoint(0, 0)), profileCombo->size());
+            const QRect dirRect(dirCombo->mapTo(localGroup, QPoint(0, 0)), dirCombo->size());
+            const QRect removeRect(removeButton->mapTo(localGroup, QPoint(0, 0)), removeButton->size());
+            const QRect stopRect(stopButton->mapTo(localGroup, QPoint(0, 0)), stopButton->size());
+            qInfo() << stage << "window" << main->size()
+                    << "profileCombo" << profileRect << "dirCombo" << dirRect
+                    << "removeButton" << removeRect << "stopButton" << stopRect
+                    << "hScrollMax" << settingsScroll->horizontalScrollBar()->maximum();
+            QCOMPARE(profileRect.left(), dirRect.left());
+            QCOMPARE(profileRect.right(), dirRect.right());
+            QCOMPARE(profileRect.width(), dirRect.width());
+            QVERIFY(profileRect.width() > 0);
+            QVERIFY2(qAbs(profileRect.height() - dirRect.height()) <= 1,
+                     qPrintable(QString("Combo height mismatch at %1: profile=%2 dir=%3")
+                                    .arg(stage).arg(profileRect.height()).arg(dirRect.height())));
+            QCOMPARE(removeRect.right(), stopRect.right());
+            QCOMPARE(settingsScroll->horizontalScrollBar()->maximum(), 0);
+            if (!screenshots.isEmpty()) {
+                QVERIFY(main->grab().save(screenshots + QString("/header-align-%1.png").arg(stage)));
+            }
+        };
+
+        verifyState(QStringLiteral("default"));
+
+        main->resize(960, 720);
+        verifyState(QStringLiteral("narrow"));
+
+        main->showMaximized();
+        verifyState(QStringLiteral("maximized"));
     }
 };
 
