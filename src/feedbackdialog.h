@@ -20,7 +20,9 @@ class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QShowEvent;
 class QTreeWidget;
+class QWidget;
 
 class FeedbackDialog : public QDialog
 {
@@ -29,17 +31,23 @@ public:
     explicit FeedbackDialog(QWidget *parent = nullptr,
                             const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor = {});
 
+    static QString defaultServiceUrl();
+    static QString sanitizeDiagnosticsText(const QString &raw);
+
 signals:
     void unreadChanged(int total);
+    void checkUpdatesRequested();
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     using Response = std::function<void(const QJsonObject &)>;
     void request(const QString &route, const QJsonObject *payload, Response handler, bool authenticated = true);
     void activate();
+    void ensureActivated(std::function<void()> onReady = {});
     void refresh();
     void showReport(const QString &report);
     void submit();
@@ -63,8 +71,12 @@ private:
     QJsonObject m_pending;
     QJsonArray m_files;
     bool m_busy = false;
+    bool m_showAutoActivateScheduled = false;
+    std::function<void()> m_afterActivate;
+    QWidget *m_connectionPanel;
     QLineEdit *m_service;
     QLineEdit *m_invite;
+    QLineEdit *m_contact;
     QLineEdit *m_title;
     QComboBox *m_type;
     QCheckBox *m_diagnostics;
@@ -76,6 +88,7 @@ private:
     QPushButton *m_activate;
     QPushButton *m_refresh;
     QPushButton *m_submit;
+    QPushButton *m_checkUpdate;
     QPushButton *m_resolved;
     QPushButton *m_reopen;
     QLabel *m_status;

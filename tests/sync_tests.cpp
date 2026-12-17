@@ -4266,6 +4266,63 @@ private slots:
         QTest::qWait(100);
         QVERIFY(second->m_featureGuideDialog == nullptr);
     }
+    void feedbackDialogDefaultsAndSanitizesDiagnostics()
+    {
+        const QString sanitized = FeedbackDialog::sanitizeDiagnosticsText(
+            QStringLiteral("copy failed \\\\192.168.1.55\\Share\\Release from C:\\Users\\Alice\\Desktop password=secret123 token:abc999"));
+        QVERIFY(!sanitized.contains(QStringLiteral("192.168.1.55")));
+        QVERIFY(!sanitized.contains(QStringLiteral("Share")));
+        QVERIFY(!sanitized.contains(QStringLiteral("Alice")));
+        QVERIFY(!sanitized.contains(QStringLiteral("secret123")));
+        QVERIFY(!sanitized.contains(QStringLiteral("abc999")));
+        QVERIFY(sanitized.contains(QStringLiteral("<UNC>")));
+        QVERIFY(sanitized.contains(QStringLiteral("<USER>")));
+        QVERIFY(sanitized.contains(QStringLiteral("<REDACTED>")));
+
+        struct RestoreEnv {
+            bool had;
+            QByteArray val;
+            RestoreEnv()
+                : had(qEnvironmentVariableIsSet("SYNC_FEEDBACK_NO_AUTO_ACTIVATE"))
+                , val(qgetenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE"))
+            {
+                qputenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE", "1");
+            }
+            ~RestoreEnv()
+            {
+                if (had) qputenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE", val);
+                else qunsetenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE");
+            }
+        } restoreEnv;
+
+        struct RestoreOrg {
+            QString name = QCoreApplication::organizationName();
+            ~RestoreOrg() { QCoreApplication::setOrganizationName(name); }
+        } restoreOrg;
+        QCoreApplication::setOrganizationName(QStringLiteral("SyncToolFeedbackDefaults-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+
+        FeedbackDialog dialog;
+        auto *service = dialog.findChild<QLineEdit *>("feedbackService");
+        auto *invite = dialog.findChild<QLineEdit *>("feedbackInvite");
+        auto *activateBtn = dialog.findChild<QPushButton *>("feedbackActivate");
+        auto *contact = dialog.findChild<QLineEdit *>("feedbackContact");
+        auto *advancedToggle = dialog.findChild<QPushButton *>("feedbackAdvancedToggle");
+        auto *checkUpdateBtn = dialog.findChild<QPushButton *>("feedbackCheckUpdate");
+        QVERIFY(service != nullptr);
+        QVERIFY(invite != nullptr);
+        QVERIFY(activateBtn != nullptr);
+        QVERIFY(contact != nullptr);
+        QVERIFY(advancedToggle != nullptr);
+        QVERIFY(checkUpdateBtn != nullptr);
+        QCOMPARE(service->text(), FeedbackDialog::defaultServiceUrl());
+        QVERIFY(!advancedToggle->isChecked());
+        QVERIFY(!service->isVisible());
+        dialog.show();
+        QVERIFY(!service->isVisible());
+        advancedToggle->click();
+        QVERIFY(service->isVisible());
+        QSettings().remove(QStringLiteral("feedback"));
+    }
 };
 
 int main(int argc, char *argv[])

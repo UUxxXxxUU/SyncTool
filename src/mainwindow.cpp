@@ -1125,6 +1125,7 @@ void MainWindow::setupUi()
         feedbackAction->setText(unread > 0 ? QStringLiteral("反馈问题 / 提需求（%1）").arg(unread)
                                           : QStringLiteral("反馈问题 / 提需求"));
     });
+    connect(feedback, &FeedbackDialog::checkUpdatesRequested, this, &MainWindow::checkForUpdates);
     connect(feedbackAction, &QAction::triggered, feedback, [feedback] {
         feedback->show();
         feedback->raise();
