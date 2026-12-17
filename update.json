@@ -1,17 +1,16 @@
 {
-  "version": "1.1.18",
-  "notes": "支持 < 1 MB 极速增量补丁升级并将 rclone 100 MB 组件改为按需自动下载，全量安装包大幅瘦身，老用户后续升级只需 1 秒完成。",
+  "version": "1.1.19",
+  "notes": "优化主界面「本地目录与同步规则」顶部布局，使同步方案与 Release 目录两行下拉框及右侧按钮严格对齐。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.18",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.19",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.19/RemoteReleaseSync-1.1.19-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "升级与体积优化",
+      "title": "修复与优化",
       "items": [
-        "新增轻量增量补丁升级通道（patch.zip < 1 MB），后续小版本修复无需重复下载完整安装包，SHA256 校验通过后秒速替换并自动重启。",
-        "将 100 MB 的 rclone 组件拆分为独立按需下载资产，默认安装包体积大幅缩减；选择 rclone 复制引擎时可一键自动下载并永久复用于后续版本。"
+        "优化主界面「本地目录与同步规则」顶部布局，使同步方案与 Release 目录两行下拉框及右侧按钮严格对齐"
       ]
     }
   ]
