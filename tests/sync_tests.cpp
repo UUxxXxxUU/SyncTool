@@ -4392,6 +4392,13 @@ private slots:
         QVERIFY(contact != nullptr);
         QVERIFY(advancedToggle != nullptr);
         QVERIFY(checkUpdateBtn != nullptr);
+        auto *reportsTree = dialog.findChild<QTreeWidget *>("feedbackReports");
+        auto *loadingOverlay = dialog.findChild<QWidget *>("feedbackLoadingOverlay");
+        QVERIFY(reportsTree != nullptr);
+        QVERIFY(loadingOverlay != nullptr);
+        QCOMPARE(reportsTree->header()->sectionResizeMode(0), QHeaderView::Stretch);
+        QCOMPARE(reportsTree->header()->sectionResizeMode(1), QHeaderView::ResizeToContents);
+        QVERIFY(!loadingOverlay->isVisible());
         QCOMPARE(service->text(), FeedbackDialog::defaultServiceUrl());
         QVERIFY(!advancedToggle->isChecked());
         QVERIFY(!service->isVisible());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "roundedwindow.h"
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -53,7 +54,9 @@ private:
     void activate();
     void ensureActivated(std::function<void()> onReady = {});
     void refresh();
-    void showReport(const QString &report);
+    void showReport(const QString &report, bool forceNetwork = false);
+    void applyReportDetail(const QString &report, const QJsonObject &result);
+    void setThreadLoading(bool loading, const QString &message = {});
     void submit();
     void saveDraft() const;
     void restoreDraft();
@@ -74,6 +77,9 @@ private:
     QByteArray m_activationToken;
     QString m_report;
     QString m_reportStatus;
+    QHash<QString, QJsonObject> m_reportCache;
+    QHash<QString, qint64> m_reportUpdated;
+    QWidget *m_loadingOverlay = nullptr;
     QTimer *m_activeRefreshTimer = nullptr;
     QJsonObject m_pending;
     QJsonArray m_files;
