@@ -34,6 +34,21 @@ if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) {
     throw "Built executable not found: $exePath"
 }
 
+# Hard guard: verify PE Subsystem == 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI) so a console window can never ship
+$fs = [System.IO.File]::OpenRead($exePath)
+try {
+    $br = New-Object System.IO.BinaryReader($fs)
+    $fs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+    $peOffset = $br.ReadInt32()
+    $fs.Seek($peOffset + 24 + 68, [System.IO.SeekOrigin]::Begin) | Out-Null
+    $subsystem = $br.ReadUInt16()
+    if ($subsystem -ne 2) {
+        throw "Refusing to package patch: $exePath PE Subsystem is $subsystem (expected 2 = WINDOWS_GUI)."
+    }
+} finally {
+    $fs.Dispose()
+}
+
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $outDir = Join-Path $projectRoot "artifacts\patch-$version-$stamp"
 $stageDir = Join-Path $outDir 'stage'

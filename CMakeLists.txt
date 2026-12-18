@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(RemoteReleaseSync VERSION 1.1.19 LANGUAGES CXX)
+project(RemoteReleaseSync VERSION 1.1.20 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ endif()
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network)
 
-add_executable(RemoteReleaseSync
+add_executable(RemoteReleaseSync WIN32
     src/appearance.h
     src/roundedwindow.h
     src/downloadprogress.h
@@ -65,6 +65,9 @@ target_link_libraries(RemoteReleaseSync PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Q
 if (WIN32)
     target_sources(RemoteReleaseSync PRIVATE resources/app.rc)
     target_link_libraries(RemoteReleaseSync PRIVATE Mpr Shell32 User32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
+    if (TARGET Qt5::WinMain)
+        target_link_libraries(RemoteReleaseSync PRIVATE Qt5::WinMain)
+    endif()
 endif()
 
 if (QT_VERSION_MAJOR EQUAL 6)

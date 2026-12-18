@@ -281,6 +281,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(conversation->toPlainText().contains(QStringLiteral("报错现象和复现说明")), 8000);
         const QString screenshot = qEnvironmentVariable("SYNC_FEEDBACK_QA_SCREENSHOT");
         if (!screenshot.isEmpty()) QVERIFY(dialog.grab().save(screenshot));
+        QSettings().setValue(QStringLiteral("feedback/service"), QStringLiteral("http://127.0.0.1:8787"));
+        FeedbackDialog migrated;
+        QCOMPARE(migrated.findChild<QLineEdit *>("feedbackService")->text(), FeedbackDialog::defaultServiceUrl());
+        QCOMPARE(QSettings().value(QStringLiteral("feedback/service")).toString(), FeedbackDialog::defaultServiceUrl());
         QSettings().remove(QStringLiteral("feedback"));
     }
     void init()

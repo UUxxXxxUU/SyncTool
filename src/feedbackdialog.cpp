@@ -112,6 +112,15 @@ QUrl feedbackUrl(const QString &text)
     return url;
 }
 
+bool isLegacyLocalService(const QString &text)
+{
+    const QUrl url(text.trimmed(), QUrl::StrictMode);
+    if (!url.isValid()) return false;
+    const QString host = url.host().toLower();
+    return url.scheme() == QStringLiteral("http")
+        && (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost") || host == QStringLiteral("::1"));
+}
+
 QString statusText(const QString &status)
 {
     static const QHash<QString, QString> names{
@@ -235,10 +244,30 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
     connection->setContentsMargins(0, 0, 0, 0);
     m_service = new QLineEdit(m_connectionPanel);
     m_service->setObjectName(QStringLiteral("feedbackService"));
-    const QString savedService = QSettings().value(QStringLiteral("feedback/service")).toString().trimmed();
-    m_service->setText(savedService.isEmpty() ? defaultServiceUrl() : savedService);
+    QString savedService = QSettings().value(QStringLiteral("feedback/service")).toString().trimmed();
+    if (savedService.isEmpty()
+        || (!qEnvironmentVariableIsSet("SYNC_FEEDBACK_KEEP_LOCAL_ENDPOINT") && isLegacyLocalService(savedService))) {
+        savedService = defaultServiceUrl();
+        QSettings().setValue(QStringLiteral("feedback/service"), savedService);
+    }
+    m_service->setText(savedService);
     m_service->setPlaceholderText(defaultServiceUrl());
-    connection->addRow(QStringLiteral("反馈服务"), m_service);
+    auto *serviceRow = new QHBoxLayout;
+    auto *resetService = new QPushButton(QStringLiteral("恢复默认"), m_connectionPanel);
+    resetService->setObjectName(QStringLiteral("feedbackResetService"));
+    serviceRow->addWidget(m_service, 1);
+    serviceRow->addWidget(resetService);
+    connection->addRow(QStringLiteral("反馈服务"), serviceRow);
+    connect(resetService, &QPushButton::clicked, this, [this] {
+        if (m_busy) return;
+        m_service->setText(defaultServiceUrl());
+        m_invite->clear();
+        QSettings().setValue(QStringLiteral("feedback/service"), defaultServiceUrl());
+        m_endpoint = feedbackUrl(defaultServiceUrl());
+        m_token = credential(credentialKey());
+        m_status->setText(QStringLiteral("已恢复默认云端反馈地址，正在连接…"));
+        ensureActivated();
+    });
     auto *activation = new QHBoxLayout;
     m_invite = new QLineEdit(m_connectionPanel);
     m_invite->setObjectName(QStringLiteral("feedbackInvite"));
@@ -509,6 +538,8 @@ void FeedbackDialog::request(const QString &route, const QJsonObject *payload, R
     connect(reply, &QNetworkReply::finished, this, [this, reply, handler = std::move(handler)] {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonDocument result = QJsonDocument::fromJson(reply->readAll());
+        const QString netErr = reply->errorString().trimmed();
+        const QString host = m_endpoint.host();
         const bool ok = reply->error() == QNetworkReply::NoError && status >= 200 && status < 300 && result.isObject();
         reply->deleteLater();
         setBusy(false);
@@ -517,9 +548,10 @@ void FeedbackDialog::request(const QString &route, const QJsonObject *payload, R
             const QString serverErr = result.isObject() ? result.object().value(QStringLiteral("error")).toString().trimmed() : QString();
             if (!serverErr.isEmpty()) {
                 m_status->setText(QStringLiteral("反馈请求未成功：%1。草稿会保留，可重试。").arg(serverErr));
+            } else if (status) {
+                m_status->setText(QStringLiteral("反馈请求未成功（HTTP %1，%2）。草稿会保留，可重试。").arg(status).arg(host));
             } else {
-                m_status->setText(status ? QStringLiteral("反馈请求未成功（HTTP %1）。草稿会保留，可重试。").arg(status)
-                                         : QStringLiteral("无法连接反馈服务。草稿会保留，可在联网后重试。"));
+                m_status->setText(QStringLiteral("无法连接反馈服务（%1：%2）。草稿会保留，可在联网后重试。").arg(host, netErr));
             }
             return;
         }
@@ -737,7 +769,7 @@ void FeedbackDialog::restoreDraft()
     if (!file.open(QIODevice::ReadOnly)) return;
     const QJsonObject draft = QJsonDocument::fromJson(file.readAll()).object();
     const QString endpoint = draft["endpoint"].toString();
-    if (!endpoint.isEmpty() && !m_endpoint.isEmpty() && endpoint != m_endpoint.toString()) return;
+    if (!endpoint.isEmpty() && !m_endpoint.isEmpty() && endpoint != m_endpoint.toString() && !isLegacyLocalService(endpoint)) return;
     m_title->setText(draft["title"].toString());
     m_body->setPlainText(draft["body"].toString());
     m_type->setCurrentIndex(qBound(0, draft["type"].toInt(), m_type->count() - 1));
