@@ -3582,11 +3582,10 @@ private slots:
         if (!qEnvironmentVariableIsSet("SYNC_QA_LOG_LIVE")) QSKIP("Requires explicit one-minute idle log QA mode");
         Diagnostics::start(root() + "/diagnostics");
         auto main = window({}, true);
-        main->m_backgroundTasksPaused = true;
-        QTest::qWait(350);
         main->m_config.hosts[0].enabled = false;
         main->applyConfigToUi();
-        main->m_backgroundTasksPaused = false;
+        // 首次启动会独立检查一次。等这次检查完成再统计轮询，避免慢机上启动事件混入采样。
+        QTRY_VERIFY_WITH_TIMEOUT(diagnosticLog().contains("sync.skipped session="), 10000);
         main->pollForChanges();
         const int first = diagnosticLog().size();
         QSignalSpy polls(main->m_pollTimer, &QTimer::timeout);
