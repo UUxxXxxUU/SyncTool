@@ -3,8 +3,8 @@
 
 #include <QByteArray>
 #include <QFont>
-#include <QFontMetrics>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
 #include <QSystemTrayIcon>
@@ -280,26 +280,24 @@ QImage SyncActivityIndicator::renderTaskbarProgressBadge(int percent, int pixelS
     painter.setBrush(QColor(0x18, 0x65, 0xb3));
     painter.drawRoundedRect(badgeRect, radius, radius);
 
-    const QString text = QString::number(clamped);
+    const QString text = QStringLiteral("%1%").arg(clamped);
     QFont font(QStringLiteral("Segoe UI"));
     font.setStyleHint(QFont::SansSerif);
     font.setBold(true);
-
-    int fontPixelSize = text.size() == 1
-        ? qMax(8, qRound(size * 0.66))
-        : (text.size() == 2 ? qMax(7, qRound(size * 0.56)) : qMax(6, qRound(size * 0.40)));
-    const int maxTextWidth = qMax(8, size - qRound(borderWidth * 2.0) - 2);
-    while (fontPixelSize > 6) {
-        font.setPixelSize(fontPixelSize);
-        if (QFontMetrics(font).boundingRect(text).width() <= maxTextWidth) {
-            break;
-        }
-        --fontPixelSize;
+    // 按完整字形边界缩放，避免 16 像素角标中的 100% 被裁掉百分号。
+    font.setPixelSize(64);
+    QPainterPath glyphs;
+    glyphs.addText(QPointF(), font, text);
+    const QRectF bounds = glyphs.boundingRect();
+    if (!bounds.isEmpty()) {
+        const qreal available = size - 2 * borderWidth - 1;
+        const qreal sx = available / bounds.width();
+        const qreal sy = qMin(size * 0.62 / bounds.height(), sx * 1.65);
+        painter.translate(size * 0.5, size * 0.5);
+        painter.scale(sx, sy);
+        painter.translate(-bounds.center());
+        painter.fillPath(glyphs, Qt::white);
     }
-    font.setPixelSize(fontPixelSize);
-    painter.setFont(font);
-    painter.setPen(Qt::white);
-    painter.drawText(QRectF(0.0, -0.5, size, size), Qt::AlignCenter, text);
     painter.end();
     return image;
 }

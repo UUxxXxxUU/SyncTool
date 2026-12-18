@@ -5247,6 +5247,8 @@ private slots:
             QCOMPARE(badge42.pixelColor(0, 0).alpha(), 0);
             QVERIFY(badge42.pixelColor(16, 16).alpha() > 0);
             QVERIFY(badge42 != badge100);
+            QCOMPARE(SyncActivityIndicator::renderTaskbarProgressBadge(-1, 16), badge0);
+            QCOMPARE(SyncActivityIndicator::renderTaskbarProgressBadge(101, 32), badge100);
         }
 
         // 3. 主窗口状态栏控件、偏好设置交互、多方案聚合、运行中切换与 stopAllOperations 复位。
