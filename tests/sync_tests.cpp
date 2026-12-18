@@ -1469,6 +1469,56 @@ private slots:
         QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
     }
 
+    void remoteLinkRenderedColors()
+    {
+#ifdef Q_OS_WIN
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->m_config.hosts[0].sharePath = QStringLiteral("\\\\machine\\share\\Release");
+        main->refreshHostTable();
+        main->show();
+        QApplication::processEvents();
+        auto *table = main->m_hostTable;
+        auto *cell = table->item(0, 8);
+        QVERIFY(cell);
+        table->scrollToItem(cell);
+        const QRect rect = table->visualItemRect(cell);
+        QVERIFY(table->viewport()->rect().contains(rect));
+        auto containsColor = [&](QColor expected) {
+            const auto image = table->viewport()->grab(rect).toImage();
+            // 字体抗锯齿会混入背景色，只检查接近目标色的文字内部像素。
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor pixel = image.pixelColor(x, y);
+                    if (qAbs(pixel.red() - expected.red()) < 16 &&
+                        qAbs(pixel.green() - expected.green()) < 16 &&
+                        qAbs(pixel.blue() - expected.blue()) < 16) return true;
+                }
+            }
+            return false;
+        };
+        const QByteArray channel = R"([{"ServerName":"machine","ServerIpAddress":"192.168.2.255","ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":)";
+        struct Sample { int speed; const char *color; };
+        const Sample samples[] = {{100000000, "#a44b00"}, {1000000000, "#117546"},
+                                  {10000000, "#b12424"}, {0, "#53677e"}};
+        for (const auto &sample : samples) {
+            main->m_networkMonitor->readSmbQuery(sample.speed ? channel + QByteArray::number(sample.speed) + "}]" : QByteArray("[]"));
+            main->refreshHostLinks();
+            table->clearSelection();
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(table->viewport(), &leave);
+            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("普通 " + cell->text()));
+            QMouseEvent hover(QEvent::MouseMove, QPointF(rect.center()), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(table->viewport(), &hover);
+            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("悬停 " + cell->text()));
+            table->selectRow(0);
+            QVERIFY(cell->isSelected());
+            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("选中 " + cell->text()));
+            QVERIFY(containsColor(QColor("#d7e9fc")));
+        }
+#endif
+    }
+
     void remoteSmbLinkDiagnostics()
     {
 #ifdef Q_OS_WIN

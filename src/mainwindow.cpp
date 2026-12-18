@@ -408,6 +408,22 @@ private:
 
 namespace
 {
+class LinkSpeedDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        // 选中行使用 HighlightedText，沿用速率前景色并保留表格原有高亮背景。
+        option->palette.setBrush(QPalette::HighlightedText, option->palette.brush(QPalette::Text));
+        option->font.setWeight(QFont::DemiBold);
+        option->fontMetrics = QFontMetrics(option->font);
+    }
+};
+
 class CheckableItemDelegate final : public QStyledItemDelegate
 {
 public:
@@ -1095,6 +1111,7 @@ void MainWindow::setupUi()
     m_hostTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
     m_ui->ruleTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
     m_hostTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_hostTable));
+    m_hostTable->setItemDelegateForColumn(kLinkColumn, new LinkSpeedDelegate(m_hostTable));
     m_ui->ruleTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_ui->ruleTable));
     m_typeList->setItemDelegate(new CheckableItemDelegate(m_typeList));
     m_releaseDirEdit->lineEdit()->setPlaceholderText("选择或输入本地 Release 目录路径...");
@@ -3796,11 +3813,14 @@ void MainWindow::refreshHostLinks()
         auto *item = m_hostTable->item(row, kLinkColumn);
         if (!item) continue;
         const QString server = item->data(Qt::UserRole).toString();
-        if (server.isEmpty()) continue;
+        if (server.isEmpty()) {
+            item->setForeground(m_linkUnknownColor);
+            continue;
+        }
         const auto links = m_networkMonitor->remoteLinks(server);
         QStringList details{server};
         QString text = "—";
-        QColor color;
+        QColor color = m_linkUnknownColor;
         if (links.isEmpty()) {
             details << m_networkMonitor->remoteQueryStatus();
         } else {

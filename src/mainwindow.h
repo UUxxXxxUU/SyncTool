@@ -68,6 +68,7 @@ class MainWindow : public RoundedMainWindow
     Q_PROPERTY(QColor linkFastColor MEMBER m_linkFastColor)
     Q_PROPERTY(QColor linkLimitedColor MEMBER m_linkLimitedColor)
     Q_PROPERTY(QColor linkSlowColor MEMBER m_linkSlowColor)
+    Q_PROPERTY(QColor linkUnknownColor MEMBER m_linkUnknownColor)
 
 public:
     explicit MainWindow(QWidget *parent = nullptr, const QString &configPath = QString(), bool manageSystemStartup = true);
@@ -318,7 +319,7 @@ private:
     QTimer *m_pollTimer = nullptr;
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
     std::shared_ptr<NetworkResourceMonitor> m_networkMonitor;
-    QColor m_linkFastColor, m_linkLimitedColor, m_linkSlowColor;
+    QColor m_linkFastColor, m_linkLimitedColor, m_linkSlowColor, m_linkUnknownColor;
     QPointer<QDialog> m_resourceUsageDialog;
     RecentCopyPreview *m_copyPreview = nullptr;
 

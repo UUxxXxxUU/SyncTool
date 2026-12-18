@@ -9,6 +9,7 @@ MainWindow {
     qproperty-linkFastColor: #117546;
     qproperty-linkLimitedColor: #a44b00;
     qproperty-linkSlowColor: #b12424;
+    qproperty-linkUnknownColor: #53677e;
 }
 
 FeedbackDialog {
