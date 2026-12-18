@@ -17,6 +17,7 @@
 
 #include <QtTest>
 #include <QAbstractItemView>
+#include <QBuffer>
 #include <QCursor>
 #include <QFrame>
 #include <QGroupBox>
@@ -73,6 +74,7 @@
 #include <QTreeWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTextDocument>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QVBoxLayout>
@@ -465,6 +467,116 @@ private slots:
         QTest::mouseClick(&dialog.apply, Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(!dialog.isVisible() || dialog.refresh.isEnabled(), 45000);
         QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.status.text()));
+    }
+
+    void feedbackAttachmentPreviewAndSenders()
+    {
+        QTcpServer server;
+        server.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QImage image(1200, 600, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(&buffer, "PNG"));
+        buffer.close();
+        int downloads = 0;
+        QPointer<QTcpSocket> pending;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            if (!socket) return;
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) return;
+                const auto request = socket->readAll();
+                if (!request.startsWith("GET /v1/attachments/")) {
+                    socket->disconnectFromHost();
+                    return;
+                }
+                ++downloads;
+                pending = socket;
+            });
+        });
+        auto respond = [&pending](const QByteArray &body) {
+            if (!pending) return false;
+            const auto data = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+            if (pending->write(data) != data.size()) return false;
+            pending->disconnectFromHost();
+            pending.clear();
+            return true;
+        };
+
+        FeedbackDialog dialog;
+        // 构造时可能针对已保存的凭据排入刷新请求，先在无凭据状态下处理它。
+        dialog.m_token.clear();
+        dialog.m_endpoint = QUrl();
+        QCoreApplication::processEvents();
+        dialog.m_network.setProxy(QNetworkProxy::NoProxy);
+        dialog.m_endpoint = QUrl(QString("http://127.0.0.1:%1").arg(server.serverPort()));
+        dialog.m_token = "local-test-only";
+        dialog.show();
+        const QJsonObject file{{"id", "screenshot"}, {"name", "截图.png"}};
+        const QJsonArray messages{
+            QJsonObject{{"sender", "user"}, {"body", "<b>原文</b>"}, {"attachments", QJsonArray{file}}},
+            QJsonObject{{"sender", "ai"}, {"body", "分析中"}},
+            QJsonObject{{"sender", "maintainer"}, {"body", "已修复"}}
+        };
+        dialog.renderConversation("F-0001", QJsonObject{{"messages", messages}});
+        auto *doc = dialog.m_thread->document();
+        QVERIFY(doc->toPlainText().contains("<b>原文</b>"));
+        const auto user = doc->find("【我】");
+        const auto ai = doc->find("【AI 助手】");
+        const auto maintainer = doc->find("【维护方】");
+        QVERIFY(!user.isNull() && !ai.isNull() && !maintainer.isNull());
+        QCOMPARE(user.charFormat().fontWeight(), int(QFont::Bold));
+        QVERIFY(user.charFormat().foreground() != ai.charFormat().foreground());
+        QVERIFY(ai.charFormat().foreground() != maintainer.charFormat().foreground());
+        QCOMPARE(dialog.m_received->count(), 1);
+        QVERIFY(dialog.m_received->item(0)->text().startsWith("【我】"));
+
+        dialog.queueAttachments();
+        dialog.queueAttachments();
+        dialog.openAttachment("screenshot");
+        QVERIFY(dialog.m_previewWindow->isVisible());
+        QVERIFY(dialog.m_previewOverlay->isVisible());
+        QVERIFY(!dialog.m_busy);
+        QCOMPARE(dialog.m_imageLoads.size(), 1);
+        QTRY_COMPARE(downloads, 1);
+        QVERIFY(respond(png));
+        QTRY_VERIFY(dialog.m_imageCache.contains("screenshot"));
+        QCOMPARE(dialog.m_imageCache.object("screenshot")->size(), QSize(760, 380));
+        QVERIFY(!dialog.m_previewOverlay->isVisible());
+        dialog.m_previewWindow->reject();
+        dialog.openAttachment("screenshot");
+        QVERIFY(!dialog.m_previewOverlay->isVisible());
+        QCOMPARE(dialog.m_activeImageLoads, 0);
+        QCOMPARE(downloads, 1);
+
+        dialog.openAttachment("retry");
+        QTRY_COMPARE(downloads, 2);
+        QVERIFY(respond("invalid"));
+        QTRY_VERIFY(dialog.m_previewImage->text().contains("加载失败"));
+        QVERIFY(!dialog.m_imageCache.contains("retry"));
+        dialog.openAttachment("retry");
+        QTRY_COMPARE(downloads, 3);
+        dialog.m_previewWindow->reject();
+        QVERIFY(respond(png));
+        QTRY_VERIFY(dialog.m_imageCache.contains("retry"));
+        QVERIFY(!dialog.m_previewWindow->isVisible());
+        dialog.openAttachment("cancel");
+        QTRY_COMPARE(downloads, 4);
+        dialog.m_imageQueue << "queued1" << "queued2";
+        dialog.startAttachmentLoads();
+        QCOMPARE(dialog.m_activeImageLoads, 2);
+        QCOMPARE(dialog.m_imageQueue.size(), 1);
+        dialog.hide();
+        QVERIFY(dialog.m_imageLoads.isEmpty());
+        QVERIFY(dialog.m_imageQueue.isEmpty());
+        QCOMPARE(dialog.m_activeImageLoads, 0);
+        QVERIFY(!dialog.m_previewWindow->isVisible());
+        dialog.resetFeedbackSession();
+        QVERIFY(dialog.m_imageCache.isEmpty());
     }
 
     void feedbackDialogSendsChineseTextAndImage()

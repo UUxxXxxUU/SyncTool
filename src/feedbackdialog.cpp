@@ -23,6 +23,7 @@
 #include <QHBoxLayout>
 #include <QHash>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -45,6 +46,7 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextCursor>
+#include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUuid>
@@ -60,7 +62,26 @@ namespace {
 constexpr const char *kDefaultFeedbackService = "https://synctool-feedback.2697751293.workers.dev";
 constexpr int kMaxUploadImageBytes = 4 * 1024 * 1024;
 constexpr int kMaxRawImageBytes = 20 * 1024 * 1024;
+constexpr int kMaxDownloadBytes = kMaxUploadImageBytes + 1024 * 1024;
+constexpr int kMaxImageLoads = 2;
 constexpr int kMaxDiagnosticsSummaryChars = 1500;
+
+QImage decodeFeedbackPreview(QByteArray bytes)
+{
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::ReadOnly)) return {};
+    QImageReader reader(&buffer);
+    const QSize size = reader.size();
+    // 压缩体积不能限制解码后的内存，先校验像素数，再优先使用解码器缩放。
+    if (size.isEmpty() || qint64(size.width()) * size.height() > 32LL * 1024 * 1024) return {};
+    const QSize target = size.scaled(760, 520, Qt::KeepAspectRatio);
+    if (target.isEmpty()) return {};
+    if (reader.supportsOption(QImageIOHandler::ScaledSize) && target.width() < size.width())
+        reader.setScaledSize(target);
+    const QImage image = reader.read();
+    if (image.isNull()) return {};
+    return image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
 
 QString draftPath()
 {
@@ -389,11 +410,9 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
         if (m_busy) return;
         m_service->setText(defaultServiceUrl());
         m_invite->clear();
-        QSettings().setValue(QStringLiteral("feedback/service"), defaultServiceUrl());
-        m_endpoint = feedbackUrl(defaultServiceUrl());
-        m_token = credential(credentialKey());
-        m_status->setText(QStringLiteral("已恢复默认云端反馈地址，正在连接…"));
-        ensureActivated();
+        activate();
+        if (m_endpoint == feedbackUrl(defaultServiceUrl()))
+            QSettings().setValue(QStringLiteral("feedback/service"), defaultServiceUrl());
     });
     auto *activation = new QHBoxLayout;
     m_invite = new QLineEdit(m_connectionPanel);
@@ -549,6 +568,7 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
             m_status->setText(QStringLiteral("请先发送当前草稿。"));
             return;
         }
+        stopAttachmentLoads();
         m_report.clear();
         m_reportStatus.clear();
         updateActiveRefreshTimer();
@@ -654,6 +674,7 @@ void FeedbackDialog::updateActiveRefreshTimer()
 
 void FeedbackDialog::hideEvent(QHideEvent *event)
 {
+    stopAttachmentLoads();
     RoundedDialog::hideEvent(event);
     updateActiveRefreshTimer();
 }
@@ -661,6 +682,7 @@ void FeedbackDialog::hideEvent(QHideEvent *event)
 void FeedbackDialog::showEvent(QShowEvent *event)
 {
     RoundedDialog::showEvent(event);
+    queueAttachments();
     updateActiveRefreshTimer();
     if (!m_token.isEmpty() || m_endpoint.isEmpty() || m_busy || m_showAutoActivateScheduled) return;
     if (qEnvironmentVariableIsSet("SYNC_FEEDBACK_NO_AUTO_ACTIVATE")) return;
@@ -739,6 +761,26 @@ void FeedbackDialog::ensureActivated(std::function<void()> onReady)
     activate();
 }
 
+void FeedbackDialog::resetFeedbackSession()
+{
+    stopAttachmentLoads(true);
+    m_report.clear();
+    m_reportStatus.clear();
+    m_reportCache.clear();
+    m_reportUpdated.clear();
+    m_thread->clear();
+    m_reports->clear();
+    m_received->clear();
+    m_received->hide();
+    m_checkUpdate->hide();
+    m_resolved->hide();
+    m_reopen->hide();
+    m_title->show();
+    m_type->show();
+    m_contact->show();
+    updateActiveRefreshTimer();
+}
+
 void FeedbackDialog::activate()
 {
     const QUrl selected = feedbackUrl(m_service->text());
@@ -756,25 +798,14 @@ void FeedbackDialog::activate()
         }
         m_activationToken.clear();
         m_token.clear();
-        m_report.clear();
-        m_reportStatus.clear();
-        m_reportCache.clear();
-        m_reportUpdated.clear();
-        m_thread->clear();
-        m_reports->clear();
-        m_received->clear();
-        m_received->hide();
-        m_checkUpdate->hide();
-        m_resolved->hide();
-        m_reopen->hide();
-        m_title->show();
-        m_type->show();
-        m_contact->show();
+        resetFeedbackSession();
     }
     m_endpoint = selected;
     const QString invite = m_invite->text().trimmed();
     if (invite.isEmpty()) {
-        m_token = credential(credentialKey());
+        const auto savedToken = credential(credentialKey());
+        if (!m_token.isEmpty() && savedToken != m_token) resetFeedbackSession();
+        m_token = savedToken;
         if (!m_token.isEmpty()) {
             const auto next = std::move(m_afterActivate);
             m_afterActivate = {};
@@ -786,6 +817,7 @@ void FeedbackDialog::activate()
     if (m_activationToken.isEmpty()) m_activationToken = deviceToken();
     const QJsonObject payload{{"invite", invite}, {"token", QString::fromLatin1(m_activationToken)}};
     request(QStringLiteral("activate"), &payload, [this](const QJsonObject &) {
+        if (!m_token.isEmpty() && m_token != m_activationToken) resetFeedbackSession();
         m_token = m_activationToken;
         m_activationToken.clear();
         m_invite->clear();
@@ -825,6 +857,7 @@ void FeedbackDialog::refresh()
 
 void FeedbackDialog::applyReportDetail(const QString &report, const QJsonObject &result)
 {
+    if (m_report != report) stopAttachmentLoads();
     m_report = report;
     m_title->hide();
     m_type->hide();
@@ -845,6 +878,7 @@ void FeedbackDialog::applyReportDetail(const QString &report, const QJsonObject 
     const qint64 updated = result["updated"].toVariant().toLongLong();
     QSettings().setValue(QStringLiteral("feedback/read/") + report, updated);
     renderConversation(header, result);
+    queueAttachments();
     saveDraft();
 }
 
@@ -1086,29 +1120,138 @@ void FeedbackDialog::preview(const QImage &image)
 
 void FeedbackDialog::openAttachment(const QString &attachment)
 {
-    if (m_busy || m_token.isEmpty() || attachment.isEmpty()) return;
-    QUrl url = m_endpoint;
-    url.setPath(QStringLiteral("/v1/attachments/") + attachment);
-    QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setRawHeader("Authorization", "Bearer " + m_token);
-    auto *reply = m_network.get(request);
-    ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("加载反馈附件"));
-    auto *timeout = new QTimer(reply);
-    timeout->setSingleShot(true);
-    connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-    timeout->start(45000);
-    connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
-        if (received > kMaxUploadImageBytes + 1024 * 1024) reply->abort();
-    });
-    setBusy(true);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        QImage image;
-        if (reply->error() == QNetworkReply::NoError) image.loadFromData(reply->read(kMaxUploadImageBytes + 1024 * 1024));
+    if (m_token.isEmpty() || m_endpoint.isEmpty() || attachment.isEmpty()) return;
+    if (!m_previewWindow) {
+        m_previewWindow = new RoundedDialog(this);
+        m_previewWindow->setWindowTitle("附件预览");
+        m_previewWindow->setProperty("diagnosticsPrivate", true);
+        auto *layout = new QVBoxLayout(m_previewWindow);
+        m_previewImage = new QLabel;
+        m_previewImage->setAlignment(Qt::AlignCenter);
+        m_previewImage->setMinimumSize(320, 180);
+        layout->addWidget(m_previewImage);
+        m_previewWindow->resize(790, 580);
+        m_previewOverlay = new FeedbackLoadingOverlay(m_previewImage);
+        new ViewportResizeSync(m_previewImage, m_previewOverlay);
+        connect(m_previewWindow, &QDialog::finished, this, [this] {
+            m_previewId.clear();
+            m_previewImage->clear();
+            static_cast<FeedbackLoadingOverlay *>(m_previewOverlay)->setLoading(false);
+        });
+    }
+    m_previewId = attachment;
+    m_previewImage->clear();
+    const auto *cached = m_imageCache.object(attachment);
+    static_cast<FeedbackLoadingOverlay *>(m_previewOverlay)->setLoading(!cached, "正在加载图片…");
+    if (cached) m_previewImage->setPixmap(QPixmap::fromImage(*cached));
+    m_previewWindow->show();
+    m_previewWindow->raise();
+    m_previewWindow->activateWindow();
+    if (cached || m_imageLoads.contains(attachment)) return;
+    m_imageQueue.removeAll(attachment);
+    m_imageQueue.prepend(attachment);
+    // 两个预加载都在等待网络时，给用户刚点开的图片腾出一个名额。
+    if (m_activeImageLoads >= kMaxImageLoads) {
+        for (auto it = m_imageLoads.begin(); it != m_imageLoads.end(); ++it) {
+            auto *reply = it.value();
+            if (!reply || !reply->isRunning()) continue;
+            m_imageQueue.append(it.key());
+            reply->abort();
+            return;
+        }
+    }
+    startAttachmentLoads();
+}
+
+void FeedbackDialog::queueAttachments()
+{
+    if (!isVisible() || m_token.isEmpty() || m_endpoint.isEmpty()) return;
+    for (int row = 0; row < m_received->count(); ++row) {
+        const auto id = m_received->item(row)->data(Qt::UserRole).toString();
+        // 进行中的会话会定时刷新，失败或已淘汰的预览只在用户再次打开时重试。
+        if (id.isEmpty() || m_prefetched.contains(id)) continue;
+        m_prefetched.insert(id);
+        if (!m_imageCache.contains(id) && !m_imageLoads.contains(id) && !m_imageQueue.contains(id))
+            m_imageQueue.append(id);
+    }
+    startAttachmentLoads();
+}
+
+void FeedbackDialog::startAttachmentLoads()
+{
+    while (!m_imageQueue.isEmpty() && m_activeImageLoads < kMaxImageLoads) {
+        const QString id = m_imageQueue.takeFirst();
+        QUrl url = m_endpoint;
+        url.setPath(QStringLiteral("/v1/attachments/") + id);
+        QNetworkRequest request(url);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setRawHeader("Authorization", "Bearer " + m_token);
+        auto *reply = m_network.get(request);
+        ++m_activeImageLoads;
+        m_imageLoads.insert(id, reply);
+        ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("加载反馈附件"));
+        QTimer::singleShot(45000, reply, [reply] { if (reply->isRunning()) reply->abort(); });
+        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > kMaxDownloadBytes) reply->abort();
+        });
+        connect(reply, &QNetworkReply::finished, this, [this, reply, id] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError
+                || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200
+                || reply->bytesAvailable() <= 0 || reply->bytesAvailable() > kMaxDownloadBytes) {
+                finishAttachment(id, {});
+                return;
+            }
+            // 解码也占用并发名额。工作线程仅持有图片数据，不访问窗口或网络对象。
+            m_imageLoads[id] = nullptr;
+            const auto generation = m_imageGeneration;
+            const auto result = std::make_shared<QImage>();
+            auto *worker = QThread::create([result, bytes = reply->readAll()] {
+                *result = decodeFeedbackPreview(bytes);
+            });
+            connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+            connect(worker, &QThread::finished, this, [this, generation, id, result] {
+                if (generation == m_imageGeneration) finishAttachment(id, *result);
+                else {
+                    --m_activeImageLoads;
+                    startAttachmentLoads();
+                }
+            });
+            worker->start();
+        });
+    }
+}
+
+void FeedbackDialog::finishAttachment(const QString &id, const QImage &image)
+{
+    --m_activeImageLoads;
+    m_imageLoads.remove(id);
+    if (!image.isNull()) m_imageCache.insert(id, new QImage(image), int(image.sizeInBytes()));
+    if (id == m_previewId && m_previewWindow) {
+        static_cast<FeedbackLoadingOverlay *>(m_previewOverlay)->setLoading(false);
+        if (image.isNull()) m_previewImage->setText("图片加载失败，请关闭预览后重新双击附件。");
+        else m_previewImage->setPixmap(QPixmap::fromImage(image));
+    }
+    startAttachmentLoads();
+}
+
+void FeedbackDialog::stopAttachmentLoads(bool clearCache)
+{
+    ++m_imageGeneration;
+    m_imageQueue.clear();
+    m_prefetched.clear();
+    m_previewId.clear();
+    if (m_previewWindow) m_previewWindow->reject();
+    // abort 会同步发出 finished，先断开回调，避免旧会话推进新会话的队列。
+    for (auto *reply : m_imageLoads) {
+        if (!reply) continue;
+        --m_activeImageLoads;
+        disconnect(reply, nullptr, this, nullptr);
+        reply->abort();
         reply->deleteLater();
-        setBusy(false);
-        preview(image);
-    });
+    }
+    m_imageLoads.clear();
+    if (clearCache) m_imageCache.clear();
 }
 
 void FeedbackDialog::markResolution(bool resolved)

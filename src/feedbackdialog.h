@@ -1,10 +1,13 @@
 #pragma once
 
 #include "roundedwindow.h"
+#include <QCache>
+#include <QImage>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QSet>
 #include <QUrl>
 #include <functional>
 #include <memory>
@@ -15,7 +18,7 @@ class QCheckBox;
 class QComboBox;
 class QDragEnterEvent;
 class QDropEvent;
-class QImage;
+class QNetworkReply;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -69,6 +72,11 @@ private:
     void addAttachment(const QString &name, const QByteArray &bytes);
     void attachFile(const QString &path);
     void openAttachment(const QString &attachment);
+    void queueAttachments();
+    void startAttachmentLoads();
+    void finishAttachment(const QString &id, const QImage &image);
+    void stopAttachmentLoads(bool clearCache = false);
+    void resetFeedbackSession();
     void preview(const QImage &image);
     void markResolution(bool resolved);
     void setBusy(bool busy);
@@ -85,6 +93,16 @@ private:
     QHash<QString, QJsonObject> m_reportCache;
     QHash<QString, qint64> m_reportUpdated;
     QColor m_userLabelColor, m_aiLabelColor, m_maintainerLabelColor;
+    QCache<QString, QImage> m_imageCache{64 * 1024 * 1024};
+    QStringList m_imageQueue;
+    QSet<QString> m_prefetched;
+    QHash<QString, QNetworkReply *> m_imageLoads;
+    int m_activeImageLoads = 0;
+    quint64 m_imageGeneration = 0;
+    QString m_previewId;
+    RoundedDialog *m_previewWindow = nullptr;
+    QLabel *m_previewImage = nullptr;
+    QWidget *m_previewOverlay = nullptr;
     QWidget *m_loadingOverlay = nullptr;
     QTimer *m_activeRefreshTimer = nullptr;
     QJsonObject m_pending;
