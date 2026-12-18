@@ -5,6 +5,12 @@ QWidget#vsDebugBody, QScrollArea#vsDebugScroll {
     color: #172b42;
 }
 
+FeedbackDialog {
+    qproperty-userLabelColor: #1658a5;
+    qproperty-aiLabelColor: #7135a6;
+    qproperty-maintainerLabelColor: #126543;
+}
+
 QWidget[roundedWindow="true"] {
     background-color: transparent;
     border: none;

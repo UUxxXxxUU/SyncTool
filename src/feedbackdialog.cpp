@@ -44,6 +44,7 @@
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QTextCursor>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUuid>
@@ -435,7 +436,7 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
     m_thread->setPlaceholderText(QStringLiteral("双击一项反馈打开会话。"));
     m_loadingOverlay = new FeedbackLoadingOverlay(m_thread->viewport());
     new ViewportResizeSync(m_thread->viewport(), m_loadingOverlay);
-    layout->addWidget(m_thread, 1);
+    layout->addWidget(m_thread, 2);
     m_received = new QListWidget(this);
     m_received->setMaximumHeight(88);
     m_received->hide();
@@ -841,29 +842,48 @@ void FeedbackDialog::applyReportDetail(const QString &report, const QJsonObject 
     m_reopen->setVisible(isPublished || status == QStringLiteral("resolved"));
     QString header = report + QStringLiteral("  ·  ") + statusText(status);
     if (!releaseVersion.isEmpty()) header += QStringLiteral("  ·  修复版本 v%1").arg(releaseVersion);
-    QStringList lines{result["title"].toString(), header, {}};
-    const QString timeline = formatProgressTimeline(result["progress"].toArray());
-    if (!timeline.isEmpty()) {
-        lines << timeline << QStringLiteral("──────────") << QString();
-    }
-    m_received->clear();
     const qint64 updated = result["updated"].toVariant().toLongLong();
     QSettings().setValue(QStringLiteral("feedback/read/") + report, updated);
+    renderConversation(header, result);
+    saveDraft();
+}
+
+void FeedbackDialog::renderConversation(const QString &header, const QJsonObject &result)
+{
+    m_thread->clear();
+    QTextCursor cursor(m_thread->document());
+    cursor.beginEditBlock();
+    QTextCharFormat bold;
+    bold.setFontWeight(QFont::Bold);
+    const QTextCharFormat plain;
+    cursor.insertText(result["title"].toString(), bold);
+    cursor.insertText("\n" + header + "\n\n", plain);
+    const QString timeline = formatProgressTimeline(result["progress"].toArray());
+    if (!timeline.isEmpty()) {
+        cursor.insertText(timeline + "\n──────────\n\n", plain);
+    }
+    m_received->clear();
     for (const QJsonValue &value : result["messages"].toArray()) {
         const QJsonObject message = value.toObject();
         const QString sender = message["sender"].toString();
-        lines << (sender == QStringLiteral("user") ? QStringLiteral("你") : sender == QStringLiteral("ai") ? QStringLiteral("AI") : QStringLiteral("维护方"));
-        lines << message["body"].toString();
+        const QString role = sender == "user" ? "我" : sender == "ai" ? "AI 助手" : "维护方";
+        const QColor color = sender == "user" ? m_userLabelColor
+                           : sender == "ai" ? m_aiLabelColor : m_maintainerLabelColor;
+        QTextCharFormat label = bold;
+        if (color.isValid()) label.setForeground(color);
+        // 只格式化角色标签，消息中的 HTML 和路径始终按原文显示。
+        cursor.insertText("【" + role + "】", label);
+        cursor.insertText("\n" + message["body"].toString() + "\n\n", plain);
         for (const QJsonValue &file : message["attachments"].toArray()) {
-            auto *item = new QListWidgetItem(QStringLiteral("双击查看附件  %1").arg(file.toObject()["name"].toString()), m_received);
+            auto *item = new QListWidgetItem(QStringLiteral("【%1】%2  ·  双击查看附件")
+                                             .arg(role, file.toObject()["name"].toString()), m_received);
             item->setData(Qt::UserRole, file.toObject()["id"].toString());
             item->setData(Qt::UserRole + 1, file.toObject()["ai"].toInt() == 1);
         }
-        lines << QString();
     }
-    m_thread->setPlainText(lines.join(QLatin1Char('\n')));
+    cursor.endEditBlock();
+    m_thread->moveCursor(QTextCursor::Start);
     m_received->setVisible(m_received->count() > 0);
-    saveDraft();
 }
 
 void FeedbackDialog::showReport(const QString &report, bool forceNetwork)

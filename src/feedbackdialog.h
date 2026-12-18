@@ -30,6 +30,10 @@ class QWidget;
 class FeedbackDialog : public RoundedDialog
 {
     Q_OBJECT
+    Q_PROPERTY(QColor userLabelColor MEMBER m_userLabelColor)
+    Q_PROPERTY(QColor aiLabelColor MEMBER m_aiLabelColor)
+    Q_PROPERTY(QColor maintainerLabelColor MEMBER m_maintainerLabelColor)
+    friend class SyncTests;
 public:
     explicit FeedbackDialog(QWidget *parent = nullptr,
                             const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor = {});
@@ -56,6 +60,7 @@ private:
     void refresh();
     void showReport(const QString &report, bool forceNetwork = false);
     void applyReportDetail(const QString &report, const QJsonObject &result);
+    void renderConversation(const QString &header, const QJsonObject &result);
     void setThreadLoading(bool loading, const QString &message = {});
     void submit();
     void saveDraft() const;
@@ -79,6 +84,7 @@ private:
     QString m_reportStatus;
     QHash<QString, QJsonObject> m_reportCache;
     QHash<QString, qint64> m_reportUpdated;
+    QColor m_userLabelColor, m_aiLabelColor, m_maintainerLabelColor;
     QWidget *m_loadingOverlay = nullptr;
     QTimer *m_activeRefreshTimer = nullptr;
     QJsonObject m_pending;
