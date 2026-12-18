@@ -1,18 +1,54 @@
 {
-  "version": "1.1.26",
-  "notes": "优化反馈中心切换会话体验：新增内存缓存秒开、首次加载转圈过渡动画，并自动拉宽反馈标题列避免文字截断。",
+  "version": "1.1.27",
+  "notes": "新增外观与主题、远程 Dump 文件复制、VS 远程调试设置和远端链路诊断。优化反馈图片预览和会话显示，任务栏与托盘可显示同步百分比。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.26",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.27",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.26/RemoteReleaseSync-1.1.26-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.27/RemoteReleaseSync-1.1.27-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
+      "title": "外观与主题",
+      "items": [
+        "在「设置 → 外观与主题」中预览经典蓝白、Aqua、Material Dark、Elegant Dark 和 Ubuntu，点击「应用」保存。",
+        "支持导出默认样式表。在主题目录放入 UTF-8 .qss 文件或含 theme.qss 的目录，刷新后选择。完全退出后按住 Shift 启动可恢复默认。"
+      ]
+    },
+    {
+      "title": "远程 Dump 文件",
+      "items": [
+        "点击主机列表的 Dump 数量，按从新到旧查看共享目录第一层的 .dmp、.mdmp、.hdmp 和 .dump 文件。支持多选复制文件或完整路径。",
+        "右键主机可直接复制最新 Dump 文件或完整路径。复制文件后在目标文件夹粘贴，传输期间需保持远端共享可访问。"
+      ]
+    },
+    {
+      "title": "新增 VS 远程调试设置",
+      "items": [
+        "右键远程主机，选择「设置 VS 远程调试…」。工具会按本地输出目录匹配已打开的解决方案，优先选择启动项目，并读取当前配置和平台。",
+        "点击「应用」将为所选 C++ 可执行项目设置远程 Windows 调试器、远程命令、工作目录、远程服务器名称及连接方式，保存后回读核对。"
+      ]
+    },
+    {
+      "title": "反馈中心",
+      "items": [
+        "打开会话后在后台加载图片。双击附件即可打开预览，加载期间显示进度提示，再次查看时优先使用内存缓存。",
+        "用不同颜色的粗体标签标明我、AI 助手和维护方，附件列表也标明发送方。"
+      ]
+    },
+    {
+      "title": "远端链路诊断",
+      "items": [
+        "「远程主机状态」新增「链路速率」列。悬停可查看活动 SMB 连接的远端 IP、接口编号、理论传输上限和最近检测时间。",
+        "选中主机行后，链路速率仍保留颜色提示。",
+        "「资源占用」新增远端链路诊断。单目标、单链路且数据有效时，按两端较低链路速率估算带宽利用率，接近上限时给出提示。估算包含本机网卡的其他流量。"
+      ]
+    },
+    {
       "title": "体验优化",
       "items": [
-        "反馈中心新增会话内存缓存，再次切换已查看工单可 0 毫秒瞬间展示；进行中工单仍会在后台静默刷新最新进度。",
-        "首次双击加载远端会话期间，在会话区域居中显示平滑旋转转圈过渡动画，消除等待空白感。",
-        "反馈列表「标题」列改为自动铺满剩余宽度、「状态」列按内容自适应，避免标题被截断。"
+        "任务栏角标补上百分号，系统托盘图标和悬停提示同步显示平均进度。可在「偏好设置」中统一开启或关闭。",
+        "突出机台、解决方案和目标项目，配置与平台并排显示。",
+        "输出目录与本地目录不一致或无法解析时，自动展开详细路径，便于应用前核对。"
       ]
     }
   ]

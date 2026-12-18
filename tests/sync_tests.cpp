@@ -348,7 +348,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.17");
+        QApplication::setApplicationVersion("1.1.27");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -5054,15 +5054,15 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
-        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 2);
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 3);
 
         AppConfig config;
         config.releaseDir = source();
         config.fileTypes = QStringList{"exe"};
         config.selectedFileTypes = QStringList{"exe"};
         config.autoSync = false;
-        // Simulate an existing user who saw v1 (1.1.15) feature guide and upgraded.
-        config.seenFeatureGuideVersion = 1;
+        // 模拟已经看过上一版指引的用户升级。
+        config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion - 1;
         QString error;
         QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
 
@@ -5078,6 +5078,17 @@ private slots:
         const QString plainText = browser->toPlainText();
         QVERIFY(plainText.contains(currentVersion));
         QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
+        QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
+        QVERIFY(plainText.contains(QStringLiteral("目标项目、配置和平台")));
+        QVERIFY(plainText.contains(QStringLiteral("【我】【AI 助手】【维护方】")));
+        QVERIFY(plainText.contains(QStringLiteral("双击附件")));
+        QVERIFY(plainText.contains("在任务栏和系统托盘图标上显示同步百分比"));
+        QVERIFY(plainText.contains("资源占用 → 远端链路诊断"));
+        QVERIFY(plainText.contains("复制最新 Dump 完整路径"));
+        QVERIFY(plainText.contains("设置 → 外观与主题"));
+        QVERIFY(plainText.contains("theme.qss"));
+        QVERIFY(plainText.indexOf("设置 → 外观与主题") < plainText.lastIndexOf("近期重点功能回顾"));
+        QVERIFY(plainText.indexOf("设置 VS 远程调试…") < plainText.lastIndexOf("近期重点功能回顾"));
         QVERIFY(plainText.contains(QStringLiteral("云端反馈中心")));
         QVERIFY(plainText.contains(QStringLiteral("高级连接")));
         QVERIFY(plainText.contains(QStringLiteral("检查更新")));
