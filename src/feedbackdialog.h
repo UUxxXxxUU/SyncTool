@@ -20,7 +20,9 @@ class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QHideEvent;
 class QShowEvent;
+class QTimer;
 class QTreeWidget;
 class QWidget;
 
@@ -33,6 +35,7 @@ public:
 
     static QString defaultServiceUrl();
     static QString sanitizeDiagnosticsText(const QString &raw);
+    static QString formatProgressTimeline(const QJsonArray &progress);
 
 signals:
     void unreadChanged(int total);
@@ -42,6 +45,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
     using Response = std::function<void(const QJsonObject &)>;
@@ -60,6 +64,7 @@ private:
     void preview(const QImage &image);
     void markResolution(bool resolved);
     void setBusy(bool busy);
+    void updateActiveRefreshTimer();
     QString credentialKey() const;
 
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
@@ -68,6 +73,8 @@ private:
     QByteArray m_token;
     QByteArray m_activationToken;
     QString m_report;
+    QString m_reportStatus;
+    QTimer *m_activeRefreshTimer = nullptr;
     QJsonObject m_pending;
     QJsonArray m_files;
     bool m_busy = false;

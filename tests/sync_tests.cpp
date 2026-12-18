@@ -282,6 +282,16 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(conversation->toPlainText().contains(QStringLiteral("报错现象和复现说明")), 8000);
         const QString screenshot = qEnvironmentVariable("SYNC_FEEDBACK_QA_SCREENSHOT");
         if (!screenshot.isEmpty()) QVERIFY(dialog.grab().save(screenshot));
+        QCOMPARE(FeedbackDialog::formatProgressTimeline(QJsonArray{}), QString());
+        const QJsonArray sampleProgress{
+            QJsonObject{{"time", 1734487512}, {"status", "received"}, {"text", QStringLiteral("已收到反馈，进入分析队列")}},
+            QJsonObject{{"time", 1734487515}, {"status", "analysing"}, {"text", QStringLiteral("正在分析问题并制定修改方案")}}
+        };
+        const QString formattedProgress = FeedbackDialog::formatProgressTimeline(sampleProgress);
+        QVERIFY(formattedProgress.startsWith(QStringLiteral("处理进度：")));
+        QVERIFY(formattedProgress.contains(QStringLiteral("已收到反馈，进入分析队列")));
+        QVERIFY(formattedProgress.contains(QStringLiteral("正在分析问题并制定修改方案")));
+
         QSettings().setValue(QStringLiteral("feedback/service"), QStringLiteral("http://127.0.0.1:8787"));
         FeedbackDialog migrated;
         QCOMPARE(migrated.findChild<QLineEdit *>("feedbackService")->text(), FeedbackDialog::defaultServiceUrl());

@@ -32,7 +32,10 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
+#include <QDateTime>
+#include <QHideEvent>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
@@ -206,6 +209,23 @@ QByteArray prepareUploadImage(const QByteArray &rawBytes, const QString &name, Q
 QString FeedbackDialog::defaultServiceUrl()
 {
     return QString::fromLatin1(kDefaultFeedbackService);
+}
+
+QString FeedbackDialog::formatProgressTimeline(const QJsonArray &progress)
+{
+    if (progress.isEmpty()) return {};
+    QStringList lines{QStringLiteral("处理进度：")};
+    for (const QJsonValue &value : progress) {
+        const QJsonObject item = value.toObject();
+        const QString text = item.value(QStringLiteral("text")).toString().trimmed();
+        if (text.isEmpty()) continue;
+        const qint64 ts = item.value(QStringLiteral("time")).toVariant().toLongLong();
+        const QString stamp = ts > 0
+            ? QDateTime::fromSecsSinceEpoch(ts).toLocalTime().toString(QStringLiteral("MM-dd HH:mm:ss"))
+            : QStringLiteral("--:--:--");
+        lines << QStringLiteral("· %1  %2").arg(stamp, text);
+    }
+    return lines.size() > 1 ? lines.join(QLatin1Char('\n')) : QString();
 }
 
 QString FeedbackDialog::sanitizeDiagnosticsText(const QString &raw)
@@ -417,6 +437,8 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
             return;
         }
         m_report.clear();
+        m_reportStatus.clear();
+        updateActiveRefreshTimer();
         m_title->show();
         m_type->show();
         m_contact->show();
@@ -489,12 +511,45 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [this] { if (!m_busy && !m_token.isEmpty()) refresh(); });
     timer->start(120000);
+    m_activeRefreshTimer = new QTimer(this);
+    m_activeRefreshTimer->setInterval(10000);
+    connect(m_activeRefreshTimer, &QTimer::timeout, this, [this] {
+        if (!isVisible() || m_busy || m_token.isEmpty() || m_report.isEmpty()) return;
+        showReport(m_report);
+    });
     if (!m_token.isEmpty()) QTimer::singleShot(0, this, &FeedbackDialog::refresh);
+}
+
+void FeedbackDialog::updateActiveRefreshTimer()
+{
+    if (!m_activeRefreshTimer) return;
+    static const QSet<QString> activeStatuses{
+        QStringLiteral("received"),
+        QStringLiteral("analysing"),
+        QStringLiteral("awaiting_decision"),
+        QStringLiteral("developing"),
+        QStringLiteral("awaiting_publish"),
+        QStringLiteral("ready_to_publish")
+    };
+    const bool shouldPoll = isVisible() && !m_token.isEmpty() && !m_report.isEmpty()
+        && activeStatuses.contains(m_reportStatus);
+    if (shouldPoll) {
+        if (!m_activeRefreshTimer->isActive()) m_activeRefreshTimer->start();
+    } else if (m_activeRefreshTimer->isActive()) {
+        m_activeRefreshTimer->stop();
+    }
+}
+
+void FeedbackDialog::hideEvent(QHideEvent *event)
+{
+    RoundedDialog::hideEvent(event);
+    updateActiveRefreshTimer();
 }
 
 void FeedbackDialog::showEvent(QShowEvent *event)
 {
     RoundedDialog::showEvent(event);
+    updateActiveRefreshTimer();
     if (!m_token.isEmpty() || m_endpoint.isEmpty() || m_busy || m_showAutoActivateScheduled) return;
     if (qEnvironmentVariableIsSet("SYNC_FEEDBACK_NO_AUTO_ACTIVATE")) return;
     m_showAutoActivateScheduled = true;
@@ -660,6 +715,8 @@ void FeedbackDialog::showReport(const QString &report)
         m_type->hide();
         m_contact->hide();
         const QString status = result["status"].toString();
+        m_reportStatus = status;
+        updateActiveRefreshTimer();
         const QString releaseVersion = result["release_version"].toString().trimmed();
         const bool isPublished = status == QStringLiteral("published");
         m_checkUpdate->setVisible(isPublished);
@@ -671,6 +728,10 @@ void FeedbackDialog::showReport(const QString &report)
         QString header = report + QStringLiteral("  ·  ") + statusText(status);
         if (!releaseVersion.isEmpty()) header += QStringLiteral("  ·  修复版本 v%1").arg(releaseVersion);
         QStringList lines{result["title"].toString(), header, {}};
+        const QString timeline = formatProgressTimeline(result["progress"].toArray());
+        if (!timeline.isEmpty()) {
+            lines << timeline << QStringLiteral("──────────") << QString();
+        }
         m_received->clear();
         QSettings().setValue(QStringLiteral("feedback/read/") + report, result["updated"].toVariant().toLongLong());
         for (const QJsonValue &value : result["messages"].toArray()) {
