@@ -1468,6 +1468,56 @@ private slots:
         QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
     }
 
+    void remoteSmbLinkDiagnostics()
+    {
+#ifdef Q_OS_WIN
+        NetworkResourceMonitor monitor;
+        monitor.m_servers = QStringList{"machine"};
+        monitor.setDisplayServers({{"machine", "测试机台"}});
+        const QByteArray channel = R"({"ServerName":"MACHINE","ServerIpAddress":"192.168.2.255","ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":100000000})";
+        monitor.readSmbQuery("[" + channel + "]");
+        const auto links = monitor.remoteLinks("machine.");
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().speedText(), QString("100 Mbps"));
+        QCOMPARE(links.first().serverInterfaceIndex, quint32(19));
+        QCOMPARE(monitor.remoteLinks("192.168.2.255").size(), 1);
+        QVERIFY(monitor.remoteLinks("other").isEmpty());
+        const auto diagnose = [&monitor](double rate) {
+            NetworkResourceSample sample;
+            sample.interfaces.append({"以太网", 1000000000, 1000000000, 12});
+            sample.sendBytesPerSecond = rate;
+            monitor.appendDiagnostics(sample);
+            return sample;
+        };
+        const auto sample = diagnose(11.73 * 1024 * 1024);
+        QCOMPARE(qRound(sample.estimatedUtilization * 10), 984);
+        const auto text = sample.remoteDetails.join('\n');
+        QVERIFY(text.contains("测试机台"));
+        QVERIFY(text.contains("11.92 MiB/s"));
+        QVERIFY(text.contains("疑似接近链路带宽上限"));
+        QVERIFY(diagnose(13000000).estimatedUtilization < 0);
+        monitor.m_servers.append("other");
+        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
+        monitor.m_servers.removeLast();
+        const QByteArray second = R"({"ServerName":"machine","ServerIpAddress":"192.168.0.110","ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000})";
+        monitor.readSmbQuery("[" + channel + "," + second + "]");
+        QCOMPARE(monitor.remoteLinks("machine").size(), 2);
+        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
+        monitor.readSmbQuery("[" + second + "]");
+        QCOMPARE(monitor.remoteLinks("machine").first().speedText(), QString("1 Gbps"));
+        monitor.m_lastLinkCheck = QDateTime::currentDateTime().addSecs(-60);
+        QVERIFY(monitor.remoteLinks("machine").isEmpty());
+        monitor.readSmbQuery(R"([{"ServerName":"machine","ClientInterfaceIndex":12}])");
+        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
+        monitor.readSmbQuery("invalid");
+        QVERIFY(monitor.remoteLinks("machine").isEmpty());
+        monitor.m_smbQueryAllowed = false;
+        QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
+#else
+        QSKIP("Requires Windows SMB data");
+#endif
+    }
+
     void resourceNetworkReadsNegotiatedRateFromWindows()
     {
 #ifdef Q_OS_WIN
@@ -1587,6 +1637,8 @@ private slots:
         auto *timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
         QVERIFY(network && graph && timer);
         QVERIFY(dialog->findChild<QWidget *>("resourceNetworkGraph"));
+        QVERIFY(dialog->findChild<QLabel *>("resourceRemoteSummary"));
+        QVERIFY(dialog->findChild<QProgressBar *>("resourceLinkUsage"));
         QCOMPARE(network->text(), QStringLiteral("当前无网卡监测任务"));
         QVERIFY(dialog->findChild<QWidget *>("resourceHttpGraph"));
         QSignalSpy samples(timer, &QTimer::timeout);

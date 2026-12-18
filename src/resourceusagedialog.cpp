@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSizePolicy>
@@ -391,10 +392,12 @@ private:
 class ResourceUsageDialog final : public RoundedDialog
 {
 public:
-    ResourceUsageDialog(const std::shared_ptr<ProcessResourceMonitor> &monitor, QWidget *parent)
+    ResourceUsageDialog(const std::shared_ptr<ProcessResourceMonitor> &monitor, QWidget *parent,
+                        const std::shared_ptr<NetworkResourceMonitor> &network)
         : RoundedDialog(parent)
         , m_monitor(monitor)
         , m_timer(this)
+        , m_networkMonitor(network ? network : std::make_shared<NetworkResourceMonitor>())
     {
         setObjectName("resourceUsageDialog");
         setWindowTitle(QStringLiteral("资源占用"));
@@ -444,7 +447,7 @@ public:
         m_httpGraph = new ResourceGraph(m_history, ResourceGraph::Metric::Http, body);
         layout->addWidget(m_httpGraph, 1);
 
-        addSectionTitle(layout, QStringLiteral("相关网卡的总收发速率"));
+        addSectionTitle(layout, QStringLiteral("本机相关网卡的总收发速率"));
         m_networkSummary = new QLabel(body);
         m_networkSummary->setObjectName("resourceNetworkSummary");
         m_networkSummary->setWordWrap(true);
@@ -456,6 +459,20 @@ public:
         layout->addWidget(new QLabel(QStringLiteral(
             "<span style='color:#225ec4'>● 接收</span>"
             "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 发送</span>"), body));
+
+        addSectionTitle(layout, QStringLiteral("远端链路诊断（SMB）"));
+        m_remoteSummary = new QLabel(body);
+        m_remoteSummary->setObjectName("resourceRemoteSummary");
+        m_remoteSummary->setWordWrap(true);
+        m_remoteSummary->setTextFormat(Qt::PlainText);
+        m_remoteSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(m_remoteSummary);
+        m_linkUsage = new QProgressBar(body);
+        m_linkUsage->setObjectName("resourceLinkUsage");
+        m_linkUsage->setRange(0, 1000);
+        m_linkUsage->setTextVisible(false);
+        m_linkUsage->hide();
+        layout->addWidget(m_linkUsage);
 
         auto *buttons = new QDialogButtonBox(this);
         buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
@@ -524,7 +541,7 @@ private:
         if (m_timer.isActive()) {
             m_timer.stop();
             m_monitor->stop();
-            m_networkMonitor.reset();
+            m_networkMonitor->reset();
             m_cpuGraph->clearHover();
             m_memoryGraph->clearHover();
             m_httpGraph->clearHover();
@@ -536,7 +553,7 @@ private:
     {
         const auto usage = m_monitor->sample();
         const qint64 timeMs = m_elapsed.elapsed();
-        const auto network = m_networkMonitor.sample(usage.smbServers, timeMs, usage.networkInterfaces);
+        const auto network = m_networkMonitor->sample(usage.smbServers, timeMs, usage.networkInterfaces);
         m_history.append({timeMs, usage.application, usage.copyProcesses, QTime::currentTime(),
                           network.receiveBytesPerSecond, network.sendBytesPerSecond,
                           usage.httpReceiveBytesPerSecond, usage.httpSendBytesPerSecond});
@@ -572,6 +589,10 @@ private:
                 ? summary + QStringLiteral("    部分链路未确认") : summary);
         }
         m_networkSummary->setText(networkDetails.join(QLatin1Char('\n')));
+        m_remoteSummary->setText(network.remoteDetails.join(QLatin1Char('\n')));
+        m_linkUsage->setVisible(network.estimatedUtilization >= 0);
+        if (network.estimatedUtilization >= 0)
+            m_linkUsage->setValue(qRound(network.estimatedUtilization * 10));
         m_cpuGraph->refresh();
         m_memoryGraph->refresh();
         m_httpGraph->refresh();
@@ -582,7 +603,7 @@ private:
     std::shared_ptr<ProcessResourceMonitor> m_monitor;
     QTimer m_timer;
     QElapsedTimer m_elapsed;
-    NetworkResourceMonitor m_networkMonitor;
+    std::shared_ptr<NetworkResourceMonitor> m_networkMonitor;
     ResourceHistory m_history;
     QLabel *m_cpuSummary = nullptr;
     QLabel *m_memorySummary = nullptr;
@@ -591,11 +612,14 @@ private:
     QLabel *m_httpSummary = nullptr;
     ResourceGraph *m_httpGraph = nullptr;
     QLabel *m_networkSummary = nullptr;
+    QLabel *m_remoteSummary = nullptr;
+    QProgressBar *m_linkUsage = nullptr;
     ResourceGraph *m_networkGraph = nullptr;
 };
 }
 
-QDialog *createResourceUsageDialog(const std::shared_ptr<ProcessResourceMonitor> &monitor, QWidget *parent)
+QDialog *createResourceUsageDialog(const std::shared_ptr<ProcessResourceMonitor> &monitor, QWidget *parent,
+                                   const std::shared_ptr<NetworkResourceMonitor> &network)
 {
-    return monitor ? new ResourceUsageDialog(monitor, parent) : nullptr;
+    return monitor ? new ResourceUsageDialog(monitor, parent, network) : nullptr;
 }

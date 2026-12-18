@@ -464,6 +464,15 @@ QProgressBar::chunk {
     background-color: #cee5fc;
 }
 
+QProgressBar#resourceLinkUsage {
+    min-height: 10px;
+    max-height: 10px;
+}
+
+QProgressBar#resourceLinkUsage::chunk {
+    background-color: #1879bd;
+}
+
 QProgressBar#syncProgressBar {
     min-width: 72px;
     max-width: 72px;
