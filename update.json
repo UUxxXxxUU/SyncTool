@@ -1,16 +1,16 @@
 {
-  "version": "1.1.24",
-  "notes": "优化菜单栏、弹出菜单、右键菜单及下拉列表弹层的圆角与选中态视觉样式，消除直角边框。",
+  "version": "1.1.25",
+  "notes": "偏好设置新增选项，支持在同步期间于 Windows 任务栏按钮图标及主窗口底部状态栏显示当前同步主机的平均进度百分比。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.24",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.25",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.24/RemoteReleaseSync-1.1.24-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.25/RemoteReleaseSync-1.1.25-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
       "title": "修复与优化",
       "items": [
-        "优化菜单栏、弹出菜单、右键菜单及下拉列表弹层的圆角与选中态视觉样式，消除直角边框"
+        "偏好设置新增选项，支持在同步期间于 Windows 任务栏按钮图标及主窗口底部状态栏显示当前同步主机的平均进度百分比"
       ]
     }
   ]
