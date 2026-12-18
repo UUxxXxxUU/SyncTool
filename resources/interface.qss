@@ -34,18 +34,36 @@ QMenuBar, QStatusBar {
 }
 
 QMenuBar::item {
-    padding: 5px 10px;
+    background-color: transparent;
+    border-radius: 4px;
+    margin: 2px 1px;
+    padding: 4px 10px;
 }
 
 QMenu {
     background-color: #ffffff;
     color: #172b42;
-    border: 1px solid #c4d2e3;
-    padding: 3px 0px;
+    border: 1px solid #b4cbe5;
+    border-radius: 6px;
+    padding: 4px;
 }
 
 QMenu::item {
-    padding: 5px 18px;
+    background-color: transparent;
+    border-radius: 4px;
+    margin: 1px 2px;
+    padding: 5px 18px 5px 14px;
+}
+
+QMenu::item:disabled {
+    color: #8a9bb0;
+    background-color: transparent;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #e1e9f3;
+    margin: 4px 8px;
 }
 
 QMenuBar::item:selected, QMenu::item:selected {
@@ -259,18 +277,33 @@ QComboBox::down-arrow {
     height: 10px;
 }
 
+QComboBoxPrivateContainer {
+    background-color: transparent;
+    border: none;
+}
+
 QComboBox QAbstractItemView {
     background-color: #ffffff;
     color: #172b42;
     border: 1px solid #b4cbe5;
+    border-radius: 6px;
+    padding: 3px;
     outline: 0;
     selection-background-color: #d7e9fc;
     selection-color: #152739;
 }
 
 QComboBox QAbstractItemView::item {
+    border-radius: 4px;
     padding: 4px 8px;
+    margin: 1px 0px;
     min-height: 22px;
+}
+
+QComboBox QAbstractItemView::item:selected,
+QComboBox QAbstractItemView::item:hover {
+    background-color: #d7e9fc;
+    color: #152739;
 }
 
 QSpinBox::up-button, QSpinBox::down-button {

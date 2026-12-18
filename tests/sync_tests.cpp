@@ -4218,10 +4218,12 @@ private slots:
         QVERIFY(addProfileButton && importHostsButton);
         QTimer::singleShot(0, main.get(), []() {
             for (QWidget *w : QApplication::topLevelWidgets()) {
-                if (auto *input = qobject_cast<QInputDialog *>(w); input && input->isVisible()) {
-                    input->setTextValue(QStringLiteral("项目C"));
-                    input->accept();
-                    return;
+                if (auto *dialog = qobject_cast<QDialog *>(w); dialog && dialog->isVisible() && dialog->isModal()) {
+                    if (auto *edit = dialog->findChild<QLineEdit *>()) {
+                        edit->setText(QStringLiteral("项目C"));
+                        dialog->accept();
+                        return;
+                    }
                 }
             }
         });
@@ -4714,6 +4716,106 @@ private slots:
             QVERIFY(!mainWindowCpp.contains(QStringLiteral("QInputDialog::getText(")));
             QVERIFY(!mainWindowCpp.contains(QStringLiteral("QDialog progressDialog(")));
         }
+    }
+
+    void roundedPopupsAndMenuStyles()
+    {
+        QVERIFY(!QApplication::isEffectEnabled(Qt::UI_AnimateMenu));
+        QVERIFY(!QApplication::isEffectEnabled(Qt::UI_FadeMenu));
+        QVERIFY(!QApplication::isEffectEnabled(Qt::UI_AnimateCombo));
+
+        QFile qssFile(QStringLiteral(":/interface.qss"));
+        QVERIFY(qssFile.open(QIODevice::ReadOnly));
+        const QString qss = QString::fromUtf8(qssFile.readAll());
+        QVERIFY(QRegularExpression(QStringLiteral(R"(QMenuBar::item\s*\{[^}]*border-radius\s*:)")).match(qss).hasMatch());
+        QVERIFY(QRegularExpression(QStringLiteral(R"(QMenu\s*\{[^}]*border-radius\s*:)")).match(qss).hasMatch());
+        QVERIFY(QRegularExpression(QStringLiteral(R"(QMenu::item\s*\{[^}]*border-radius\s*:)")).match(qss).hasMatch());
+        QVERIFY(qss.contains(QStringLiteral("QMenu::separator")));
+        QVERIFY(qss.contains(QStringLiteral("QComboBoxPrivateContainer")));
+        QVERIFY(QRegularExpression(QStringLiteral(R"(QComboBox\s+QAbstractItemView\s*\{[^}]*border-radius\s*:)")).match(qss).hasMatch());
+        QVERIFY(QRegularExpression(QStringLiteral(R"(QComboBox\s+QAbstractItemView::item\s*\{[^}]*border-radius\s*:)")).match(qss).hasMatch());
+
+        auto verifyRoundedMenu = [](QMenu *menu, const QPoint &globalPos) {
+            QVERIFY(menu != nullptr);
+            menu->ensurePolished();
+            QVERIFY(menu->windowFlags().testFlag(Qt::FramelessWindowHint));
+            QVERIFY(menu->windowFlags().testFlag(Qt::NoDropShadowWindowHint));
+            QVERIFY(menu->testAttribute(Qt::WA_TranslucentBackground));
+            QVERIFY(!menu->autoFillBackground());
+            const Qt::WindowFlags flagsBefore = menu->windowFlags();
+            QEvent repeatPolish(QEvent::Polish);
+            QCoreApplication::sendEvent(menu, &repeatPolish);
+            QCOMPARE(menu->windowFlags(), flagsBefore);
+
+            menu->popup(globalPos);
+            QTest::qWait(50);
+            QVERIFY(menu->isVisible());
+            const QImage rendered = menu->grab().toImage();
+            QVERIFY(!rendered.isNull());
+            QCOMPARE(rendered.pixelColor(0, 0).alpha(), 0);
+            QVERIFY(rendered.pixelColor(rendered.width() / 2, rendered.height() / 2).alpha() > 0);
+            menu->hide();
+        };
+
+        auto main = window();
+        main->show();
+        QTest::qWait(50);
+
+        auto *settingsMenu = main->findChild<QMenu *>("settingsMenu");
+        auto *helpMenu = main->findChild<QMenu *>("helpMenu");
+        auto *toolsMenu = main->findChild<QMenu *>("toolsMenu");
+        const QPoint menuPos = main->menuBar()->mapToGlobal(QPoint(12, main->menuBar()->height()));
+        verifyRoundedMenu(settingsMenu, menuPos);
+        verifyRoundedMenu(helpMenu, menuPos);
+        verifyRoundedMenu(toolsMenu, menuPos);
+
+        const QString screenshotDir = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        QMenu dynamicMenu(main.get());
+        QAction *checkable = dynamicMenu.addAction(QStringLiteral("自动同步"));
+        checkable->setCheckable(true);
+        checkable->setChecked(true);
+        dynamicMenu.addSeparator();
+        QAction *tipAction = dynamicMenu.addAction(QStringLiteral("使用技巧"));
+        dynamicMenu.setActiveAction(tipAction);
+        verifyRoundedMenu(&dynamicMenu, menuPos);
+        if (!screenshotDir.isEmpty()) {
+            QDir().mkpath(screenshotDir);
+            dynamicMenu.popup(menuPos);
+            dynamicMenu.setActiveAction(tipAction);
+            QTest::qWait(50);
+            dynamicMenu.grab().save(screenshotDir + "/dynamic-menu-checked.png");
+            dynamicMenu.hide();
+        }
+
+        auto verifyRoundedComboPopup = [&](QComboBox *combo, const QString &captureName) {
+            QVERIFY(combo != nullptr);
+            combo->showPopup();
+            QTest::qWait(50);
+            QWidget *container = combo->view() ? combo->view()->window() : nullptr;
+            QVERIFY(container != nullptr && container != combo->window());
+            QVERIFY(container->windowFlags().testFlag(Qt::FramelessWindowHint));
+            QVERIFY(container->windowFlags().testFlag(Qt::NoDropShadowWindowHint));
+            QVERIFY(container->testAttribute(Qt::WA_TranslucentBackground));
+            QVERIFY(!container->autoFillBackground());
+            const QImage rendered = container->grab().toImage();
+            QVERIFY(!rendered.isNull());
+            QCOMPARE(rendered.pixelColor(0, 0).alpha(), 0);
+            QVERIFY(rendered.pixelColor(rendered.width() / 2, rendered.height() / 2).alpha() > 0);
+            if (!screenshotDir.isEmpty() && !captureName.isEmpty()) {
+                QDir().mkpath(screenshotDir);
+                rendered.save(screenshotDir + "/" + captureName);
+            }
+            combo->hidePopup();
+            QTest::qWait(20);
+        };
+
+        auto *profileCombo = main->findChild<QComboBox *>("releaseProfileCombo");
+        auto *dirCombo = main->findChild<QComboBox *>("releaseDirEdit");
+        verifyRoundedComboPopup(profileCombo, QStringLiteral("combo-profile-popup.png"));
+        if (dirCombo->count() == 0) {
+            dirCombo->addItem(QStringLiteral("C:/Release"));
+        }
+        verifyRoundedComboPopup(dirCombo, QStringLiteral("combo-dir-popup.png"));
     }
 };
 

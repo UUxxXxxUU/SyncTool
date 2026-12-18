@@ -19,7 +19,7 @@
 
 - 所有应用窗口、子对话框、消息框和输入弹窗必须使用 `RoundedMainWindow`、`RoundedDialog`、`RoundedMessageBox` 或 `RoundedInputDialog`；禁止直接实例化裸 `QDialog`、调用 `QMessageBox::*` 或 `QInputDialog::*`（`QFileDialog` 等系统原生选择器除外）。
 - 控件视觉样式统一收口于 `resources/interface.qss`；新增或引入新控件类（如 `QTreeView`/`QTreeWidget`、`QComboBox`、`QSpinBox` 等）时，必须同步检查并补齐 `border`、`border-radius`、悬停/聚焦/禁用态及表头首尾顶角圆角，禁止通过局部 `setStyleSheet` 破坏既有圆角。
-- 对 Qt 5 Windows 顶层弹层（如 `QMenu`、`QComboBox QAbstractItemView`）优先使用简洁 1px 边框与清晰选中态，避免强行设置圆角引发黑角/系统阴影残影。
+- `QMenu` 与 `QComboBox` 下拉弹层的圆角必须统一通过 `Appearance` 全局弹层事件过滤器启用 `Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint` 与 `Qt::WA_TranslucentBackground` 并关闭菜单/下拉系统动画后，再由 `resources/interface.qss` 绘制圆角；禁止仅在 QSS 中裸加 `border-radius`、禁止在可见状态下修改 `windowFlags`、禁止使用 `setMask()` 或直接给弹层挂载 `QGraphicsDropShadowEffect`。
 
 ## Windows 无终端黑框规范
 
