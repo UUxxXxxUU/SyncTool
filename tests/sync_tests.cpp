@@ -1513,6 +1513,21 @@ private slots:
         QVERIFY(monitor.remoteLinks("machine").isEmpty());
         monitor.m_smbQueryAllowed = false;
         QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
+
+        auto main = window();
+        main->m_config.hosts[0].sharePath = QStringLiteral("\\\\machine\\share\\Release");
+        main->refreshHostTable();
+        main->m_networkMonitor->readSmbQuery("[" + channel + "]");
+        main->refreshHostLinks();
+        auto *cell = main->m_hostTable->item(0, 8);
+        QVERIFY(cell);
+        QCOMPARE(cell->text(), QString("100 Mbps"));
+        QVERIFY(cell->toolTip().contains("192.168.2.255"));
+        QVERIFY(cell->toolTip().contains("最近检测"));
+        main->m_networkMonitor->readSmbQuery("[]");
+        main->refreshHostLinks();
+        QCOMPARE(cell->text(), QString("—"));
+        QVERIFY(!cell->toolTip().contains("192.168.2.255"));
 #else
         QSKIP("Requires Windows SMB data");
 #endif
@@ -4429,7 +4444,16 @@ private slots:
             QCOMPARE(header->sectionResizeMode(col), QHeaderView::Interactive);
         }
 
-        const QVector<int> resized{64, 150, 260, 110, 175, 108, 240, 185};
+        QCOMPARE(table->columnCount(), 9);
+        QCOMPARE(header->visualIndex(8), 4);
+        QCOMPARE(table->horizontalHeaderItem(8)->text(), QString("链路速率"));
+        const QVector<int> original{64, 150, 260, 110, 175, 108, 240, 185};
+        main->m_config.hostTableColumnWidths = original;
+        main->applyHostTableColumnWidths();
+        for (int col = 0; col < original.size(); ++col)
+            QCOMPARE(table->columnWidth(col), original.at(col));
+        QVector<int> resized = original;
+        resized.append(120);
         for (int col = 0; col < resized.size(); ++col) {
             table->setColumnWidth(col, resized.at(col));
         }

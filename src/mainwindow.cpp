@@ -634,7 +634,8 @@ QString describeDownloadError(QNetworkReply *reply)
 
 namespace
 {
-constexpr int kHostTableColumnCount = 8;
+constexpr int kLinkColumn = 8;
+constexpr int kHostTableColumnCount = kLinkColumn + 1;
 constexpr int kHostTableMinColumnWidth = 36;
 
 QString typeDisplayText(const QString &type)
@@ -1098,6 +1099,8 @@ void MainWindow::setupUi()
     releaseHistory->viewport()->installEventFilter(this);
     m_ui->stopButton->setIcon(style()->standardIcon(QStyle::SP_MediaStop));
     auto *hostHeader = m_hostTable->horizontalHeader();
+    // 逻辑列追加到末尾，保持历史列宽和现有列索引不变。
+    hostHeader->moveSection(kLinkColumn, 4);
     hostHeader->setStretchLastSection(false);
     hostHeader->setMinimumSectionSize(kHostTableMinColumnWidth);
     for (int column = 0; column < kHostTableColumnCount; ++column) {
@@ -1119,6 +1122,14 @@ void MainWindow::setupUi()
     statusBar()->addPermanentWidget(m_ui->statusControls);
 #ifdef Q_OS_WIN
     m_resourceMonitor = std::make_shared<ProcessResourceMonitor>();
+    m_networkMonitor = std::make_shared<NetworkResourceMonitor>();
+    auto *linkTimer = new QTimer(this);
+    connect(linkTimer, &QTimer::timeout, this, [this] {
+        if (m_isClosing || !isVisible() || isMinimized() || m_config.hosts.isEmpty()) return;
+        m_networkMonitor->refreshRemoteLinks();
+        refreshHostLinks();
+    });
+    linkTimer->start(2000);
     connect(m_ui->resourceUsageButton, &QPushButton::clicked, this, &MainWindow::showResourceUsage);
 #else
     m_ui->resourceUsageButton->hide();
@@ -1412,7 +1423,7 @@ void MainWindow::showResourceUsage()
         return;
 
     if (!m_resourceUsageDialog)
-        m_resourceUsageDialog = createResourceUsageDialog(m_resourceMonitor, this);
+        m_resourceUsageDialog = createResourceUsageDialog(m_resourceMonitor, this, m_networkMonitor);
     if (!m_resourceUsageDialog)
         return;
 
@@ -3163,12 +3174,14 @@ void MainWindow::applyHostTableColumnWidths()
     if (!m_hostTable) return;
     m_isApplyingColumnWidths = true;
     const int progressDefault = qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40);
-    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140};
-    const bool useSaved = m_config.hostTableColumnWidths.size() == kHostTableColumnCount
+    const int linkWidth = qMax(100, m_hostTable->fontMetrics().horizontalAdvance("100 Mbps") + 24);
+    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth};
+    const int savedCount = m_config.hostTableColumnWidths.size();
+    const bool useSaved = (savedCount == kHostTableColumnCount || savedCount == kLinkColumn)
         && std::all_of(m_config.hostTableColumnWidths.cbegin(), m_config.hostTableColumnWidths.cend(),
                        [](int width) { return width >= kHostTableMinColumnWidth; });
     for (int col = 0; col < kHostTableColumnCount; ++col) {
-        m_hostTable->setColumnWidth(col, useSaved ? m_config.hostTableColumnWidths.at(col) : defaults.at(col));
+        m_hostTable->setColumnWidth(col, useSaved && col < savedCount ? m_config.hostTableColumnWidths.at(col) : defaults.at(col));
     }
     m_isApplyingColumnWidths = false;
 }
@@ -3644,6 +3657,7 @@ void MainWindow::refreshHostTable()
     m_isRefreshingTable = true;
     m_rowWidgets.clear();
     m_hostTable->setRowCount(m_config.hosts.size());
+    QMap<QString, QString> displayServers;
 
     for (int row = 0; row < m_config.hosts.size(); ++row) {
         const HostEntry &host = m_config.hosts.at(row);
@@ -3667,6 +3681,14 @@ void MainWindow::refreshHostTable()
         m_hostTable->setItem(row, 5, statusItem);
         m_hostTable->setItem(row, 6, detailItem);
         m_hostTable->setItem(row, 7, new QTableWidgetItem());
+        auto *linkItem = new QTableWidgetItem("—");
+        linkItem->setTextAlignment(Qt::AlignCenter);
+#ifdef Q_OS_WIN
+        const QString server = smbServerForPath(host.sharePath);
+        linkItem->setData(Qt::UserRole, server);
+        if (!server.isEmpty()) displayServers.insert(server, hostDisplayText(host));
+#endif
+        m_hostTable->setItem(row, kLinkColumn, linkItem);
 
         auto *progressCell = new QWidget(m_hostTable);
         auto *progressLayout = new QHBoxLayout(progressCell);
@@ -3698,8 +3720,47 @@ void MainWindow::refreshHostTable()
     }
 
     m_isRefreshingTable = false;
+    if (m_networkMonitor) {
+        m_networkMonitor->setDisplayServers(displayServers);
+        refreshHostLinks();
+    }
     refreshLastSyncTimes();
     refreshReleaseProfilesUi();
+}
+
+void MainWindow::refreshHostLinks()
+{
+    if (!m_networkMonitor || !m_hostTable) return;
+    const QSignalBlocker block(m_hostTable);
+    for (int row = 0; row < m_hostTable->rowCount(); ++row) {
+        auto *item = m_hostTable->item(row, kLinkColumn);
+        if (!item) continue;
+        const QString server = item->data(Qt::UserRole).toString();
+        if (server.isEmpty()) continue;
+        const auto links = m_networkMonitor->remoteLinks(server);
+        QStringList details{server};
+        QString text = "—";
+        QColor color;
+        if (links.isEmpty()) {
+            details << m_networkMonitor->remoteQueryStatus();
+        } else {
+            for (const auto &link : links) details << link.description();
+            if (links.size() == 1) {
+                const auto speed = links.first().bitsPerSecond;
+                text = links.first().speedText();
+                if (speed > 0)
+                    color = speed >= 1000000000 ? m_linkFastColor
+                          : speed >= 100000000 ? m_linkLimitedColor : m_linkSlowColor;
+            } else {
+                text = QString("多链路（%1）").arg(links.size());
+            }
+        }
+        const auto checked = m_networkMonitor->lastLinkCheck();
+        if (checked.isValid()) details << "最近检测：" + checked.toString("yyyy-MM-dd HH:mm:ss");
+        item->setText(text);
+        item->setToolTip(details.join('\n'));
+        item->setForeground(color.isValid() ? QBrush(color) : QBrush());
+    }
 }
 
 void MainWindow::refreshLastSyncTimes()
@@ -4237,6 +4298,14 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
     if (nowCopying) {
         if (!wasCopying) {
             m_hostRuntimeStates[hostId].progressPercent = 0;
+            if (m_networkMonitor) {
+                m_networkMonitor->refreshRemoteLinks(true);
+                // 刚开始复制时 SMB 通道可能尚未建立，避免等到下一轮常规刷新。
+                if (m_hostsCopying.isEmpty()) QTimer::singleShot(5500, this, [this] {
+                    if (!m_isClosing && !m_hostsCopying.isEmpty())
+                        m_networkMonitor->refreshRemoteLinks(true);
+                });
+            }
         }
         m_hostsCopying.insert(hostId);
     } else {

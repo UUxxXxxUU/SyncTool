@@ -46,6 +46,7 @@ class QTimer;
 QT_END_NAMESPACE
 
 class ProcessResourceMonitor;
+class NetworkResourceMonitor;
 class SyncWorker;
 class ShortcutManager;
 class RecentCopyPreview;
@@ -63,6 +64,9 @@ struct UpdateNoteSection
 class MainWindow : public RoundedMainWindow
 {
     Q_OBJECT
+    Q_PROPERTY(QColor linkFastColor MEMBER m_linkFastColor)
+    Q_PROPERTY(QColor linkLimitedColor MEMBER m_linkLimitedColor)
+    Q_PROPERTY(QColor linkSlowColor MEMBER m_linkSlowColor)
 
 public:
     explicit MainWindow(QWidget *parent = nullptr, const QString &configPath = QString(), bool manageSystemStartup = true);
@@ -199,6 +203,7 @@ private:
     void collectUiToConfig();
     void refreshTypeList();
     void refreshHostTable();
+    void refreshHostLinks();
     bool handleWorkerCopySucceeded(const QString &hostId, const QDateTime &completedUtc, quint64 revision);
     void addToReleaseDirHistory(const QString &path);
     void removeReleaseDirHistory(const QString &path);
@@ -307,6 +312,8 @@ private:
     QTableWidget *m_hostTable = nullptr;
     QTimer *m_pollTimer = nullptr;
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
+    std::shared_ptr<NetworkResourceMonitor> m_networkMonitor;
+    QColor m_linkFastColor, m_linkLimitedColor, m_linkSlowColor;
     QPointer<QDialog> m_resourceUsageDialog;
     RecentCopyPreview *m_copyPreview = nullptr;
 

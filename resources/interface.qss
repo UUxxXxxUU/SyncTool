@@ -5,6 +5,12 @@ QWidget#vsDebugBody, QScrollArea#vsDebugScroll {
     color: #172b42;
 }
 
+MainWindow {
+    qproperty-linkFastColor: #117546;
+    qproperty-linkLimitedColor: #a44b00;
+    qproperty-linkSlowColor: #b12424;
+}
+
 FeedbackDialog {
     qproperty-userLabelColor: #1658a5;
     qproperty-aiLabelColor: #7135a6;

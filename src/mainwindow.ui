@@ -625,6 +625,11 @@
                       <string>上次同步</string>
                     </property>
                   </column>
+                  <column>
+                    <property name="text">
+                      <string>链路速率</string>
+                    </property>
+                  </column>
                 </widget>
               </item>
             </layout>
