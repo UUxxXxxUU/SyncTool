@@ -4498,6 +4498,132 @@ private slots:
         main->showMaximized();
         verifyState(QStringLiteral("maximized"));
     }
+
+    void hostEditorControlsStayAligned()
+    {
+        AppConfig config;
+        config.autoSync = false;
+        config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
+        QString error;
+        QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
+
+        auto main = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*main);
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        if (QGuiApplication::platformName() == "windows") QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        QTest::qWait(50);
+
+        auto *hostGroup = main->findChild<QGroupBox *>("hostEditorGroup");
+        auto *pathLabel = main->findChild<QLabel *>("pathLabel");
+        auto *hostPathEdit = main->findChild<QLineEdit *>("hostPathEdit");
+        auto *scanButton = main->findChild<QPushButton *>("scanHostsButton");
+        auto *helpButton = main->findChild<QToolButton *>("hostnameHelpButton");
+        auto *nameLabel = main->findChild<QLabel *>("nameLabel");
+        auto *hostNameEdit = main->findChild<QLineEdit *>("hostNameEdit");
+        auto *userLabel = main->findChild<QLabel *>("userLabel");
+        auto *hostUserEdit = main->findChild<QLineEdit *>("hostUserEdit");
+        auto *passwordLabel = main->findChild<QLabel *>("passwordLabel");
+        auto *hostPasswordEdit = main->findChild<QLineEdit *>("hostPasswordEdit");
+        auto *showPasswordButton = main->findChild<QToolButton *>("showPasswordButton");
+        auto *hostEnabledCheck = main->findChild<QCheckBox *>("hostEnabledCheck");
+        auto *addButton = main->findChild<QPushButton *>("addHostButton");
+        auto *updateButton = main->findChild<QPushButton *>("updateHostButton");
+        auto *removeButton = main->findChild<QPushButton *>("removeHostButton");
+        auto *clearButton = main->findChild<QPushButton *>("clearEditorButton");
+        auto *importButton = main->findChild<QPushButton *>("importHostsButton");
+        auto *settingsScroll = main->findChild<QScrollArea *>("settingsScroll");
+        QVERIFY(hostGroup && pathLabel && hostPathEdit && scanButton && helpButton
+                && nameLabel && hostNameEdit && userLabel && hostUserEdit
+                && passwordLabel && hostPasswordEdit && showPasswordButton && hostEnabledCheck
+                && addButton && updateButton && removeButton && clearButton && importButton
+                && settingsScroll);
+
+        const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        if (!screenshots.isEmpty()) QVERIFY(QDir().mkpath(screenshots));
+
+        auto rectInGroup = [&](const QWidget *widget) {
+            return QRect(widget->mapTo(hostGroup, QPoint(0, 0)), widget->size());
+        };
+
+        auto verifyRow = [&](const QString &stage, const QString &rowName, const QList<QWidget *> &widgets) {
+            QVERIFY(!widgets.isEmpty());
+            const int baseCenterY = rectInGroup(widgets.first()).center().y();
+            int previousRight = -1;
+            for (const QWidget *widget : widgets) {
+                const QRect rect = rectInGroup(widget);
+                QVERIFY2(rect.width() > 0 && rect.height() > 0,
+                         qPrintable(QString("%1 %2 empty rect for %3").arg(stage, rowName, widget->objectName())));
+                QVERIFY2(qAbs(rect.center().y() - baseCenterY) <= 2,
+                         qPrintable(QString("%1 %2 vertical misalignment for %3: centerY=%4 base=%5")
+                                        .arg(stage, rowName, widget->objectName())
+                                        .arg(rect.center().y()).arg(baseCenterY)));
+                if (previousRight >= 0) {
+                    QVERIFY2(rect.left() > previousRight,
+                             qPrintable(QString("%1 %2 overlap or order mismatch at %3: left=%4 prevRight=%5")
+                                            .arg(stage, rowName, widget->objectName())
+                                            .arg(rect.left()).arg(previousRight)));
+                }
+                previousRight = rect.right();
+            }
+        };
+
+        auto verifyState = [&](const QString &stage) {
+            QCoreApplication::processEvents();
+            QTest::qWait(40);
+            QCoreApplication::processEvents();
+
+            const QRect pathLabelRect = rectInGroup(pathLabel);
+            const QRect pathEditRect = rectInGroup(hostPathEdit);
+            const QRect helpRect = rectInGroup(helpButton);
+            const QRect nameLabelRect = rectInGroup(nameLabel);
+            const QRect nameEditRect = rectInGroup(hostNameEdit);
+            const QRect userLabelRect = rectInGroup(userLabel);
+            const QRect userEditRect = rectInGroup(hostUserEdit);
+            const QRect passwordLabelRect = rectInGroup(passwordLabel);
+            const QRect passwordEditRect = rectInGroup(hostPasswordEdit);
+            const QRect enabledRect = rectInGroup(hostEnabledCheck);
+            const QRect addRect = rectInGroup(addButton);
+
+            qInfo() << stage << "window" << main->size()
+                    << "pathEdit" << pathEditRect << "nameEdit" << nameEditRect
+                    << "userEdit" << userEditRect << "passwordEdit" << passwordEditRect
+                    << "enabledCheck" << enabledRect
+                    << "hScrollMax" << settingsScroll->horizontalScrollBar()->maximum();
+
+            verifyRow(stage, QStringLiteral("row0"), {pathLabel, hostPathEdit, scanButton, helpButton, nameLabel, hostNameEdit});
+            verifyRow(stage, QStringLiteral("row1"), {userLabel, hostUserEdit, passwordLabel, hostPasswordEdit, showPasswordButton, hostEnabledCheck});
+            verifyRow(stage, QStringLiteral("row2"), {addButton, updateButton, removeButton, clearButton, importButton});
+
+            QVERIFY(userEditRect.top() > pathEditRect.bottom());
+            QVERIFY(addRect.top() > userEditRect.bottom());
+
+            QCOMPARE(pathLabelRect.left(), userLabelRect.left());
+            QCOMPARE(pathEditRect.left(), userEditRect.left());
+            QCOMPARE(helpRect.right(), userEditRect.right());
+            QCOMPARE(nameLabelRect.left(), passwordLabelRect.left());
+            QCOMPARE(nameEditRect.left(), passwordEditRect.left());
+            QCOMPARE(nameEditRect.right(), enabledRect.right());
+
+            QVERIFY(pathEditRect.width() >= 180);
+            QVERIFY(nameEditRect.width() >= 160);
+            QVERIFY(userEditRect.width() >= 200);
+            QVERIFY(passwordEditRect.width() >= 140);
+            QCOMPARE(settingsScroll->horizontalScrollBar()->maximum(), 0);
+
+            if (!screenshots.isEmpty()) {
+                QVERIFY(main->grab().save(screenshots + QString("/host-editor-align-%1.png").arg(stage)));
+            }
+        };
+
+        verifyState(QStringLiteral("default"));
+
+        main->resize(960, 720);
+        verifyState(QStringLiteral("narrow"));
+
+        main->showMaximized();
+        verifyState(QStringLiteral("maximized"));
+    }
 };
 
 int main(int argc, char *argv[])
