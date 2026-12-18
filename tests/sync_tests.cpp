@@ -586,6 +586,12 @@ private slots:
         const QString url = qEnvironmentVariable("SYNC_FEEDBACK_QA_URL");
         const QString invite = qEnvironmentVariable("SYNC_FEEDBACK_QA_INVITE");
         if (url.isEmpty() || invite.isEmpty()) QSKIP("Requires a temporary feedback server and invitation");
+        // 草稿位于通用数据目录，仅切换组织名称无法隔离用户草稿。
+        struct RestoreTestPaths {
+            bool enabled = QStandardPaths::isTestModeEnabled();
+            ~RestoreTestPaths() { QStandardPaths::setTestModeEnabled(enabled); }
+        } restoreTestPaths;
+        QStandardPaths::setTestModeEnabled(true);
         struct RestoreOrganization {
             QString name = QCoreApplication::organizationName();
             ~RestoreOrganization() { QCoreApplication::setOrganizationName(name); }
@@ -603,19 +609,28 @@ private slots:
             configuration.setCaCertificates(configuration.caCertificates() + certificates);
             QSslConfiguration::setDefaultConfiguration(configuration);
         }
+        QSettings().setValue("feedback/service", url);
+        qputenv("SYNC_FEEDBACK_KEEP_LOCAL_ENDPOINT", "1");
         FeedbackDialog dialog;
+        qunsetenv("SYNC_FEEDBACK_KEEP_LOCAL_ENDPOINT");
         dialog.show();
-        dialog.findChild<QLineEdit *>("feedbackService")->setText(url);
+        QCOMPARE(dialog.findChild<QLineEdit *>("feedbackService")->text(), url);
         dialog.findChild<QLineEdit *>("feedbackInvite")->setText(invite);
         dialog.findChild<QPushButton *>("feedbackActivate")->click();
         QTRY_VERIFY_WITH_TIMEOUT(dialog.findChild<QLineEdit *>("feedbackInvite")->text().isEmpty(), 8000);
+        // 激活后会自动刷新列表，等控件可操作再模拟粘贴和发送。
+        auto *submit = dialog.findChild<QPushButton *>("feedbackSubmit");
+        QVERIFY(submit);
+        QTRY_VERIFY_WITH_TIMEOUT(submit->isEnabled(), 8000);
+        QCOMPARE(dialog.m_endpoint, QUrl(url));
         dialog.findChild<QLineEdit *>("feedbackTitle")->setText(QStringLiteral("中文反馈测试"));
         dialog.findChild<QPlainTextEdit *>("feedbackBody")->setPlainText(QStringLiteral("报错现象和复现说明"));
         QImage image(20, 20, QImage::Format_RGB32);
         image.fill(Qt::blue);
         QApplication::clipboard()->setImage(image);
         dialog.findChild<QPushButton *>("feedbackPaste")->click();
-        dialog.findChild<QPushButton *>("feedbackSubmit")->click();
+        QCOMPARE(dialog.m_files.size(), 1);
+        submit->click();
         const auto *conversation = dialog.findChild<QPlainTextEdit *>("feedbackConversation");
         QTRY_VERIFY_WITH_TIMEOUT(conversation->toPlainText().contains(QStringLiteral("报错现象和复现说明")), 8000);
         const QString screenshot = qEnvironmentVariable("SYNC_FEEDBACK_QA_SCREENSHOT");
@@ -4754,13 +4769,22 @@ private slots:
             return found;
         };
         auto *clipboard = QApplication::clipboard();
-        clipboard->setText("initial");
+        auto setTestText = [clipboard](const QString &text) {
+            // Windows 剪贴板可能被暂时占用。此处不处理事件，确保模拟写入先于扫描回调。
+            for (int i = 0; i < 30; ++i) {
+                clipboard->setText(text);
+                if (clipboard->ownsClipboard() && clipboard->text() == text) return true;
+                QThread::msleep(10);
+            }
+            return false;
+        };
+        QVERIFY(setTestText("initial"));
         QVERIFY(selectAction("复制最新 Dump 完整路径"));
         QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(path));
         QVERIFY(selectAction("复制最新 Dump 文件"));
         QTRY_COMPARE(clipboard->mimeData()->urls(), QList<QUrl>({QUrl::fromLocalFile(path)}));
         QVERIFY(selectAction("复制最新 Dump 完整路径"));
-        clipboard->setText("keep");
+        QVERIFY(setTestText("keep"));
         QTRY_VERIFY(main->statusBar()->currentMessage().contains("剪贴板已变化"));
         QCOMPARE(clipboard->text(), QString("keep"));
     }
