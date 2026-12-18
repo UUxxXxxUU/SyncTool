@@ -2,6 +2,7 @@
 
 #include "appconfig.h"
 #include <QAbstractNativeEventFilter>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QWidget>
 #include <functional>
@@ -39,6 +40,9 @@ private:
     QHash<int, quintptr> m_globalChords;
     quintptr m_handle = 0;
     bool m_dispatching = false;
+    int m_lastGlobalId = -1;
+    quintptr m_lastGlobalChord = 0;
+    QElapsedTimer m_lastGlobalTimer;
 };
 
 class ShortcutPreferences : public QWidget

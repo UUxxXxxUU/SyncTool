@@ -208,6 +208,9 @@ void ShortcutManager::suspend()
 #endif
     m_global.clear();
     m_globalChords.clear();
+    m_lastGlobalId = -1;
+    m_lastGlobalChord = 0;
+    m_lastGlobalTimer.invalidate();
     qDeleteAll(m_local);
     m_local.clear();
 }
@@ -263,11 +266,20 @@ bool ShortcutManager::nativeEventFilter(const QByteArray &, void *message, long 
 {
 #ifdef Q_OS_WIN
     const auto *msg = static_cast<const MSG *>(message);
-    // 重新绑定后，消息队列里仍可能留有旧组合键的通知。
+    // 重新绑定后，消息队列里仍可能留有旧组合键的通知；前台焦点切换瞬间也可能收到系统重复投递。
     if (msg && msg->message == WM_HOTKEY && quintptr(msg->hwnd) == m_handle && m_global.contains(int(msg->wParam))
         && m_globalChords.value(int(msg->wParam)) == quintptr(msg->lParam)) {
         if (result) *result = 0;
-        activate(m_global.value(int(msg->wParam)));
+        const int hotkeyId = int(msg->wParam);
+        const quintptr chord = quintptr(msg->lParam);
+        if (m_lastGlobalTimer.isValid() && m_lastGlobalId == hotkeyId && m_lastGlobalChord == chord
+            && m_lastGlobalTimer.elapsed() < 50) {
+            return true;
+        }
+        m_lastGlobalId = hotkeyId;
+        m_lastGlobalChord = chord;
+        m_lastGlobalTimer.restart();
+        activate(m_global.value(hotkeyId));
         return true;
     }
 #else

@@ -49,6 +49,7 @@
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QProgressBar>
 #include <QRegularExpression>
@@ -180,6 +181,110 @@ SyncCompletionToast *completionToast()
     }
     return nullptr;
 }
+
+class ModalDialogDriver : public QObject
+{
+public:
+    using Matcher = std::function<bool(QDialog *)>;
+    using Action = std::function<void(QDialog *)>;
+
+    ModalDialogDriver(Action action, int timeoutMs = 8000, Matcher matcher = {})
+        : m_action(std::move(action)), m_matcher(std::move(matcher)), m_timeoutMs(timeoutMs)
+    {
+        m_clock.start();
+        m_poll.setInterval(20);
+        connect(&m_poll, &QTimer::timeout, this, &ModalDialogDriver::poll);
+        m_poll.start();
+        QTimer::singleShot(0, this, &ModalDialogDriver::poll);
+    }
+
+    ~ModalDialogDriver() override
+    {
+        m_poll.stop();
+        m_closeGuard.stop();
+    }
+
+    bool handled() const { return m_handled; }
+    bool timedOut() const { return m_timedOut; }
+
+private:
+    QDialog *findTargetDialog() const
+    {
+        auto matches = [this](QDialog *dialog) -> bool {
+            if (!dialog || !dialog->isVisible()) return false;
+            return !m_matcher || m_matcher(dialog);
+        };
+        if (auto *active = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            if (matches(active)) return active;
+        }
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (auto *dialog = qobject_cast<QDialog *>(w)) {
+                if (dialog->isModal() && matches(dialog)) return dialog;
+            }
+        }
+        return nullptr;
+    }
+
+    void closeStrayModals()
+    {
+        if (auto *active = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            active->reject();
+        }
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (auto *dialog = qobject_cast<QDialog *>(w)) {
+                if (dialog->isVisible() && dialog->isModal()) dialog->reject();
+            }
+        }
+    }
+
+    void poll()
+    {
+        if (m_running || m_handled) return;
+        if (m_clock.elapsed() >= m_timeoutMs) {
+            m_poll.stop();
+            m_timedOut = true;
+            closeStrayModals();
+            return;
+        }
+        QDialog *dialog = findTargetDialog();
+        if (!dialog) return;
+
+        m_poll.stop();
+        m_running = true;
+        m_handled = true;
+
+        QPointer<QDialog> guarded(dialog);
+        m_closeGuard.setSingleShot(true);
+        connect(&m_closeGuard, &QTimer::timeout, this, [this, guarded]() {
+            m_timedOut = true;
+            if (guarded && guarded->isVisible()) guarded->reject();
+            closeStrayModals();
+        });
+        m_closeGuard.start(qMax(1000, m_timeoutMs));
+
+        struct CloseOnExit {
+            QPointer<QDialog> dialog;
+            QTimer *guard;
+            ~CloseOnExit()
+            {
+                if (guard) guard->stop();
+                if (dialog && dialog->isVisible()) dialog->reject();
+            }
+        } exitGuard{guarded, &m_closeGuard};
+
+        if (m_action) m_action(dialog);
+    }
+
+    Action m_action;
+    Matcher m_matcher;
+    int m_timeoutMs = 8000;
+    QElapsedTimer m_clock;
+    QTimer m_poll;
+    QTimer m_closeGuard;
+    bool m_running = false;
+    bool m_handled = false;
+    bool m_timedOut = false;
+};
 
 }
 
@@ -938,16 +1043,14 @@ private slots:
         const QPoint pathCell = rules->visualItemRect(rules->item(0, 1)).center();
         QTest::mouseClick(rules->viewport(), Qt::LeftButton, Qt::NoModifier, pathCell);
         bool opened = false;
-        QTimer::singleShot(0, main.get(), [&opened]() {
-            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
-                opened = true;
-                dialog->reject();
-            }
+        ModalDialogDriver driver([&opened](QDialog *dialog) {
+            opened = true;
+            dialog->reject();
         });
         QMouseEvent doubleClick(QEvent::MouseButtonDblClick, pathCell,
                                 Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(rules->viewport(), &doubleClick);
-        QVERIFY(opened);
+        QVERIFY2(opened && driver.handled() && !driver.timedOut(), "Modal rule dialog did not open or timed out");
         QCOMPARE(rules->item(0, 0)->checkState(), Qt::Unchecked);
     }
 
@@ -1361,33 +1464,35 @@ private slots:
         QCOMPARE(main->centralWidget()->objectName(), QString("centralWidget"));
         QCOMPARE(tabs->count(), 4);
         tabs->setCurrentWidget(main->findChild<QWidget *>("rulesTab"));
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            dialog->findChild<QLineEdit *>("pathEdit")->setText("./image");
-            dialog->findChild<QLineEdit *>("typesEdit")->setText(".PNG;*.jpg");
-            QVERIFY(dialog->findChild<QLabel *>("previewLabel")->text().contains("image"));
-            const QString screenshot = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
-            if (!screenshot.isEmpty()) {
-                QDir().mkpath(screenshot);
-                dialog->grab().save(screenshot + "/rule-editor.png");
-            }
-            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-        });
-        main->findChild<QPushButton *>("addRuleButton")->click();
+        {
+            ModalDialogDriver addDriver([&](QDialog *dialog) {
+                dialog->findChild<QLineEdit *>("pathEdit")->setText("./image");
+                dialog->findChild<QLineEdit *>("typesEdit")->setText(".PNG;*.jpg");
+                QVERIFY(dialog->findChild<QLabel *>("previewLabel")->text().contains("image"));
+                const QString screenshot = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+                if (!screenshot.isEmpty()) {
+                    QDir().mkpath(screenshot);
+                    dialog->grab().save(screenshot + "/rule-editor.png");
+                }
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            main->findChild<QPushButton *>("addRuleButton")->click();
+            QVERIFY2(addDriver.handled() && !addDriver.timedOut(), "Add rule dialog timed out");
+        }
         QCOMPARE(table->rowCount(), 1);
         QCOMPARE(ConfigManager::load(configPath()).syncRules.first().fileTypes, QStringList({"jpg", "png"}));
         table->item(0, 0)->setCheckState(Qt::Unchecked);
         QVERIFY(!ConfigManager::load(configPath()).syncRules.first().enabled);
         main->findChild<QTableWidget *>("hostTable")->selectRow(0);
         QVERIFY(main->findChild<QPlainTextEdit *>("rulePreview")->toPlainText().contains("image"));
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            dialog->findChild<QLineEdit *>("typesEdit")->clear();
-            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-        });
-        main->findChild<QPushButton *>("editRuleButton")->click();
+        {
+            ModalDialogDriver editDriver([&](QDialog *dialog) {
+                dialog->findChild<QLineEdit *>("typesEdit")->clear();
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            main->findChild<QPushButton *>("editRuleButton")->click();
+            QVERIFY2(editDriver.handled() && !editDriver.timedOut(), "Edit rule dialog timed out");
+        }
         QVERIFY(ConfigManager::load(configPath()).syncRules.first().fileTypes.isEmpty());
         if (QGuiApplication::platformName() == "windows") {
             const QSize available = QGuiApplication::primaryScreen()->availableGeometry().size();
@@ -1435,6 +1540,7 @@ private slots:
     }
     void completionToastUpdatesAndExpiresWithoutTakingFocus()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for animation settings and focus checks");
         QWidget anchor;
         QLineEdit input(&anchor);
         anchor.resize(300, 100);
@@ -1660,14 +1766,15 @@ private slots:
         QVERIFY(main->findChild<QLabel *>("updateNoticeLabel")->isHidden());
         main->findChild<QAction *>("saveConfigAction")->trigger();
         QVERIFY(!ConfigManager::load(configPath()).autoSync);
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            QCOMPARE(dialog->objectName(), QString("PreferencesDialog"));
-            dialog->reject();
-        });
-        // Exercise the actual status-bar entry point, not just its menu action.
-        QVERIFY(QMetaObject::invokeMethod(summary, "linkActivated", Q_ARG(QString, "preferences")));
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                QCOMPARE(dialog->objectName(), QString("PreferencesDialog"));
+                dialog->reject();
+            });
+            // Exercise the actual status-bar entry point, not just its menu action.
+            QVERIFY(QMetaObject::invokeMethod(summary, "linkActivated", Q_ARG(QString, "preferences")));
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Preferences dialog did not open from status bar link");
+        }
         const QString screenshot = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
         if (!screenshot.isEmpty()) {
             QDir().mkpath(screenshot);
@@ -1684,6 +1791,7 @@ private slots:
     }
     void manualShortcutRecordingConflictsCancelReloadAndClear()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for Win32 HWND hotkey probing");
         QVERIFY(writeFile(source() + "/hotkey.exe", "manual-shortcut"));
         auto main = window();
         main->show();
@@ -1692,10 +1800,7 @@ private slots:
         QVERIFY(ConfigManager::load(configPath()).shortcuts.isEmpty());
         QSignalSpy clicks(main->findChild<QPushButton *>("syncButton"), &QPushButton::clicked);
         auto edit = [&](Qt::Key key, Qt::KeyboardModifiers mods, bool save, const QString &conflict, bool clear) {
-            QTimer::singleShot(0, main.get(), [&, key, mods, save, conflict, clear]() {
-                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-                QVERIFY(dialog);
-                QTimer::singleShot(5000, dialog, &QDialog::reject);
+            ModalDialogDriver driver([&, key, mods, save, conflict, clear](QDialog *dialog) {
                 dialog->findChild<QTabWidget *>("preferencesTabs")->setCurrentWidget(dialog->findChild<QWidget *>("shortcutsTab"));
                 auto *field = dialog->findChild<QLineEdit *>("manualSyncKeys");
                 auto *warning = dialog->findChild<QLabel *>("manualSyncWarning");
@@ -1713,6 +1818,7 @@ private slots:
                 buttons->button(save ? QDialogButtonBox::Save : QDialogButtonBox::Cancel)->click();
             });
             main->showPreferences();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Manual shortcut preferences dialog timed out");
         };
         edit(Qt::Key_S, Qt::ControlModifier, true, QStringLiteral("保存配置"), false);
         auto bindings = ConfigManager::load(configPath()).shortcuts;
@@ -1755,25 +1861,25 @@ private slots:
         main->m_config.hosts.append(disabled);
         main->refreshHostTable();
         main->show();
-        QTimer::singleShot(0, main.get(), [&]() {
-            auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(preferences);
-            QTimer::singleShot(5000, preferences, &QDialog::reject);
-            auto *tabs = preferences->findChild<QTabWidget *>("preferencesTabs");
-            QVERIFY(tabs);
-            tabs->setCurrentWidget(preferences->findChild<QWidget *>("shortcutsTab"));
-            auto *group = preferences->findChild<QComboBox *>("shortcutGroup");
-            auto *command = preferences->findChild<QComboBox *>("shortcutCommand");
-            QVERIFY(group && command);
-            QCOMPARE(group->currentText(), QString("同步"));
-            QCOMPARE(command->count(), 2);
-            command->setCurrentText("停止所有同步");
-            auto *keys = preferences->findChild<QLineEdit *>("stopSyncKeys");
-            QVERIFY(keys && keys->isVisible() && keys->text().isEmpty());
-            keys->setText("Ctrl+F8");
-            preferences->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-        });
-        main->showPreferences();
+        {
+            ModalDialogDriver driver([](QDialog *preferences) {
+                auto *tabs = preferences->findChild<QTabWidget *>("preferencesTabs");
+                QVERIFY(tabs);
+                tabs->setCurrentWidget(preferences->findChild<QWidget *>("shortcutsTab"));
+                auto *group = preferences->findChild<QComboBox *>("shortcutGroup");
+                auto *command = preferences->findChild<QComboBox *>("shortcutCommand");
+                QVERIFY(group && command);
+                QCOMPARE(group->currentText(), QString("同步"));
+                QCOMPARE(command->count(), 2);
+                command->setCurrentText("停止所有同步");
+                auto *keys = preferences->findChild<QLineEdit *>("stopSyncKeys");
+                QVERIFY(keys && keys->isVisible() && keys->text().isEmpty());
+                keys->setText("Ctrl+F8");
+                preferences->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            main->showPreferences();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Stop shortcut preferences dialog timed out");
+        }
         const auto bindings = ConfigManager::load(configPath()).shortcuts;
         QCOMPARE(bindings.size(), 1);
         QCOMPARE(bindings.first().action, QString("stopSync"));
@@ -1836,6 +1942,7 @@ private slots:
 
     void shortcutFeedbackTracksRequestsAndPreference()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for foreground window activation");
         auto main = window();
         auto config = ConfigManager::load(configPath());
         QVERIFY(config.showShortcutFeedback);
@@ -1874,13 +1981,14 @@ private slots:
         QCOMPARE(notices.last().at(1).toString(), QString("请先勾选目标主机"));
         host->setCheckState(Qt::Checked);
         const auto setFeedback = [&](bool enabled) {
-            QTimer::singleShot(0, main.get(), [enabled]() {
-                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            ModalDialogDriver driver([enabled](QDialog *dialog) {
                 auto *check = dialog->findChild<QCheckBox *>("shortcutFeedbackCheck");
+                QVERIFY(check);
                 check->setChecked(enabled);
                 dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
             });
             main->showPreferences();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Shortcut feedback preferences dialog timed out");
         };
         setFeedback(false);
         main.reset();
@@ -1907,6 +2015,7 @@ private slots:
     void globalShortcutHandlesOccupiedKeyAndHiddenWindow()
     {
 #ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for RegisterHotKey and SendInput");
         QVERIFY(writeFile(source() + "/global.exe", "tray-shortcut"));
         auto main = window();
         QWidget owner;
@@ -1917,22 +2026,22 @@ private slots:
             ~Reservation() { if (held) UnregisterHotKey(hwnd, 77); }
         } reservation{hwnd, RegisterHotKey(hwnd, 77, MOD_NOREPEAT, VK_F23) != FALSE};
         QVERIFY(reservation.held);
-        QTimer::singleShot(0, main.get(), [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            QTimer::singleShot(5000, dialog, &QDialog::reject);
-            dialog->findChild<QLineEdit *>("manualSyncKeys")->setText("F23");
-            dialog->findChild<QComboBox *>("manualSyncScope")->setCurrentIndex(1);
-            QVERIFY(dialog->findChild<QLabel *>("manualSyncWarning")->text().contains(QStringLiteral("占用")));
-            dialog->findChild<QTabWidget *>("preferencesTabs")->setCurrentWidget(dialog->findChild<QWidget *>("shortcutsTab"));
-            const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
-            if (!screenshots.isEmpty()) {
-                QVERIFY(QDir().mkpath(screenshots));
-                QVERIFY(dialog->grab().save(screenshots + "/shortcut-conflict.png"));
-            }
-            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-        });
-        main->showPreferences();
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                dialog->findChild<QLineEdit *>("manualSyncKeys")->setText("F23");
+                dialog->findChild<QComboBox *>("manualSyncScope")->setCurrentIndex(1);
+                QVERIFY(dialog->findChild<QLabel *>("manualSyncWarning")->text().contains(QStringLiteral("占用")));
+                dialog->findChild<QTabWidget *>("preferencesTabs")->setCurrentWidget(dialog->findChild<QWidget *>("shortcutsTab"));
+                const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+                if (!screenshots.isEmpty()) {
+                    QVERIFY(QDir().mkpath(screenshots));
+                    QVERIFY(dialog->grab().save(screenshots + "/shortcut-conflict.png"));
+                }
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            main->showPreferences();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Global shortcut conflict preferences dialog timed out");
+        }
         const auto saved = ConfigManager::load(configPath()).shortcuts;
         QCOMPARE(saved.size(), 1);
         QVERIFY(saved.first().global);
@@ -1944,6 +2053,7 @@ private slots:
         stopTimers(*main);
         main->show();
         main->hide();
+        QApplication::processEvents();
         QVERIFY(!main->isVisible());
         auto *button = main->findChild<QPushButton *>("syncButton");
         QVERIFY(!button->toolTip().contains(QStringLiteral("不可用")));
@@ -2046,55 +2156,56 @@ private slots:
     void preferencesUpdateRowsRemainReadable()
     {
         auto main = window();
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            const auto checkLayout = [&]() {
-                auto *check = dialog->findChild<QCheckBox *>("silentUpdateCheck");
-                auto *hint = dialog->findChild<QLabel *>("updateHintLabel");
-                auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
-                auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
-                auto *scroll = dialog->findChild<QScrollArea *>("generalScroll");
-                QVERIFY(check && hint && tabs && buttons);
-                QVERIFY(scroll);
-                auto *screen = QGuiApplication::screenAt(dialog->frameGeometry().center());
-                if (screen && dialog->height() < screen->availableGeometry().height())
-                    QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
-                const QString directory = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
-                for (const QSize &size : {dialog->size(), QSize(544, 464), dialog->minimumSize()}) {
-                    dialog->resize(size);
-                    QApplication::processEvents();
-                    if (scroll) scroll->ensureWidgetVisible(hint, 0, check->sizeHint().height());
-                    QApplication::processEvents();
-                    if (size == QSize(544, 464) && !directory.isEmpty()) {
-                        QVERIFY(QDir().mkpath(directory));
-                        QVERIFY(dialog->grab().save(directory + "/preferences-compact.png"));
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                const auto checkLayout = [&]() {
+                    auto *check = dialog->findChild<QCheckBox *>("silentUpdateCheck");
+                    auto *hint = dialog->findChild<QLabel *>("updateHintLabel");
+                    auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
+                    auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
+                    auto *scroll = dialog->findChild<QScrollArea *>("generalScroll");
+                    QVERIFY(check && hint && tabs && buttons);
+                    QVERIFY(scroll);
+                    auto *screen = QGuiApplication::screenAt(dialog->frameGeometry().center());
+                    if (screen && dialog->height() < screen->availableGeometry().height())
+                        QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+                    const QString directory = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+                    for (const QSize &size : {dialog->size(), QSize(544, 464), dialog->minimumSize()}) {
+                        dialog->resize(size);
+                        QApplication::processEvents();
+                        if (scroll) scroll->ensureWidgetVisible(hint, 0, check->sizeHint().height());
+                        QApplication::processEvents();
+                        if (size == QSize(544, 464) && !directory.isEmpty()) {
+                            QVERIFY(QDir().mkpath(directory));
+                            QVERIFY(dialog->grab().save(directory + "/preferences-compact.png"));
+                        }
+                        QVERIFY2(check->height() >= check->sizeHint().height(), "silent update checkbox clipped");
+                        QVERIFY2(hint->height() >= hint->heightForWidth(hint->width()), "update explanation clipped");
+                        QVERIFY(check->geometry().bottom() + 1 < hint->geometry().top());
+                        QVERIFY(check->visibleRegion().contains(check->rect().center()));
+                        QVERIFY(hint->visibleRegion().contains(hint->rect().center()));
+                        for (auto role : {QDialogButtonBox::Save, QDialogButtonBox::Cancel}) {
+                            auto *button = buttons->button(role);
+                            QVERIFY(dialog->rect().contains(QRect(button->mapTo(dialog, QPoint()), button->size())));
+                        }
                     }
-                    QVERIFY2(check->height() >= check->sizeHint().height(), "silent update checkbox clipped");
-                    QVERIFY2(hint->height() >= hint->heightForWidth(hint->width()), "update explanation clipped");
-                    QVERIFY(check->geometry().bottom() + 1 < hint->geometry().top());
-                    QVERIFY(check->visibleRegion().contains(check->rect().center()));
-                    QVERIFY(hint->visibleRegion().contains(hint->rect().center()));
-                    for (auto role : {QDialogButtonBox::Save, QDialogButtonBox::Cancel}) {
-                        auto *button = buttons->button(role);
-                        QVERIFY(dialog->rect().contains(QRect(button->mapTo(dialog, QPoint()), button->size())));
-                    }
-                }
-                QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
-                QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(1).center());
-                QCOMPARE(tabs->currentIndex(), 1);
-                QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(0).center());
-                QCOMPARE(tabs->currentIndex(), 0);
-                QFont enlarged = hint->font();
-                enlarged.setPixelSize(hint->fontMetrics().height() * 2);
-                hint->setFont(enlarged);
-                QTRY_VERIFY(hint->heightForWidth(hint->width()) > hint->fontMetrics().height());
-                QTRY_VERIFY(hint->height() >= hint->heightForWidth(hint->width()));
-            };
-            checkLayout();
-            dialog->reject();
-        });
-        main->findChild<QAction *>("preferencesAction")->trigger();
+                    QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+                    QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(1).center());
+                    QCOMPARE(tabs->currentIndex(), 1);
+                    QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(0).center());
+                    QCOMPARE(tabs->currentIndex(), 0);
+                    QFont enlarged = hint->font();
+                    enlarged.setPixelSize(hint->fontMetrics().height() * 2);
+                    hint->setFont(enlarged);
+                    QTRY_VERIFY(hint->heightForWidth(hint->width()) > hint->fontMetrics().height());
+                    QTRY_VERIFY(hint->height() >= hint->heightForWidth(hint->width()));
+                };
+                checkLayout();
+                dialog->reject();
+            });
+            main->findChild<QAction *>("preferencesAction")->trigger();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Preferences update layout dialog timed out");
+        }
     }
 
     void controlClickOpensCustomCopyDirectory()
@@ -2112,36 +2223,34 @@ private slots:
             }
         } guard;
 
-        QTimer::singleShot(0, this, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            struct ClosePreferences {
-                QDialog *dialog;
-                ~ClosePreferences() { dialog->reject(); }
-            } close{dialog};
-            auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
-            auto *page = dialog->findChild<QWidget *>("testCopyTab");
-            auto *label = dialog->findChild<QLabel *>("testCopyDirectoryLabel");
-            auto *guide = dialog->findChild<QLabel *>("customCopyGuideLabel");
-            QVERIFY(tabs && page && label && guide);
-            tabs->setCurrentWidget(page);
-            QApplication::processEvents();
-            QCOMPARE(label->toolTip(), QDir::toNativeSeparators(folder));
+        {
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                auto *tabs = dialog->findChild<QTabWidget *>("preferencesTabs");
+                auto *page = dialog->findChild<QWidget *>("testCopyTab");
+                auto *label = dialog->findChild<QLabel *>("testCopyDirectoryLabel");
+                auto *guide = dialog->findChild<QLabel *>("customCopyGuideLabel");
+                QVERIFY(tabs && page && label && guide);
+                tabs->setCurrentWidget(page);
+                QApplication::processEvents();
+                QCOMPARE(label->toolTip(), QDir::toNativeSeparators(folder));
 
-            const QString prefix = label->text().section(QStringLiteral("<a "), 0, 0);
-            const int linkX = label->contentsRect().left() + label->fontMetrics().horizontalAdvance(prefix)
-                + label->fontMetrics().horizontalAdvance(QStringLiteral("CustomCopy")) / 2;
-            const QPoint linkPoint(linkX, label->rect().center().y());
-            QVERIFY(label->rect().contains(linkPoint));
-            QTest::mouseClick(label, Qt::LeftButton, Qt::NoModifier, linkPoint);
-            QVERIFY(m_openedDirectory.isEmpty());
-            QTest::keyPress(label, Qt::Key_Control);
-            QTest::mouseClick(label, Qt::LeftButton, Qt::ControlModifier, linkPoint);
-            QTest::keyRelease(label, Qt::Key_Control);
-            QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(folder));
-            QTest::mouseClick(guide, Qt::LeftButton, Qt::NoModifier, QPoint(12, guide->rect().center().y()));
-        });
-        main->showPreferences();
+                const QString prefix = label->text().section(QStringLiteral("<a "), 0, 0);
+                const int linkX = label->contentsRect().left() + label->fontMetrics().horizontalAdvance(prefix)
+                    + label->fontMetrics().horizontalAdvance(QStringLiteral("CustomCopy")) / 2;
+                const QPoint linkPoint(linkX, label->rect().center().y());
+                QVERIFY(label->rect().contains(linkPoint));
+                QTest::mouseClick(label, Qt::LeftButton, Qt::NoModifier, linkPoint);
+                QVERIFY(m_openedDirectory.isEmpty());
+                QTest::keyPress(label, Qt::Key_Control);
+                QTest::mouseClick(label, Qt::LeftButton, Qt::ControlModifier, linkPoint);
+                QTest::keyRelease(label, Qt::Key_Control);
+                QCOMPARE(m_openedDirectory, QUrl::fromLocalFile(folder));
+                QTest::mouseClick(guide, Qt::LeftButton, Qt::NoModifier, QPoint(12, guide->rect().center().y()));
+                dialog->reject();
+            });
+            main->showPreferences();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "CustomCopy preferences dialog timed out");
+        }
         QCOMPARE(m_openedDirectory, QUrl(QStringLiteral("https://github.com/UUxxXxxUU/SyncTool/blob/master/tools/test-copy-template/README.md")));
         QVERIFY(QFileInfo(folder).isDir());
     }
@@ -2154,9 +2263,7 @@ private slots:
         QVERIFY(action);
         const QByteArray before = readFile(configPath());
         auto edit = [&](bool save) {
-            QTimer::singleShot(0, [&, save]() {
-                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-                QVERIFY(dialog);
+            ModalDialogDriver driver([&, save](QDialog *dialog) {
                 QVERIFY(!dialog->findChild<QCheckBox *>("autoSyncCheck")->isChecked());
                 QCOMPARE(dialog->findChild<QSpinBox *>("intervalSpin")->value(), 5);
                 dialog->findChild<QCheckBox *>("autoSyncCheck")->setChecked(true);
@@ -2194,6 +2301,7 @@ private slots:
                     save ? QDialogButtonBox::Save : QDialogButtonBox::Cancel)->click();
             });
             action->trigger();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Preferences edit dialog timed out");
         };
         edit(false);
         QCOMPARE(readFile(configPath()), before);
@@ -2212,42 +2320,56 @@ private slots:
         main.reset();
         main = std::make_unique<MainWindow>(nullptr, configPath(), false);
         stopTimers(*main);
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            for (const char *name : {"autoSyncCheck", "startWithSystemCheck", "checkUpdatesOnStartupCheck", "silentUpdateCheck"})
-                QVERIFY(dialog->findChild<QCheckBox *>(name)->isChecked());
-            QCOMPARE(dialog->findChild<QSpinBox *>("intervalSpin")->value(), 17);
-            QCOMPARE(dialog->findChild<QLineEdit *>("testCopyTypesEdit")->text(), QStringLiteral("dll; pdb"));
-            dialog->reject();
-        });
-        main->findChild<QAction *>("preferencesAction")->trigger();
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                for (const char *name : {"autoSyncCheck", "startWithSystemCheck", "checkUpdatesOnStartupCheck", "silentUpdateCheck"})
+                    QVERIFY(dialog->findChild<QCheckBox *>(name)->isChecked());
+                QCOMPARE(dialog->findChild<QSpinBox *>("intervalSpin")->value(), 17);
+                QCOMPARE(dialog->findChild<QLineEdit *>("testCopyTypesEdit")->text(), QStringLiteral("dll; pdb"));
+                dialog->reject();
+            });
+            main->findChild<QAction *>("preferencesAction")->trigger();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Reloaded preferences dialog timed out");
+        }
     }
     void failedPreferenceSaveKeepsCurrentSettings()
     {
         QVERIFY(writeFile(source() + "/app.exe", "must-not-copy"));
         auto main = window();
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            // Make the isolated test config path unwritable as a file.
-            QVERIFY(QFile::rename(configPath(), configPath() + ".before"));
-            QVERIFY(QDir().mkpath(configPath()));
-            dialog->findChild<QCheckBox *>("autoSyncCheck")->setChecked(true);
-            dialog->findChild<QSpinBox *>("intervalSpin")->setValue(19);
-            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-            QVERIFY(dialog->isVisible());
-            auto *error = dialog->findChild<QLabel *>("errorLabel");
-            QVERIFY(error->isVisible() && !error->text().isEmpty());
-            QVERIFY(!main->findChild<QAction *>("autoSyncAction")->isChecked());
-            QCOMPARE(main->findChild<QTimer *>("pollTimer")->interval(), 5000);
-            QVERIFY(main->findChild<QLabel *>("settingsSummaryLabel")->text().contains("5 秒"));
-            QVERIFY(!QFileInfo::exists(target() + "/app.exe"));
-            dialog->reject();
-            QVERIFY(QDir().rmdir(configPath()));
-            QVERIFY(QFile::rename(configPath() + ".before", configPath()));
-        });
-        main->findChild<QAction *>("preferencesAction")->trigger();
+        {
+            const QString cfgPath = configPath();
+            const QString backupPath = cfgPath + ".before";
+            struct RestoreConfigPath {
+                QString path;
+                QString backup;
+                bool active = false;
+                ~RestoreConfigPath()
+                {
+                    if (!active) return;
+                    if (QFileInfo(path).isDir()) QDir().rmdir(path);
+                    if (QFileInfo::exists(backup) && !QFileInfo::exists(path)) QFile::rename(backup, path);
+                }
+            } restore{cfgPath, backupPath, false};
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                // Make the isolated test config path unwritable as a file.
+                QVERIFY(QFile::rename(cfgPath, backupPath));
+                restore.active = true;
+                QVERIFY(QDir().mkpath(cfgPath));
+                dialog->findChild<QCheckBox *>("autoSyncCheck")->setChecked(true);
+                dialog->findChild<QSpinBox *>("intervalSpin")->setValue(19);
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+                QVERIFY(dialog->isVisible());
+                auto *error = dialog->findChild<QLabel *>("errorLabel");
+                QVERIFY(error->isVisible() && !error->text().isEmpty());
+                QVERIFY(!main->findChild<QAction *>("autoSyncAction")->isChecked());
+                QCOMPARE(main->findChild<QTimer *>("pollTimer")->interval(), 5000);
+                QVERIFY(main->findChild<QLabel *>("settingsSummaryLabel")->text().contains("5 秒"));
+                QVERIFY(!QFileInfo::exists(target() + "/app.exe"));
+                dialog->reject();
+            });
+            main->findChild<QAction *>("preferencesAction")->trigger();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Failed preference save dialog timed out");
+        }
         QVERIFY(!ConfigManager::load(configPath()).autoSync);
     }
     void preferencesPreserveCopiesCompletedWhileEditing()
@@ -2256,15 +2378,16 @@ private slots:
         auto main = window();
         main->findChild<QPushButton *>("syncButton")->click();
         QDateTime completed;
-        QTimer::singleShot(0, [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            dialog->findChild<QSpinBox *>("intervalSpin")->setValue(9);
-            QTRY_VERIFY_WITH_TIMEOUT(ConfigManager::load(configPath()).hosts.first().lastSyncUtc.isValid(), 15000);
-            completed = ConfigManager::load(configPath()).hosts.first().lastSyncUtc;
-            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
-        });
-        main->findChild<QAction *>("preferencesAction")->trigger();
+        {
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                dialog->findChild<QSpinBox *>("intervalSpin")->setValue(9);
+                QTRY_VERIFY_WITH_TIMEOUT(ConfigManager::load(configPath()).hosts.first().lastSyncUtc.isValid(), 15000);
+                completed = ConfigManager::load(configPath()).hosts.first().lastSyncUtc;
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            }, 20000);
+            main->findChild<QAction *>("preferencesAction")->trigger();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Preferences dialog timed out while waiting for copy completion");
+        }
         QVERIFY(completed.isValid());
         const AppConfig saved = ConfigManager::load(configPath());
         QCOMPARE(saved.hosts.first().lastSyncUtc, completed);
@@ -3018,6 +3141,7 @@ private slots:
 
     void detailedInteractionLogsRedactSecretsAndKeepThreadOrder()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for QMessageBox::showEvent");
         const QString root = m_temp->path() + "/diagnostics";
         Diagnostics::start(root);
         struct StopLog { ~StopLog() { Diagnostics::stop(); } } stop;
@@ -3256,24 +3380,22 @@ private slots:
         auto main = window();
         main->show();
         bool guidance = false, image = false, fits = false, captured = true;
-        QTimer::singleShot(50, main.get(), [&]() {
-            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            if (!dialog) return;
-            if (auto *browser = dialog->findChild<QTextBrowser *>()) {
-                const QString text = browser->toPlainText();
-                guidance = text.contains("Windows 10") && text.contains("Windows 11") && text.contains("hostname") && text.contains("DESKTOP-U6HE6A0");
-                const QVariant resource = browser->document()->resource(QTextDocument::ImageResource, QUrl(":/hostname-guide.png"));
-                image = resource.isValid() && !resource.isNull();
-                fits = dialog->height() <= QGuiApplication::primaryScreen()->availableGeometry().height();
-                const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
-                if (!screenshots.isEmpty()) captured = dialog->grab().save(screenshots + "/hostname-help.png");
-            }
-            dialog->reject();
-        });
-        QTimer::singleShot(2000, main.get(), []() {
-            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
-        });
-        main->showHostnameHelp();
+        {
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                if (auto *browser = dialog->findChild<QTextBrowser *>()) {
+                    const QString text = browser->toPlainText();
+                    guidance = text.contains("Windows 10") && text.contains("Windows 11") && text.contains("hostname") && text.contains("DESKTOP-U6HE6A0");
+                    const QVariant resource = browser->document()->resource(QTextDocument::ImageResource, QUrl(":/hostname-guide.png"));
+                    image = resource.isValid() && !resource.isNull();
+                    fits = dialog->height() <= QGuiApplication::primaryScreen()->availableGeometry().height();
+                    const QString screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+                    if (!screenshots.isEmpty()) captured = dialog->grab().save(screenshots + "/hostname-help.png");
+                }
+                dialog->reject();
+            });
+            main->showHostnameHelp();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Hostname help dialog timed out");
+        }
         QVERIFY(guidance);
         QVERIFY(image);
         QVERIFY(fits);
@@ -3760,6 +3882,7 @@ private slots:
 
     void roundedFramesPreserveMessageButtonsAndProgressBoundaries()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the Windows desktop platform for QMessageBox::showEvent");
         RoundedMessageBox message;
         auto *accept = message.addButton("确定", QMessageBox::AcceptRole);
         auto *history = message.addButton("历史版本下载", QMessageBox::ActionRole);
@@ -3803,6 +3926,7 @@ private slots:
     void nativeMaximizeBoundsKeepPhysicalUnits()
     {
 #ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires native Windows monitor coordinates");
         NativeRoundedFrame frame;
         frame.setMinimumSize(220, 180);
         frame.resize(600, 400);
@@ -3858,6 +3982,7 @@ private slots:
     void maximizedFrameFillsWorkAreaAndRestores()
     {
 #ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires native Windows window bounds");
         auto main = window();
         main->show();
         QVERIFY(QTest::qWaitForWindowExposed(main.get()));
@@ -4216,18 +4341,18 @@ private slots:
         auto *addProfileButton = main->findChild<QPushButton *>("addProfileButton");
         auto *importHostsButton = main->findChild<QPushButton *>("importHostsButton");
         QVERIFY(addProfileButton && importHostsButton);
-        QTimer::singleShot(0, main.get(), []() {
-            for (QWidget *w : QApplication::topLevelWidgets()) {
-                if (auto *dialog = qobject_cast<QDialog *>(w); dialog && dialog->isVisible() && dialog->isModal()) {
-                    if (auto *edit = dialog->findChild<QLineEdit *>()) {
-                        edit->setText(QStringLiteral("项目C"));
-                        dialog->accept();
-                        return;
-                    }
-                }
-            }
-        });
-        addProfileButton->click();
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                auto *edit = dialog->findChild<QLineEdit *>();
+                QVERIFY(edit);
+                edit->setText(QStringLiteral("项目C"));
+                dialog->accept();
+            }, 8000, [](QDialog *dialog) {
+                return dialog->findChild<QLineEdit *>() != nullptr;
+            });
+            addProfileButton->click();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Create profile dialog timed out");
+        }
         QCOMPARE(main->m_config.releaseProfiles.size(), 3);
         QCOMPARE(main->m_config.hosts.size(), 2);
         QVERIFY(!main->m_config.hosts.at(0).enabled);
@@ -4240,17 +4365,18 @@ private slots:
 
         // Importing hosts from other profiles keeps imported hosts unchecked (checkbox only selects which to import).
         const int beforeImportCount = main->m_config.hosts.size();
-        QTimer::singleShot(0, main.get(), []() {
-            for (QWidget *w : QApplication::topLevelWidgets()) {
-                if (w->objectName() == QStringLiteral("importHostsDialog") && w->isVisible()) {
-                    auto *list = w->findChild<QListWidget *>(QStringLiteral("importHostsList"));
-                    if (list && list->count() > 0) list->item(0)->setCheckState(Qt::Checked);
-                    if (auto *dialog = qobject_cast<QDialog *>(w)) dialog->accept();
-                    return;
-                }
-            }
-        });
-        importHostsButton->click();
+        {
+            ModalDialogDriver driver([](QDialog *dialog) {
+                auto *list = dialog->findChild<QListWidget *>(QStringLiteral("importHostsList"));
+                QVERIFY(list && list->count() > 0);
+                list->item(0)->setCheckState(Qt::Checked);
+                dialog->accept();
+            }, 8000, [](QDialog *dialog) {
+                return dialog->objectName() == QStringLiteral("importHostsDialog");
+            });
+            importHostsButton->click();
+            QVERIFY2(driver.handled() && !driver.timedOut(), "Import hosts dialog timed out");
+        }
         QCOMPARE(main->m_config.hosts.size(), beforeImportCount + 1);
         QVERIFY(!main->m_config.hosts.last().enabled);
         QCOMPARE(hostTable->item(beforeImportCount, 0)->checkState(), Qt::Unchecked);
@@ -4521,6 +4647,7 @@ private slots:
 
     void hostEditorControlsStayAligned()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires system Windows CJK font metrics");
         AppConfig config;
         config.autoSync = false;
         config.seenFeatureGuideVersion = AppConfig::kCurrentFeatureGuideVersion;
@@ -4727,6 +4854,7 @@ private slots:
 
     void roundedPopupsAndMenuStyles()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires Windows translucent backing store for rounded popup alpha verification");
         QVERIFY(!QApplication::isEffectEnabled(Qt::UI_AnimateMenu));
         QVERIFY(!QApplication::isEffectEnabled(Qt::UI_FadeMenu));
         QVERIFY(!QApplication::isEffectEnabled(Qt::UI_AnimateCombo));
@@ -4905,22 +5033,22 @@ private slots:
             QVERIFY(!main->m_copyActivity.showTaskbarProgressPercent());
 
             // 通过偏好设置弹窗勾选两个开关并保存。
-            QTimer::singleShot(0, main.get(), [&]() {
-                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-                QVERIFY(dialog);
-                QTimer::singleShot(5000, dialog, &QDialog::reject);
-                auto *taskbarCheck = dialog->findChild<QCheckBox *>("showTaskbarSyncProgressCheck");
-                auto *statusBarCheck = dialog->findChild<QCheckBox *>("showStatusBarSyncProgressCheck");
-                QVERIFY(taskbarCheck && statusBarCheck);
-                QVERIFY(!taskbarCheck->isChecked());
-                QVERIFY(!statusBarCheck->isChecked());
-                taskbarCheck->setChecked(true);
-                statusBarCheck->setChecked(true);
-                auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
-                QVERIFY(buttons);
-                buttons->button(QDialogButtonBox::Save)->click();
-            });
-            main->showPreferences();
+            {
+                ModalDialogDriver driver([](QDialog *dialog) {
+                    auto *taskbarCheck = dialog->findChild<QCheckBox *>("showTaskbarSyncProgressCheck");
+                    auto *statusBarCheck = dialog->findChild<QCheckBox *>("showStatusBarSyncProgressCheck");
+                    QVERIFY(taskbarCheck && statusBarCheck);
+                    QVERIFY(!taskbarCheck->isChecked());
+                    QVERIFY(!statusBarCheck->isChecked());
+                    taskbarCheck->setChecked(true);
+                    statusBarCheck->setChecked(true);
+                    auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
+                    QVERIFY(buttons);
+                    buttons->button(QDialogButtonBox::Save)->click();
+                });
+                main->showPreferences();
+                QVERIFY2(driver.handled() && !driver.timedOut(), "Sync progress preferences dialog timed out");
+            }
 
             const AppConfig persisted = ConfigManager::load(configPath());
             QVERIFY(persisted.showTaskbarSyncProgress);
