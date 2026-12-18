@@ -15,6 +15,14 @@
 - 默认仅对修改文件做必要基础静态检查、差异、编码/BOM、换行及空白检查；未经用户在当前任务明确要求，不运行编译、构建或全项目扫描。
 - 保留用户已有修改及函数头注释，不擅自升级/降级依赖或调整目录结构。
 
+## 版本号、更新说明与新功能指引
+
+- 每次新增或调整用户可见功能、修复用户可感知的问题时，必须在同一变更中核对目标版本并更新说明。已发布的版本不得复用；未指定版本时，在方案中提出下一补丁版本，确认后实施。同一待发布版本内的多项变更合并记录，保留已有条目。
+- 同步更新 `src/main.cpp` 的应用版本、`CMakeLists.txt` 的项目版本、`update.json` 的 `version` 和 `tests/sync_tests.cpp` 中 `initTestCase` 的应用版本，四处必须一致。
+- 在 `update.json` 中同步维护 `notes` 摘要和 `sections` 分类明细，写清用户能做什么、从哪里进入及必要限制。核对 `releaseUrl`、`patchUrl`、`installerUrl` 与发布方式、标签及附件名，发布前确认实际提供的附件和校验文件，禁止指向不存在的更新包。
+- 新增功能或主要操作流程变化时，必须同步更新 `resources/feature-guide.html`，将本版重点、操作步骤和注意事项置于近期功能回顾之前，保留 `{{APP_VERSION}}`。为本轮新指引递增一次 `src/appconfig.h` 中的 `AppConfig::kCurrentFeatureGuideVersion`，同步调整指引内容和升级后仅展示一次的回归用例。仅修正错字或普通缺陷时无需重复弹出指引。
+- 交付前逐项说明版本、更新说明、指引及验证情况；不适用的项目注明原因。版本更新不代表已获准构建、打包或发布。
+
 ## 界面外观与圆角规范
 
 - 所有应用窗口、子对话框、消息框和输入弹窗必须使用 `RoundedMainWindow`、`RoundedDialog`、`RoundedMessageBox` 或 `RoundedInputDialog`；禁止直接实例化裸 `QDialog`、调用 `QMessageBox::*` 或 `QInputDialog::*`（`QFileDialog` 等系统原生选择器除外）。
