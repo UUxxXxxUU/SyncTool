@@ -5,6 +5,7 @@
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
 #include "mainwindow.h"
+#include "vsdebugdialog.h"
 #include "networkresources.h"
 #include "processresources.h"
 #include "remotedebugger.h"
@@ -41,6 +42,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QContextMenuEvent>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
@@ -346,6 +348,123 @@ private slots:
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
+    }
+
+    void vsDebugSelection()
+    {
+        VsDebugDialog dialog(nullptr, "测试", "\\\\qa-host\\共享 目录\\Release\\", "qa-host",
+                             "D:/工作/Release", false);
+        const QJsonObject release{{"name", "Release|x64"}, {"exe", true}, {"output", "d:/工作/release/"}};
+        const QJsonObject debug{{"name", "Debug|Win32"}, {"exe", true}, {"output", "D:/工作/Debug"}};
+        QJsonObject project{{"id", "A.vcxproj"}, {"startup", true}, {"active", "Debug|Win32"},
+                            {"options", QJsonArray{release, debug}}};
+        QJsonObject a{{"solution", "D:/工作/A.sln"}, {"projects", QJsonArray{project}}};
+        QJsonObject b{{"solution", "D:/其他/B.sln"}};
+        dialog.loadSolutions({});
+        QVERIFY(!dialog.apply.isEnabled());
+        dialog.loadSolutions({b, a});
+        QCOMPARE(dialog.solutions.currentIndex(), 1);
+        QCOMPARE(dialog.projects.currentIndex(), 0);
+        QCOMPARE(dialog.configs.currentText(), QString("Debug"));
+        QCOMPARE(dialog.platforms.currentText(), QString("Win32"));
+        QVERIFY(dialog.status.text().contains("Debug"));
+        QCOMPARE(dialog.status.objectName(), QString("vsWarning"));
+        QVERIFY(!dialog.details->isHidden());
+        dialog.configs.setCurrentText("Release");
+        QCOMPARE(dialog.platforms.currentText(), QString("x64"));
+        QCOMPARE(dialog.status.objectName(), QString("vsMatched"));
+        QVERIFY(dialog.details->isHidden());
+        dialog.detailsToggle.click();
+        QVERIFY(!dialog.details->isHidden());
+        dialog.detailsToggle.click();
+        QVERIFY(dialog.details->isHidden());
+        QVERIFY(dialog.apply.isEnabled());
+        QCOMPARE(dialog.command->text(), QString("\\\\qa-host\\共享 目录\\Release\\$(TargetName).exe"));
+        QCOMPARE(dialog.connection.currentData().toString(), QString("RemoteWithoutAuthentication"));
+        b.insert("projects", QJsonArray{project});
+        dialog.loadSolutions({a, b});
+        QCOMPARE(dialog.solutions.currentIndex(), -1);
+        QVERIFY(!dialog.apply.isEnabled());
+        project.insert("active", "");
+        a.insert("projects", QJsonArray{project, project});
+        dialog.loadSolutions({a});
+        QCOMPARE(dialog.projects.currentIndex(), -1);
+        dialog.projects.setCurrentIndex(1);
+        QCOMPARE(dialog.configs.currentText(), QString("Release"));
+        QVERIFY(dialog.apply.isEnabled());
+        project.insert("options", QJsonArray{QJsonObject{{"name", "Release|x64"}, {"exe", false}}});
+        a.insert("projects", QJsonArray{project});
+        dialog.loadSolutions({a});
+        QVERIFY(!dialog.apply.isEnabled());
+    }
+
+    void vsDebugContextMenu()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Windows only");
+#else
+        auto main = window();
+        main->show();
+        auto *table = main->m_hostTable;
+        QVERIFY(table->item(0, 1));
+        const QPoint point = table->visualItemRect(table->item(0, 1)).center();
+        bool selected = false, opened = false;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, main.get(), [&] {
+            if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                for (auto *action : menu->actions()) {
+                    if (action->text() != "设置 VS 远程调试…") continue;
+                    selected = true;
+                    menu->setActiveAction(action);
+                    QTest::keyClick(menu, Qt::Key_Return);
+                    return;
+                }
+                menu->close();
+            } else if (auto *dialog = dynamic_cast<VsDebugDialog *>(QApplication::activeModalWidget())) {
+                opened = dialog->windowTitle() == "设置 VS 远程调试";
+                dialog->reject();
+            }
+        });
+        driver.start(20);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, point, table->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(table->viewport(), &event);
+        QVERIFY(selected);
+        QVERIFY(opened);
+#endif
+    }
+
+    void vsDebugLive()
+    {
+        const QString solution = qEnvironmentVariable("VS_QA_SOLUTION");
+        const QString instance = qEnvironmentVariable("VS_QA_INSTANCE");
+        if (solution.isEmpty() || instance.isEmpty()) QSKIP("Run via vs_debug_integration.py");
+        const QFileInfo file(solution);
+        QVERIFY(file.exists() && file.fileName() == "AppA.sln");
+        QVERIFY(file.dir().dirName() == "AppA" && file.dir().absolutePath().contains("/VS QA "));
+        VsDebugDialog dialog(nullptr, "测试", "\\\\qa-host\\共享 目录\\Release", "qa-host",
+                             file.absolutePath() + "/Release");
+        dialog.show();
+        QTRY_VERIFY_WITH_TIMEOUT(dialog.refresh.isEnabled(), 40000);
+        qInfo() << dialog.status.text();
+        const auto entry = dialog.solutions.currentData().toJsonObject();
+        QCOMPARE(entry.value("instance").toString(), instance);
+        QCOMPARE(entry.value("solution").toString(), solution);
+        QCOMPARE(dialog.projects.currentData().toJsonObject().value("path").toString(),
+                 QDir::toNativeSeparators(file.absolutePath() + "/AppA.vcxproj"));
+        bool second = false;
+        for (int i = 0; i < dialog.solutions.count(); ++i)
+            second |= dialog.solutions.itemData(i).toJsonObject().value("solution").toString()
+                      == qEnvironmentVariable("VS_QA_SECOND");
+        QVERIFY(second);
+        dialog.configs.setCurrentText("Debug");
+        dialog.platforms.setCurrentText("Win32");
+        QCOMPARE(dialog.platforms.currentText(), QString("Win32"));
+        dialog.configs.setCurrentText("Release");
+        QCOMPARE(dialog.platforms.currentText(), QString("x64"));
+        QVERIFY(dialog.apply.isEnabled());
+        QTest::mouseClick(&dialog.apply, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog.isVisible() || dialog.refresh.isEnabled(), 45000);
+        QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.status.text()));
     }
 
     void feedbackDialogSendsChineseTextAndImage()
