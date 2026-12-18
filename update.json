@@ -1,17 +1,16 @@
 {
-  "version": "1.1.23",
-  "notes": "反馈中心新增脱敏处理进度时间线与进行中工单 10 秒自动刷新，提交反馈后可实时查看分析、修复与发布进展。",
+  "version": "1.1.24",
+  "notes": "优化菜单栏、弹出菜单、右键菜单及下拉列表弹层的圆角与选中态视觉样式，消除直角边框。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.23",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.24",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.23/RemoteReleaseSync-1.1.23-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.24/RemoteReleaseSync-1.1.24-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "功能增强",
+      "title": "修复与优化",
       "items": [
-        "反馈中心工单详情新增「处理进度」时间线，按时间顺序展示收到反馈、分析方案、审批确认、修复验证与正式发布等脱敏里程碑。",
-        "打开窗口查看进行中的反馈工单时，自动每 10 秒静默刷新最新进度；关闭窗口或处理完成后自动恢复低频检查。"
+        "优化菜单栏、弹出菜单、右键菜单及下拉列表弹层的圆角与选中态视觉样式，消除直角边框"
       ]
     }
   ]
