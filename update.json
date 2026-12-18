@@ -1,16 +1,16 @@
 {
-  "version": "1.1.21",
-  "notes": "优化主界面“远程主机编辑”区域布局，将共享目录与显示名称、账号密码与参与同步复选框分别对齐排布，界面更紧凑清晰。",
+  "version": "1.1.22",
+  "notes": "统一反馈中心窗口、下拉框、数字输入框、树形列表、表头及各类弹窗的圆角视觉样式，并完善后台子进程无终端黑框防护。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.21",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.22",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.21/RemoteReleaseSync-1.1.21-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.22/RemoteReleaseSync-1.1.22-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
       "title": "修复与优化",
       "items": [
-        "优化主界面“远程主机编辑”区域布局，将共享目录与显示名称、账号密码与参与同步复选框分别对齐排布，界面更紧凑清晰"
+        "统一反馈中心窗口、下拉框、数字输入框、树形列表、表头及各类弹窗的圆角视觉样式，并完善后台子进程无终端黑框防护"
       ]
     }
   ]
