@@ -6,6 +6,7 @@
 #include "feedbackdialog.h"
 #include "mainwindow.h"
 #include "vsdebugdialog.h"
+#include "dumpdialog.h"
 #include "networkresources.h"
 #include "processresources.h"
 #include "remotedebugger.h"
@@ -4432,6 +4433,188 @@ private slots:
         qInfo().noquote() << measuredNetwork;
     }
 
+    void dumpEnumeration()
+    {
+        HostEntry host;
+        host.sharePath = target();
+        auto result = SyncWorker::scanDumps(host);
+        QVERIFY(result.error.isEmpty());
+        QVERIFY(result.files.isEmpty());
+        QVERIFY(writeFile(target() + "/忽略.dmp.txt"));
+        QVERIFY(writeFile(target() + "/子目录.dmp/child.dmp"));
+        const QStringList names{"旧 文件.DMP", "a.mdmp", "b.HdMp", "最新.dump"};
+        const auto base = QDateTime::currentDateTimeUtc().addDays(-2);
+        for (int i = 0; i < names.size(); ++i) {
+            QFile file(target() + "/" + names[i]);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("123"), qint64(3));
+            QVERIFY(file.flush());
+            QVERIFY(file.setFileTime(base.addSecs(i * 60), QFileDevice::FileModificationTime));
+        }
+        result = SyncWorker::scanDumps(host);
+        QVERIFY(result.error.isEmpty());
+        QCOMPARE(result.files.size(), names.size());
+        for (int i = 0; i < names.size(); ++i) {
+            QCOMPARE(result.files[i].path, QDir::toNativeSeparators(target() + "/" + names[names.size() - 1 - i]));
+            QCOMPARE(result.files[i].size, qint64(3));
+        }
+        host.sharePath += "/missing";
+        QVERIFY(!SyncWorker::scanDumps(host).error.isEmpty());
+        host.sharePath.clear();
+        QVERIFY(!SyncWorker::scanDumps(host).error.isEmpty());
+    }
+
+    void dumpDialogAndBadges()
+    {
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        auto *hosts = main->m_hostTable;
+        auto *badge = hosts->cellWidget(0, 9)->findChild<QLabel *>("dumpCount");
+        QVERIFY(badge);
+        QCOMPARE(badge->text(), QString("…"));
+        auto host = main->m_config.hosts.first();
+        main->m_dumps->scan(host, true);
+        QTRY_COMPARE(badge->text(), QString("—"));
+        const QString old = target() + "/历史 文件.mdmp";
+        const QString latest = target() + "/最新.DMP";
+        QFile file(old);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-2), QFileDevice::FileModificationTime));
+        file.close();
+        main->m_dumps->scan(host, true);
+        QTRY_COMPARE(badge->property("tone").toString(), QString("history"));
+        QVERIFY(writeFile(latest));
+        bool opened = false;
+        Dumps::Dialog dialog(main.get(), main->m_dumps, host, [&] { opened = true; });
+        dialog.show();
+        auto *table = dialog.findChild<QTableWidget *>();
+        QVERIFY(table);
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(badge->text(), QString("2"));
+        QCOMPARE(badge->property("tone").toString(), QString("recent"));
+        QVERIFY(hosts->item(0, 9)->toolTip().contains("共 2 个 Dump 文件"));
+        QCOMPARE(table->selectedItems().size(), 3);
+        QVERIFY(table->item(0, 0)->isSelected());
+        auto button = [&](const QString &name) -> QPushButton * {
+            for (auto *b : dialog.findChildren<QPushButton *>()) if (b->text() == name) return b;
+            return nullptr;
+        };
+        QVERIFY(button("打开所在目录") && button("复制完整路径") && button("复制文件") && button("刷新"));
+        button("打开所在目录")->click();
+        QVERIFY(opened);
+        auto *clipboard = QApplication::clipboard();
+        button("复制完整路径")->click();
+        QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(latest));
+        table->selectAll();
+        button("复制完整路径")->click();
+        QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(latest + "\n" + old));
+        button("复制文件")->click();
+        QTRY_COMPARE(clipboard->mimeData()->urls(), QList<QUrl>({QUrl::fromLocalFile(latest), QUrl::fromLocalFile(old)}));
+#ifdef Q_OS_WIN
+        QVERIFY(IsClipboardFormatAvailable(CF_HDROP));
+        bool clipboardOpen = false;
+        QTRY_VERIFY(clipboardOpen || (clipboardOpen = OpenClipboard(nullptr)));
+        auto handle = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        const UINT count = handle ? DragQueryFileW(handle, 0xffffffff, nullptr, 0) : 0;
+        CloseClipboard();
+        QCOMPARE(count, UINT(2));
+#endif
+        Q_EMIT table->cellDoubleClicked(1, 0);
+        QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(old));
+        QVERIFY(QFile::remove(latest));
+        button("刷新")->click();
+        QTRY_COMPARE(table->rowCount(), 1);
+        QCOMPARE(badge->text(), QString("1"));
+        dialog.close();
+        QVERIFY(QFile::remove(old));
+        QVERIFY(QDir().rmdir(target()));
+        main->m_dumps->scan(host, true);
+        QTRY_COMPARE(badge->text(), QString("?"));
+        bool clicked = false;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, main.get(), [&] {
+            if (auto *d = dynamic_cast<Dumps::Dialog *>(QApplication::activeModalWidget())) {
+                clicked = true;
+                d->reject();
+            }
+        });
+        timer.start(20);
+        QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, hosts->visualItemRect(hosts->item(0, 9)).center());
+        QVERIFY(clicked);
+        QVERIFY(hosts->item(0, 0)->checkState() == Qt::Checked);
+    }
+
+    void dumpUncClipboard()
+    {
+#ifdef Q_OS_WIN
+        const QString path = R"(\\DESKTOP-U6HE6A0\share\LHJ\Release\测试 文件_11296dumpfile.dmp)";
+        const QVector<Dumps::File> files{{path, QDateTime::currentDateTimeUtc(), 42}};
+        QObject context;
+        int state = 0;
+        auto done = [&](bool ok) { state = ok ? 1 : -1; };
+        Dumps::copy(&context, files, true, done);
+        QTRY_COMPARE(state, 1);
+        QCOMPARE(QApplication::clipboard()->text(), path);
+        state = 0;
+        Dumps::copy(&context, files, false, done);
+        QTRY_COMPARE(state, 1);
+        bool opened = false;
+        QTRY_VERIFY(opened || (opened = OpenClipboard(nullptr)));
+        auto handle = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        wchar_t buffer[1024] = {};
+        const UINT length = handle ? DragQueryFileW(handle, 0, buffer, 1024) : 0;
+        CloseClipboard();
+        QCOMPARE(length, UINT(path.size()));
+        // Qt 将 URL 的主机名规范为小写。共享名、目录、文件名必须原样保留。
+        const QString copied = QString::fromWCharArray(buffer);
+        const int separator = path.indexOf('\\', 2);
+        QCOMPARE(copied.left(separator).toLower(), path.left(separator).toLower());
+        QCOMPARE(copied.mid(separator), path.mid(separator));
+#endif
+    }
+
+    void dumpQuickCopy()
+    {
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->show();
+        auto *table = main->m_hostTable;
+        const QString path = target() + "/测试 文件.dmp";
+        QVERIFY(writeFile(path));
+        auto selectAction = [&](const QString &name) {
+            bool found = false;
+            QTimer driver;
+            connect(&driver, &QTimer::timeout, main.get(), [&] {
+                if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                    for (auto *action : menu->actions()) {
+                        if (action->text() != name) continue;
+                        found = true;
+                        menu->setActiveAction(action);
+                        QTest::keyClick(menu, Qt::Key_Return);
+                        return;
+                    }
+                    menu->close();
+                }
+            });
+            driver.start(20);
+            const QPoint point = table->visualItemRect(table->item(0, 1)).center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, point, table->viewport()->mapToGlobal(point));
+            QApplication::sendEvent(table->viewport(), &event);
+            return found;
+        };
+        auto *clipboard = QApplication::clipboard();
+        clipboard->setText("initial");
+        QVERIFY(selectAction("复制最新 Dump 完整路径"));
+        QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(path));
+        QVERIFY(selectAction("复制最新 Dump 文件"));
+        QTRY_COMPARE(clipboard->mimeData()->urls(), QList<QUrl>({QUrl::fromLocalFile(path)}));
+        QVERIFY(selectAction("复制最新 Dump 完整路径"));
+        clipboard->setText("keep");
+        QTRY_VERIFY(main->statusBar()->currentMessage().contains("剪贴板已变化"));
+        QCOMPARE(clipboard->text(), QString("keep"));
+    }
+
     void hostTableColumnsAreInteractiveAndPersisted()
     {
         auto main = window();
@@ -4444,8 +4627,10 @@ private slots:
             QCOMPARE(header->sectionResizeMode(col), QHeaderView::Interactive);
         }
 
-        QCOMPARE(table->columnCount(), 9);
-        QCOMPARE(header->visualIndex(8), 4);
+        QCOMPARE(table->columnCount(), 10);
+        QCOMPARE(header->visualIndex(9), 2);
+        QCOMPARE(table->horizontalHeaderItem(9)->text(), QString("Dump"));
+        QCOMPARE(header->visualIndex(8), 5);
         QCOMPARE(table->horizontalHeaderItem(8)->text(), QString("链路速率"));
         const QVector<int> original{64, 150, 260, 110, 175, 108, 240, 185};
         main->m_config.hostTableColumnWidths = original;
@@ -4454,6 +4639,10 @@ private slots:
             QCOMPARE(table->columnWidth(col), original.at(col));
         QVector<int> resized = original;
         resized.append(120);
+        main->m_config.hostTableColumnWidths = resized;
+        main->applyHostTableColumnWidths();
+        QCOMPARE(table->columnWidth(8), 120);
+        resized.append(82);
         for (int col = 0; col < resized.size(); ++col) {
             table->setColumnWidth(col, resized.at(col));
         }

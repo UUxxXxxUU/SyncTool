@@ -7,6 +7,7 @@
 #include "feedbackdialog.h"
 #include "remotedebugger.h"
 #include "vsdebugdialog.h"
+#include "dumpdialog.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
 #include "networkresources.h"
@@ -635,7 +636,8 @@ QString describeDownloadError(QNetworkReply *reply)
 namespace
 {
 constexpr int kLinkColumn = 8;
-constexpr int kHostTableColumnCount = kLinkColumn + 1;
+constexpr int kDumpColumn = kLinkColumn + 1;
+constexpr int kHostTableColumnCount = kDumpColumn + 1;
 constexpr int kHostTableMinColumnWidth = 36;
 
 QString typeDisplayText(const QString &type)
@@ -685,6 +687,11 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
     m_syncCompletionToast = std::make_unique<SyncCompletionToast>(this);
     m_copyPreview = new RecentCopyPreview(this);
     m_copyPreview->watchDetails(m_hostTable);
+    m_dumps = new Dumps::Monitor(this);
+    m_dumps->updated = [this](const HostEntry &host, const Dumps::Result &) {
+        const int row = hostRowForId(host.id);
+        if (!m_isClosing && row >= 0) updateDumpBadge(row);
+    };
     loadConfiguration();
     m_shortcuts = std::make_unique<ShortcutManager>(this);
     m_shortcuts->add({"manualSync", QStringLiteral("手动同步"), [this]() { m_ui->syncButton->click(); }, QStringLiteral("同步")});
@@ -1101,6 +1108,7 @@ void MainWindow::setupUi()
     auto *hostHeader = m_hostTable->horizontalHeader();
     // 逻辑列追加到末尾，保持历史列宽和现有列索引不变。
     hostHeader->moveSection(kLinkColumn, 4);
+    hostHeader->moveSection(kDumpColumn, 2);
     hostHeader->setStretchLastSection(false);
     hostHeader->setMinimumSectionSize(kHostTableMinColumnWidth);
     for (int column = 0; column < kHostTableColumnCount; ++column) {
@@ -3175,9 +3183,9 @@ void MainWindow::applyHostTableColumnWidths()
     m_isApplyingColumnWidths = true;
     const int progressDefault = qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40);
     const int linkWidth = qMax(100, m_hostTable->fontMetrics().horizontalAdvance("100 Mbps") + 24);
-    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth};
+    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth, 70};
     const int savedCount = m_config.hostTableColumnWidths.size();
-    const bool useSaved = (savedCount == kHostTableColumnCount || savedCount == kLinkColumn)
+    const bool useSaved = (savedCount >= kLinkColumn && savedCount <= kHostTableColumnCount)
         && std::all_of(m_config.hostTableColumnWidths.cbegin(), m_config.hostTableColumnWidths.cend(),
                        [](int width) { return width >= kHostTableMinColumnWidth; });
     for (int col = 0; col < kHostTableColumnCount; ++col) {
@@ -3689,6 +3697,18 @@ void MainWindow::refreshHostTable()
         if (!server.isEmpty()) displayServers.insert(server, hostDisplayText(host));
 #endif
         m_hostTable->setItem(row, kLinkColumn, linkItem);
+        auto *cell = new QWidget;
+        cell->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *layout = new QHBoxLayout(cell);
+        layout->setContentsMargins(1, 1, 1, 1);
+        auto *badge = new QLabel;
+        badge->setObjectName("dumpCount");
+        badge->setAlignment(Qt::AlignCenter);
+        badge->setFixedHeight(qMax(20, badge->fontMetrics().height() + 4));
+        layout->addWidget(badge, 0, Qt::AlignCenter);
+        m_hostTable->setCellWidget(row, kDumpColumn, cell);
+        m_hostTable->setItem(row, kDumpColumn, new QTableWidgetItem);
+        updateDumpBadge(row);
 
         auto *progressCell = new QWidget(m_hostTable);
         auto *progressLayout = new QHBoxLayout(progressCell);
@@ -3726,6 +3746,46 @@ void MainWindow::refreshHostTable()
     }
     refreshLastSyncTimes();
     refreshReleaseProfilesUi();
+}
+
+void MainWindow::updateDumpBadge(int row)
+{
+    auto *cell = m_hostTable->cellWidget(row, kDumpColumn);
+    if (!cell) return;
+    auto *badge = cell->findChild<QLabel *>("dumpCount");
+    const auto *result = m_dumps->cached(m_config.hosts.at(row).id);
+    QString text = "…", tone = "neutral", tip = "等待检测";
+    if (result && !result->error.isEmpty()) {
+        text = "?";
+        tip = result->error;
+    } else if (result && result->files.isEmpty()) {
+        text = "—";
+        tip = "没有 Dump 文件";
+    } else if (result) {
+        const auto &latest = result->files.first();
+        const auto now = QDateTime::currentDateTimeUtc();
+        const bool recent = latest.modified > now.addSecs(-86400) && latest.modified <= now;
+        tone = recent ? "recent" : "history";
+        text = QString::number(result->files.size());
+        qint64 total = 0;
+        for (const auto &file : result->files) total += file.size;
+        tip = QString("共 %1 个 Dump 文件\n最近修改：%2\n最新大小：%3\n文件总计：%4")
+            .arg(text, Dumps::timeText(latest), Dumps::sizeText(latest.size), Dumps::sizeText(total));
+    }
+    badge->setText(text);
+    badge->setProperty("tone", tone);
+    badge->style()->unpolish(badge);
+    badge->style()->polish(badge);
+    const QSignalBlocker block(m_hostTable);
+    m_hostTable->item(row, kDumpColumn)->setToolTip(tip + "\n单击查看全部文件");
+}
+
+void MainWindow::showDumps(const HostEntry &host)
+{
+    Dumps::Dialog dialog(this, m_dumps, host, [this, path = normalizePathForUi(host.sharePath)] {
+        openShareInExplorer(path);
+    });
+    dialog.exec();
 }
 
 void MainWindow::refreshHostLinks()
@@ -3878,12 +3938,14 @@ void MainWindow::addOrUpdateHost(bool updateExisting)
             m_hostRuntimeStates.remove(host.id);
         }
         m_config.hosts[row] = host;
+        m_dumps->invalidate(host.id);
     } else {
         m_config.hosts.push_back(host);
     }
     m_config.syncActiveProfileFromTopLevel();
 
     refreshHostTable();
+    m_dumps->scan(host, true);
     if (!host.enabled) {
         requestWorkerToStop(host.id);
     }
@@ -3912,6 +3974,7 @@ void MainWindow::removeSelectedHost()
     m_syncContextRevisions.remove(removedId);
     m_hostRuntimeStates.remove(removedId);
     m_checkDisplays.remove(removedId);
+    m_dumps->invalidate(removedId);
     m_copyPreview->removeHost(removedId);
     Diagnostics::event("host.removed", {{"host", removedId}, {"name", m_config.hosts.at(row).name},
         {"share", m_config.hosts.at(row).sharePath}});
@@ -4123,6 +4186,10 @@ void MainWindow::handleHostTableItemChanged(QTableWidgetItem *item)
 
 void MainWindow::handleHostTableCellClicked(int row, int column)
 {
+    if (!m_isClosing && column == kDumpColumn && row >= 0 && row < m_config.hosts.size()) {
+        showDumps(m_config.hosts.at(row));
+        return;
+    }
     if (m_isClosing || column != 2 || row < 0 || row >= m_config.hosts.size()) {
         return;
     }
@@ -4191,11 +4258,36 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
 
     QMenu menu(this);
     QAction *copyHostNameAction = menu.addAction("复制主机名");
-#ifdef Q_OS_WIN
     const HostEntry host = m_config.hosts.at(row);
+#ifdef Q_OS_WIN
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
+    menu.addSeparator();
+    auto *file = menu.addAction("复制最新 Dump 文件");
+    auto *path = menu.addAction("复制最新 Dump 完整路径");
+    auto *list = menu.addAction("查看 Dump 文件…");
 #endif
     QAction *selectedAction = menu.exec(m_hostTable->viewport()->mapToGlobal(position));
+#ifdef Q_OS_WIN
+    if (selectedAction == list) showDumps(host);
+    if (selectedAction == file || selectedAction == path) {
+        statusBar()->showMessage("正在查找最新 Dump 文件…");
+        const auto request = ++m_dumpCopyRequest;
+        const auto sequence = GetClipboardSequenceNumber();
+        m_dumps->scan(host, true, [this, request, sequence, paths = selectedAction == path](const Dumps::Result &value) {
+            if (m_isClosing || request != m_dumpCopyRequest) return;
+            // 网络等待期间用户可能已复制其他内容，不能覆盖新的剪贴板。
+            if (!value.error.isEmpty()) statusBar()->showMessage(value.error, 6000);
+            else if (value.files.isEmpty()) statusBar()->showMessage("此目录没有 Dump 文件", 4000);
+            else if (sequence != GetClipboardSequenceNumber()) statusBar()->showMessage("剪贴板已变化，已取消复制", 4000);
+            else {
+                Dumps::copy(this, {value.files.first()}, paths, [this, paths](bool ok) {
+                    if (!ok) statusBar()->showMessage("剪贴板被占用或已变化，请重新复制", 4000);
+                    else statusBar()->showMessage(paths ? "已复制最新 Dump 完整路径" : "已复制最新 Dump 文件，请在目标文件夹中粘贴", 4000);
+                });
+            }
+        });
+    }
+#endif
     if (selectedAction == copyHostNameAction) {
         copyHostNameFromRow(row);
     }
@@ -4598,6 +4690,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
     }
 
     collectUiToConfig();
+    for (const auto &host : m_config.hosts) m_dumps->scan(host, !backgroundPoll);
     const bool feedback = fromShortcut && m_config.showShortcutFeedback;
     auto logSkipped = [&](const QString &reason) {
         const QJsonObject result{{"reason", reason}, {"copy", performCopy}};
@@ -4747,6 +4840,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
         connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback]() {
             const bool wasCopying = m_hostsCopying.remove(host.id);
+            if (display->copied && !m_isClosing && m_syncContextRevisions.value(host.id) == revision)
+                m_dumps->scan(host, true);
             updateSyncProgressIndicators();
             if (wasCopying && m_config.releaseProfiles.size() > 1) {
                 refreshReleaseProfilesUi();

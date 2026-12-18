@@ -1125,6 +1125,56 @@ SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes
 {
 }
 
+SyncWorker::DumpResult SyncWorker::scanDumps(const HostEntry &host)
+{
+    DumpResult result;
+#ifdef Q_OS_WIN
+    const QString root = normalizeQtPath(host.sharePath);
+    if (!QDir::isAbsolutePath(root) || root.contains('*') || root.contains('?')) {
+        result.error = "共享目录路径无效";
+        return result;
+    }
+    if (!connectShare(root, host.username, host.password, &result.error, {})) return result;
+    const QDir dir(root);
+    const auto pattern = QDir::toNativeSeparators(dir.filePath("*")).toStdWString();
+    WIN32_FIND_DATAW data{};
+    // 一次枚举取得时间和大小，避免逐个请求 SMB 属性，并区分空目录与访问失败。
+    HANDLE handle = FindFirstFileW(pattern.c_str(), &data);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND)
+            result.error = QString("无法读取目录（%1）%2").arg(error).arg(describeWindowsError(error));
+        return result;
+    }
+    const QStringList extensions{"dmp", "mdmp", "hdmp", "dump"};
+    do {
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        const QString name = QString::fromWCharArray(data.cFileName);
+        if (!extensions.contains(QFileInfo(name).suffix(), Qt::CaseInsensitive)) continue;
+        const auto time = data.ftLastWriteTime;
+        const quint64 ticks = (quint64(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+        // FILETIME 从 1601 年起按 100 ns 计数，转换为 Unix 毫秒。
+        const auto modified = QDateTime::fromMSecsSinceEpoch(qint64(ticks / 10000) - 11644473600000LL, Qt::UTC);
+        const qint64 size = (qint64(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        result.files.append(DumpFile{QDir::toNativeSeparators(dir.filePath(name)), modified, size});
+    } while (FindNextFileW(handle, &data));
+    const DWORD error = GetLastError();
+    FindClose(handle);
+    if (error != ERROR_NO_MORE_FILES) {
+        result.files.clear();
+        result.error = QString("目录读取中断（%1）%2").arg(error).arg(describeWindowsError(error));
+        return result;
+    }
+    std::sort(result.files.begin(), result.files.end(), [](const DumpFile &a, const DumpFile &b) {
+        return a.modified == b.modified ? a.path < b.path : a.modified > b.modified;
+    });
+#else
+    Q_UNUSED(host)
+    result.error = "仅支持 Windows";
+#endif
+    return result;
+}
+
 void SyncWorker::releaseShareConnections()
 {
 #ifdef Q_OS_WIN

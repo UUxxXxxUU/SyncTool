@@ -61,6 +61,16 @@ public:
     static QString findRcloneExecutable();
     std::shared_ptr<std::atomic<bool>> cancellationFlag() const;
     static void releaseShareConnections();
+    struct DumpFile {
+        QString path;
+        QDateTime modified;
+        qint64 size;
+    };
+    struct DumpResult {
+        QVector<DumpFile> files;
+        QString error;
+    };
+    static DumpResult scanDumps(const HostEntry &host);
 
 public slots:
     void process();

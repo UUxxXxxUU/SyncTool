@@ -630,6 +630,11 @@
                       <string>链路速率</string>
                     </property>
                   </column>
+                  <column>
+                    <property name="text">
+                      <string>Dump</string>
+                    </property>
+                  </column>
                 </widget>
               </item>
             </layout>

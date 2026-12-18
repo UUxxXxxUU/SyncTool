@@ -135,6 +135,23 @@ QTabBar::tab:!selected:hover {
     background-color: #e2edfa;
 }
 
+QLabel#dumpCount {
+    color: #53677e;
+    background-color: #e6edf5;
+    border-radius: 10px;
+    min-width: 12px;
+    padding: 0 7px;
+    font-weight: 600;
+}
+QLabel#dumpCount[tone="recent"] {
+    color: #ffffff;
+    background-color: #c42b40;
+}
+QLabel#dumpCount[tone="history"] {
+    color: #873800;
+    background-color: #ffe3bf;
+}
+
 QLabel#syncTabCountBadge {
     color: #174f85;
     background-color: #d3e5f9;

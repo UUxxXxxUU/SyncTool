@@ -48,6 +48,7 @@ QT_END_NAMESPACE
 class ProcessResourceMonitor;
 class NetworkResourceMonitor;
 class SyncWorker;
+namespace Dumps { class Monitor; }
 class ShortcutManager;
 class RecentCopyPreview;
 class SyncCompletionToast;
@@ -203,6 +204,10 @@ private:
     void collectUiToConfig();
     void refreshTypeList();
     void refreshHostTable();
+    void updateDumpBadge(int row);
+    void showDumps(const HostEntry &host);
+    Dumps::Monitor *m_dumps = nullptr;
+    quint64 m_dumpCopyRequest = 0;
     void refreshHostLinks();
     bool handleWorkerCopySucceeded(const QString &hostId, const QDateTime &completedUtc, quint64 revision);
     void addToReleaseDirHistory(const QString &path);
