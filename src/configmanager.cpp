@@ -315,6 +315,8 @@ AppConfig ConfigManager::load(const QString &filePath)
             config.shortcuts.append({action, keys, item.value("global").toBool()});
     }
     config.autoSync = root.value("autoSync").toBool(true);
+    config.showTaskbarSyncProgress = root.value("showTaskbarSyncProgress").toBool(false);
+    config.showStatusBarSyncProgress = root.value("showStatusBarSyncProgress").toBool(false);
     config.showShortcutFeedback = root.value("showShortcutFeedback").toBool(true);
     config.startWithSystem = root.value("startWithSystem").toBool(false);
     config.checkUpdatesOnStartup = root.value("checkUpdatesOnStartup").toBool(false);
@@ -378,6 +380,8 @@ bool ConfigManager::save(const QString &filePath, const AppConfig &inputConfig, 
     root.insert("shortcuts", shortcuts);
     root.insert("showShortcutFeedback", config.showShortcutFeedback);
     root.insert("autoSync", config.autoSync);
+    root.insert("showTaskbarSyncProgress", config.showTaskbarSyncProgress);
+    root.insert("showStatusBarSyncProgress", config.showStatusBarSyncProgress);
     root.insert("startWithSystem", config.startWithSystem);
     root.insert("checkUpdatesOnStartup", config.checkUpdatesOnStartup);
     root.insert("silentUpdate", config.silentUpdate);

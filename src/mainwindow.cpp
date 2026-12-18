@@ -748,6 +748,7 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
     m_copyActivity.setWindow(this);
     m_copyActivity.setTrayIcon(m_trayIcon);
     m_copyActivity.setBaseIcon(QApplication::windowIcon());
+    updateSyncProgressIndicators();
 
     if (QCoreApplication::arguments().contains("--updated")) {
         m_trayIcon->showMessage("远程 Release 同步工具",
@@ -773,6 +774,7 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
 MainWindow::~MainWindow()
 {
     m_isClosing = true;
+    m_copyActivity.stop();
     m_shortcuts.reset();
     m_syncCompletionToast->dismiss();
     stopUpdateChecks();
@@ -807,8 +809,11 @@ bool MainWindow::event(QEvent *event)
         m_resourceUsageDialog->close();
     }
 #ifdef Q_OS_WIN
-    if (event->type() == QEvent::Show) {
-        QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
+    if (event->type() == QEvent::WinIdChange) {
+        m_copyActivity.resetTaskbarInterface();
+    }
+    if (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange) {
+        QTimer::singleShot(0, &m_copyActivity, [this]() { m_copyActivity.refreshTaskbarProgress(true); });
     }
 #endif
     if (event->type() == QEvent::Show && !isMinimized() && !m_isClosing && !m_featureGuideCheckedOnShow) {
@@ -882,7 +887,8 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, long *r
         const auto *windowMessage = static_cast<const MSG *>(message);
         if (taskbarButtonCreated != 0 && windowMessage->message == taskbarButtonCreated) {
             // The taskbar button can be recreated when the window returns from the tray.
-            QTimer::singleShot(0, &m_copyActivity, &SyncActivityIndicator::refreshTaskbarProgress);
+            m_copyActivity.resetTaskbarInterface();
+            QTimer::singleShot(0, &m_copyActivity, [this]() { m_copyActivity.refreshTaskbarProgress(true); });
         }
     }
     return RoundedMainWindow::nativeEvent(eventType, message, result);
@@ -976,6 +982,9 @@ void MainWindow::requestWorkerToStop(const QString &hostId)
     // 取消标记独立于工作对象存活，避免线程结束时跨线程访问已销毁的对象。
     cancelled->store(true);
     m_stoppingHostIds.insert(hostId);
+    if (m_hostsCopying.contains(hostId)) {
+        updateCopyActivityForHostState(hostId, SyncWorker::Stopping);
+    }
     HostRuntimeState &runtime = m_hostRuntimeStates[hostId];
     runtime.hasState = true;
     runtime.state = SyncWorker::Stopping;
@@ -1007,8 +1016,9 @@ void MainWindow::finishExit()
 
     m_exitFinished = true;
 
-    m_copyActivity.stop();
     m_hostsCopying.clear();
+    updateSyncProgressIndicators();
+    m_copyActivity.stop();
 
     // 保存配置
     saveConfiguration();
@@ -1513,6 +1523,8 @@ void MainWindow::showPreferences()
     ui.shortcutsLayout->addWidget(shortcuts);
     ui.shortcutFeedbackCheck->setChecked(m_config.showShortcutFeedback);
     ui.autoSyncCheck->setChecked(m_config.autoSync);
+    ui.showTaskbarSyncProgressCheck->setChecked(m_config.showTaskbarSyncProgress);
+    ui.showStatusBarSyncProgressCheck->setChecked(m_config.showStatusBarSyncProgress);
     ui.startWithSystemCheck->setChecked(m_config.startWithSystem);
     ui.intervalSpin->setValue(m_config.scanIntervalSeconds);
     ui.copyEngineLabel->setText(QStringLiteral("复制引擎（%1）：").arg(activeProfileName()));
@@ -1561,6 +1573,8 @@ void MainWindow::showPreferences()
         preferences.shortcuts = shortcuts->bindings();
         preferences.showShortcutFeedback = ui.shortcutFeedbackCheck->isChecked();
         preferences.autoSync = ui.autoSyncCheck->isChecked();
+        preferences.showTaskbarSyncProgress = ui.showTaskbarSyncProgressCheck->isChecked();
+        preferences.showStatusBarSyncProgress = ui.showStatusBarSyncProgressCheck->isChecked();
         preferences.startWithSystem = ui.startWithSystemCheck->isChecked();
         preferences.scanIntervalSeconds = ui.intervalSpin->value();
         preferences.copyEngine = static_cast<CopyEngine>(ui.copyEngineCombo->currentData().toInt());
@@ -1600,6 +1614,8 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     // Keep current host records: a copy can finish while the dialog is open.
     AppConfig next = m_config;
     next.autoSync = preferences.autoSync;
+    next.showTaskbarSyncProgress = preferences.showTaskbarSyncProgress;
+    next.showStatusBarSyncProgress = preferences.showStatusBarSyncProgress;
     next.shortcuts = preferences.shortcuts;
     next.showShortcutFeedback = preferences.showShortcutFeedback;
     next.startWithSystem = preferences.startWithSystem;
@@ -1633,6 +1649,7 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     refreshSyncTabBadges();
     updateTimerInterval();
     updateSettingsSummary();
+    updateSyncProgressIndicators();
     statusBar()->showMessage("设置已保存", 3000);
     if (shortcutsChanged && !m_preferencesDialog) applyShortcuts();
     if (silentUpdateChanged) {
@@ -3113,6 +3130,7 @@ void MainWindow::applyConfigToUi()
 {
     applyHostTableColumnWidths();
     updateSettingsSummary();
+    updateSyncProgressIndicators();
     applyActiveProfileToUi();
     m_lastFingerprints.clear();
     for (const ReleaseProfile &profile : m_config.releaseProfiles) {
@@ -3934,6 +3952,13 @@ void MainWindow::stopAllOperations()
     m_config.autoSync = false;
     updateSettingsSummary();
     requestWorkersToStop();
+    if (!m_hostsCopying.isEmpty()) {
+        m_hostsCopying.clear();
+        updateSyncProgressIndicators();
+        if (m_config.releaseProfiles.size() > 1) {
+            refreshReleaseProfilesUi();
+        }
+    }
     saveConfiguration();
     const QString status = hasRunningWorkers() ? QStringLiteral("正在停止所有后台任务...") : QStringLiteral("已停止，自动同步已关闭");
     statusBar()->showMessage(status);
@@ -4148,6 +4173,48 @@ void MainWindow::handleWorkerProgress(const QString &hostId, int percent, const 
         m_hostTable->item(row, 6)->setText(detail);
         m_hostTable->item(row, 6)->setToolTip(detail);
     }
+    if (m_hostsCopying.contains(hostId)) {
+        updateSyncProgressIndicators();
+    }
+}
+
+SyncProgressSummary MainWindow::currentSyncProgressSummary() const
+{
+    QHash<QString, int> hostProgress;
+    hostProgress.reserve(m_hostsCopying.size());
+    for (const QString &hostId : m_hostsCopying) {
+        const auto it = m_hostRuntimeStates.constFind(hostId);
+        hostProgress.insert(hostId, it != m_hostRuntimeStates.constEnd() ? it->progressPercent : 0);
+    }
+    return SyncActivityIndicator::aggregateProgress(m_hostsCopying, hostProgress);
+}
+
+void MainWindow::updateSyncProgressIndicators()
+{
+    const SyncProgressSummary summary = currentSyncProgressSummary();
+    m_copyActivity.updateProgressState(summary.active, summary.averagePercent, m_config.showTaskbarSyncProgress);
+
+    if (!m_ui || m_ui->syncProgressWidget == nullptr) {
+        return;
+    }
+    const bool showStatusProgress = summary.active && m_config.showStatusBarSyncProgress;
+    m_ui->syncProgressWidget->setVisible(showStatusProgress);
+    if (showStatusProgress) {
+        m_ui->syncProgressBar->setValue(summary.averagePercent);
+        m_ui->syncProgressLabel->setText(QStringLiteral("同步 %1%").arg(summary.averagePercent));
+        const QString tooltip = summary.copyingCount == 1
+            ? QStringLiteral("正在同步 1 台主机（%1%）").arg(summary.averagePercent)
+            : QStringLiteral("正在同步 %1 台主机（平均 %2%）").arg(summary.copyingCount).arg(summary.averagePercent);
+        m_ui->syncProgressWidget->setToolTip(tooltip);
+        m_ui->syncProgressBar->setToolTip(tooltip);
+        m_ui->syncProgressLabel->setToolTip(tooltip);
+    } else {
+        m_ui->syncProgressBar->setValue(0);
+        m_ui->syncProgressLabel->setText(QStringLiteral("同步 0%"));
+        m_ui->syncProgressWidget->setToolTip(QString());
+        m_ui->syncProgressBar->setToolTip(QString());
+        m_ui->syncProgressLabel->setToolTip(QString());
+    }
 }
 
 void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state)
@@ -4155,11 +4222,14 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
     const bool wasCopying = m_hostsCopying.contains(hostId);
     const bool nowCopying = state == SyncWorker::Syncing;
     if (nowCopying) {
+        if (!wasCopying) {
+            m_hostRuntimeStates[hostId].progressPercent = 0;
+        }
         m_hostsCopying.insert(hostId);
     } else {
         m_hostsCopying.remove(hostId);
     }
-    m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
+    updateSyncProgressIndicators();
     if (wasCopying != nowCopying && m_config.releaseProfiles.size() > 1) {
         refreshReleaseProfilesUi();
     }
@@ -4177,6 +4247,7 @@ void MainWindow::handleWorkerState(const QString &hostId,
         return;
     }
 
+    const bool wasCopying = m_hostsCopying.contains(hostId);
     updateCopyActivityForHostState(hostId, state);
 
     HostRuntimeState &runtime = m_hostRuntimeStates[hostId];
@@ -4193,7 +4264,10 @@ void MainWindow::handleWorkerState(const QString &hostId,
     const int row = hostRowForId(hostId);
     if (row >= 0) {
         RowWidgets widgets = m_rowWidgets.value(hostId);
-        const int currentProgress = widgets.progressBar != nullptr ? widgets.progressBar->value() : runtime.progressPercent;
+        int currentProgress = widgets.progressBar != nullptr ? widgets.progressBar->value() : runtime.progressPercent;
+        if (!wasCopying && state == SyncWorker::Syncing) {
+            currentProgress = 0;
+        }
         if (state != SyncWorker::Checking) runtime.progressPercent = currentProgress;
         updateHostRow(row, state, mismatchPercent, statusText, detail, detailTooltip, currentProgress);
     }
@@ -4238,6 +4312,12 @@ bool MainWindow::handleWorkerCopySucceeded(const QString &hostId, const QDateTim
 
 void MainWindow::handleWorkerFinished(const QString &hostId)
 {
+    if (m_hostsCopying.remove(hostId)) {
+        updateSyncProgressIndicators();
+        if (m_config.releaseProfiles.size() > 1) {
+            refreshReleaseProfilesUi();
+        }
+    }
     QThread *thread = m_runningThreads.value(hostId, nullptr);
     if (thread != nullptr) {
         thread->quit();
@@ -4585,7 +4665,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
         connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback]() {
             const bool wasCopying = m_hostsCopying.remove(host.id);
-            m_copyActivity.setCopyingActive(!m_hostsCopying.isEmpty());
+            updateSyncProgressIndicators();
             if (wasCopying && m_config.releaseProfiles.size() > 1) {
                 refreshReleaseProfilesUi();
             }

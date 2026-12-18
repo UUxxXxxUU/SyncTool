@@ -413,6 +413,19 @@ QProgressBar::chunk {
     background-color: #cee5fc;
 }
 
+QProgressBar#syncProgressBar {
+    min-width: 72px;
+    max-width: 72px;
+    min-height: 15px;
+    max-height: 15px;
+    font-size: 11px;
+}
+
+QLabel#syncProgressLabel {
+    color: #174f85;
+    font-weight: 600;
+}
+
 QTableView::item, QListView::item, QTreeView::item {
     padding: 4px 6px;
 }

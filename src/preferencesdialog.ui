@@ -43,6 +43,14 @@
       </widget></item>
       <item><spacer name="copyEngineSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item>
      </layout></item>
+     <item><widget class="QCheckBox" name="showTaskbarSyncProgressCheck">
+      <property name="text"><string>在任务栏按钮图标上显示同步百分比</string></property>
+      <property name="toolTip"><string>同步期间在 Windows 任务栏按钮上显示平均进度条与百分比角标（使用小任务栏按钮时可能仅显示进度条）。</string></property>
+     </widget></item>
+     <item><widget class="QCheckBox" name="showStatusBarSyncProgressCheck">
+      <property name="text"><string>在底部状态栏显示同步百分比</string></property>
+      <property name="toolTip"><string>同步期间在主窗口底部状态栏显示当前正在同步主机的平均进度百分比。</string></property>
+     </widget></item>
     </layout>
    </widget></item>
    <item><widget class="QGroupBox" name="startupGroup">

@@ -57,4 +57,4 @@ FORMS += \
     src/updatedialog.ui
 
 win32:RC_FILE = resources/app.rc
-win32:LIBS += -lMpr -lShell32 -lUser32 -lVersion -lWintrust -lCrypt32 -lIphlpapi -lWs2_32 -lAdvapi32 -lPsapi
+win32:LIBS += -lMpr -lShell32 -lUser32 -lGdi32 -lOle32 -lVersion -lWintrust -lCrypt32 -lIphlpapi -lWs2_32 -lAdvapi32 -lPsapi

@@ -102,6 +102,8 @@ struct AppConfig
     QStringList excludedFilePatterns;
     QVector<SyncRule> syncRules;
     bool autoSync = true;
+    bool showTaskbarSyncProgress = false;
+    bool showStatusBarSyncProgress = false;
     bool startWithSystem = false;
     bool checkUpdatesOnStartup = false;
     bool silentUpdate = false;

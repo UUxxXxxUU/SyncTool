@@ -1,11 +1,17 @@
 #pragma execution_character_set("utf-8")
 #include "syncactivityindicator.h"
 
+#include <QByteArray>
+#include <QFont>
+#include <QFontMetrics>
+#include <QPainter>
+#include <QPen>
 #include <QPixmap>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QTransform>
 #include <QWidget>
+#include <cstring>
 
 #ifdef Q_OS_WIN
 #define WIN32_LEAN_AND_MEAN
@@ -33,6 +39,68 @@ QIcon iconFromPixmap(const QPixmap &source, int angleDegrees)
     }
     return icon;
 }
+
+#ifdef Q_OS_WIN
+HICON createOverlayIconFromImage(const QImage &source)
+{
+    if (source.isNull() || source.width() <= 0 || source.height() <= 0) {
+        return nullptr;
+    }
+
+    const QImage argb = source.convertToFormat(QImage::Format_ARGB32);
+    const int width = argb.width();
+    const int height = argb.height();
+
+    BITMAPINFOHEADER header{};
+    header.biSize = sizeof(BITMAPINFOHEADER);
+    header.biWidth = width;
+    header.biHeight = -height;
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+
+    void *bits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HBITMAP colorBitmap = CreateDIBSection(screenDc,
+                                           reinterpret_cast<const BITMAPINFO *>(&header),
+                                           DIB_RGB_COLORS,
+                                           &bits,
+                                           nullptr,
+                                           0);
+    ReleaseDC(nullptr, screenDc);
+    if (colorBitmap == nullptr || bits == nullptr) {
+        if (colorBitmap != nullptr) {
+            DeleteObject(colorBitmap);
+        }
+        return nullptr;
+    }
+
+    const int rowBytes = width * 4;
+    auto *dest = static_cast<unsigned char *>(bits);
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(dest + static_cast<size_t>(y) * static_cast<size_t>(rowBytes),
+                    argb.constScanLine(y),
+                    static_cast<size_t>(rowBytes));
+    }
+
+    const int maskStride = ((width + 15) / 16) * 2;
+    QByteArray maskBits(maskStride * height, '\0');
+    HBITMAP maskBitmap = CreateBitmap(width, height, 1, 1, maskBits.constData());
+    if (maskBitmap == nullptr) {
+        DeleteObject(colorBitmap);
+        return nullptr;
+    }
+
+    ICONINFO iconInfo{};
+    iconInfo.fIcon = TRUE;
+    iconInfo.hbmColor = colorBitmap;
+    iconInfo.hbmMask = maskBitmap;
+    HICON icon = CreateIconIndirect(&iconInfo);
+    DeleteObject(colorBitmap);
+    DeleteObject(maskBitmap);
+    return icon;
+}
+#endif
 }
 
 SyncActivityIndicator::SyncActivityIndicator(QObject *parent)
@@ -52,11 +120,15 @@ SyncActivityIndicator::SyncActivityIndicator(QObject *parent)
 SyncActivityIndicator::~SyncActivityIndicator()
 {
     stop();
+    resetTaskbarInterface();
 }
 
 void SyncActivityIndicator::setWindow(QWidget *window)
 {
-    m_window = window;
+    if (m_window != window) {
+        m_window = window;
+        resetTaskbarInterface();
+    }
 }
 
 void SyncActivityIndicator::setTrayIcon(QSystemTrayIcon *trayIcon)
@@ -90,10 +162,50 @@ void SyncActivityIndicator::rebuildFrames()
 
 void SyncActivityIndicator::setCopyingActive(bool active)
 {
+    updateProgressState(active, m_progressPercent, m_showTaskbarProgressPercent);
+}
+
+void SyncActivityIndicator::setShowTaskbarProgressPercent(bool show)
+{
+    if (m_showTaskbarProgressPercent == show) {
+        return;
+    }
+    m_showTaskbarProgressPercent = show;
+    refreshTaskbarProgress();
+}
+
+bool SyncActivityIndicator::showTaskbarProgressPercent() const
+{
+    return m_showTaskbarProgressPercent;
+}
+
+void SyncActivityIndicator::setProgressPercent(int percent)
+{
+    const int clamped = qBound(0, percent, 100);
+    if (m_progressPercent == clamped) {
+        return;
+    }
+    m_progressPercent = clamped;
+    if (m_active && m_showTaskbarProgressPercent) {
+        refreshTaskbarProgress();
+    }
+}
+
+int SyncActivityIndicator::progressPercent() const
+{
+    return m_progressPercent;
+}
+
+void SyncActivityIndicator::updateProgressState(bool active, int percent, bool showTaskbarPercent)
+{
+    m_showTaskbarProgressPercent = showTaskbarPercent;
+    m_progressPercent = qBound(0, percent, 100);
+
     if (m_active == active) {
         if (m_active && m_timer != nullptr && !m_timer->isActive()) {
             m_timer->start();
         }
+        refreshTaskbarProgress();
         return;
     }
 
@@ -127,7 +239,69 @@ void SyncActivityIndicator::setCopyingActive(bool active)
 
 void SyncActivityIndicator::stop()
 {
-    setCopyingActive(false);
+    updateProgressState(false, 0, m_showTaskbarProgressPercent);
+}
+
+SyncProgressSummary SyncActivityIndicator::aggregateProgress(const QSet<QString> &copyingHostIds,
+                                                             const QHash<QString, int> &hostProgressPercents)
+{
+    SyncProgressSummary summary;
+    if (copyingHostIds.isEmpty()) {
+        return summary;
+    }
+
+    qint64 total = 0;
+    for (const QString &hostId : copyingHostIds) {
+        total += qBound(0, hostProgressPercents.value(hostId, 0), 100);
+    }
+    summary.active = true;
+    summary.copyingCount = copyingHostIds.size();
+    summary.averagePercent = qBound(0, qRound(static_cast<double>(total) / summary.copyingCount), 100);
+    return summary;
+}
+
+QImage SyncActivityIndicator::renderTaskbarProgressBadge(int percent, int pixelSize)
+{
+    const int clamped = qBound(0, percent, 100);
+    const int size = qBound(16, pixelSize, 64);
+
+    QImage image(size, size, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+    const qreal borderWidth = qMax(1.0, size * 0.06);
+    const qreal inset = borderWidth * 0.5;
+    const QRectF badgeRect(inset, inset, size - borderWidth, size - borderWidth);
+    const qreal radius = qMax(2.5, size * 0.24);
+    painter.setPen(QPen(QColor(255, 255, 255, 235), borderWidth));
+    painter.setBrush(QColor(0x18, 0x65, 0xb3));
+    painter.drawRoundedRect(badgeRect, radius, radius);
+
+    const QString text = QString::number(clamped);
+    QFont font(QStringLiteral("Segoe UI"));
+    font.setStyleHint(QFont::SansSerif);
+    font.setBold(true);
+
+    int fontPixelSize = text.size() == 1
+        ? qMax(8, qRound(size * 0.66))
+        : (text.size() == 2 ? qMax(7, qRound(size * 0.56)) : qMax(6, qRound(size * 0.40)));
+    const int maxTextWidth = qMax(8, size - qRound(borderWidth * 2.0) - 2);
+    while (fontPixelSize > 6) {
+        font.setPixelSize(fontPixelSize);
+        if (QFontMetrics(font).boundingRect(text).width() <= maxTextWidth) {
+            break;
+        }
+        --fontPixelSize;
+    }
+    font.setPixelSize(fontPixelSize);
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    painter.drawText(QRectF(0.0, -0.5, size, size), Qt::AlignCenter, text);
+    painter.end();
+    return image;
 }
 
 void SyncActivityIndicator::applyFrame()
@@ -145,10 +319,23 @@ void SyncActivityIndicator::applyFrame()
     }
 }
 
-void SyncActivityIndicator::refreshTaskbarProgress()
+void SyncActivityIndicator::resetTaskbarInterface()
 {
 #ifdef Q_OS_WIN
-    if (m_window == nullptr || !m_window->isVisible()) {
+    if (m_taskbar != nullptr) {
+        m_taskbar->Release();
+        m_taskbar = nullptr;
+    }
+    m_lastTaskbarApplied = false;
+    m_lastTaskbarHwnd = nullptr;
+    m_lastAppliedPercent = -1;
+#endif
+}
+
+void SyncActivityIndicator::refreshTaskbarProgress(bool force)
+{
+#ifdef Q_OS_WIN
+    if (m_window == nullptr || !m_window->isVisible() || !m_window->testAttribute(Qt::WA_WState_Created)) {
         return;
     }
 
@@ -158,16 +345,56 @@ void SyncActivityIndicator::refreshTaskbarProgress()
         return;
     }
 
-    ITaskbarList3 *taskbar = nullptr;
-    const HRESULT created = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                             IID_ITaskbarList3, reinterpret_cast<void **>(&taskbar));
-    if (FAILED(created) || taskbar == nullptr) {
+    const int clampedPercent = qBound(0, m_progressPercent, 100);
+    if (!force
+        && m_lastTaskbarApplied
+        && m_lastTaskbarHwnd == hwnd
+        && m_lastAppliedActive == m_active
+        && m_lastAppliedShowPercent == m_showTaskbarProgressPercent
+        && (!m_active || !m_showTaskbarProgressPercent || m_lastAppliedPercent == clampedPercent)) {
         return;
     }
 
-    if (SUCCEEDED(taskbar->HrInit())) {
-        taskbar->SetProgressState(hwnd, m_active ? TBPF_INDETERMINATE : TBPF_NOPROGRESS);
+    if (m_taskbar == nullptr) {
+        ITaskbarList3 *created = nullptr;
+        const HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                            IID_ITaskbarList3, reinterpret_cast<void **>(&created));
+        if (FAILED(hr) || created == nullptr) {
+            return;
+        }
+        if (FAILED(created->HrInit())) {
+            created->Release();
+            return;
+        }
+        m_taskbar = created;
     }
-    taskbar->Release();
+
+    if (!m_active) {
+        m_taskbar->SetProgressState(hwnd, TBPF_NOPROGRESS);
+        m_taskbar->SetOverlayIcon(hwnd, nullptr, nullptr);
+    } else if (!m_showTaskbarProgressPercent) {
+        m_taskbar->SetProgressState(hwnd, TBPF_INDETERMINATE);
+        m_taskbar->SetOverlayIcon(hwnd, nullptr, nullptr);
+    } else {
+        m_taskbar->SetProgressState(hwnd, TBPF_NORMAL);
+        m_taskbar->SetProgressValue(hwnd, static_cast<ULONGLONG>(clampedPercent), 100ULL);
+        const int smIcon = GetSystemMetrics(SM_CXSMICON);
+        const int dpiIcon = qRound(16.0 * m_window->devicePixelRatioF());
+        const int badgeSize = qBound(16, qMax(smIcon, dpiIcon), 64);
+        const QImage badge = renderTaskbarProgressBadge(clampedPercent, badgeSize);
+        if (HICON overlay = createOverlayIconFromImage(badge)) {
+            const QString description = QStringLiteral("同步进度 %1%").arg(clampedPercent);
+            m_taskbar->SetOverlayIcon(hwnd, overlay, reinterpret_cast<LPCWSTR>(description.utf16()));
+            DestroyIcon(overlay);
+        }
+    }
+
+    m_lastTaskbarApplied = true;
+    m_lastTaskbarHwnd = hwnd;
+    m_lastAppliedActive = m_active;
+    m_lastAppliedShowPercent = m_showTaskbarProgressPercent;
+    m_lastAppliedPercent = clampedPercent;
+#else
+    Q_UNUSED(force);
 #endif
 }

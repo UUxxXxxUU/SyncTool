@@ -211,6 +211,8 @@ private:
                        const QString &detailTooltip,
                        int progressPercent);
     void updateCopyActivityForHostState(const QString &hostId, int state);
+    SyncProgressSummary currentSyncProgressSummary() const;
+    void updateSyncProgressIndicators();
     QColor colorForState(int state, int mismatchPercent) const;
     QString currentLocalFingerprint() const;
     QString normalizedExtension(const QString &value) const;

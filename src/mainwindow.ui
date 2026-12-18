@@ -670,6 +670,26 @@
           <property name="bottomMargin">
             <number>0</number>
           </property>
+          <item><widget class="QWidget" name="syncProgressWidget">
+            <property name="visible"><bool>false</bool></property>
+            <layout class="QHBoxLayout" name="syncProgressLayout">
+              <property name="spacing"><number>6</number></property>
+              <property name="leftMargin"><number>0</number></property>
+              <property name="topMargin"><number>0</number></property>
+              <property name="rightMargin"><number>4</number></property>
+              <property name="bottomMargin"><number>0</number></property>
+              <item><widget class="QProgressBar" name="syncProgressBar">
+                <property name="minimum"><number>0</number></property>
+                <property name="maximum"><number>100</number></property>
+                <property name="value"><number>0</number></property>
+                <property name="format"><string>%p%</string></property>
+                <property name="textVisible"><bool>true</bool></property>
+              </widget></item>
+              <item><widget class="QLabel" name="syncProgressLabel">
+                <property name="text"><string>同步 0%</string></property>
+              </widget></item>
+            </layout>
+          </widget></item>
           <item><widget class="QLabel" name="settingsSummaryLabel">
             <property name="text"><string>自动同步：关闭 · 扫描间隔：5 秒</string></property>
             <property name="textFormat"><enum>Qt::RichText</enum></property>

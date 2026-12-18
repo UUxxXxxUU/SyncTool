@@ -64,7 +64,7 @@ target_link_libraries(RemoteReleaseSync PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Q
 
 if (WIN32)
     target_sources(RemoteReleaseSync PRIVATE resources/app.rc)
-    target_link_libraries(RemoteReleaseSync PRIVATE Mpr Shell32 User32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
+    target_link_libraries(RemoteReleaseSync PRIVATE Mpr Shell32 User32 Gdi32 Ole32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
     if (TARGET Qt5::WinMain)
         target_link_libraries(RemoteReleaseSync PRIVATE Qt5::WinMain)
     endif()
@@ -101,7 +101,7 @@ if (SYNC_BUILD_TESTS)
     target_link_libraries(SyncToolTests PRIVATE Qt${QT_VERSION_MAJOR}::Test
         Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
     if (WIN32)
-        target_link_libraries(SyncToolTests PRIVATE Mpr Shell32 User32 Imm32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
+        target_link_libraries(SyncToolTests PRIVATE Mpr Shell32 User32 Gdi32 Ole32 Imm32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
     endif()
     add_test(NAME SyncToolTests COMMAND SyncToolTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/SyncToolTests-$<CONFIG>.txt,txt"

@@ -4817,6 +4817,174 @@ private slots:
         }
         verifyRoundedComboPopup(dirCombo, QStringLiteral("combo-dir-popup.png"));
     }
+
+    void syncProgressIndicatorsFollowPreferencesAndAverageCopyingHosts()
+    {
+        // 1. 兼容旧配置默认值与持久化开关读写。
+        {
+            const QString legacyPath = m_temp->filePath("legacy_sync_progress.json");
+            writeFile(legacyPath, R"({"autoSync":true,"scanIntervalSeconds":5})");
+            const AppConfig loadedLegacy = ConfigManager::load(legacyPath);
+            QVERIFY(!loadedLegacy.showTaskbarSyncProgress);
+            QVERIFY(!loadedLegacy.showStatusBarSyncProgress);
+
+            AppConfig saved = loadedLegacy;
+            saved.showTaskbarSyncProgress = true;
+            saved.showStatusBarSyncProgress = false;
+            QVERIFY(ConfigManager::save(legacyPath, saved));
+            const AppConfig reloadedPartial = ConfigManager::load(legacyPath);
+            QVERIFY(reloadedPartial.showTaskbarSyncProgress);
+            QVERIFY(!reloadedPartial.showStatusBarSyncProgress);
+
+            saved.showStatusBarSyncProgress = true;
+            QVERIFY(ConfigManager::save(legacyPath, saved));
+            const AppConfig reloadedBoth = ConfigManager::load(legacyPath);
+            QVERIFY(reloadedBoth.showTaskbarSyncProgress);
+            QVERIFY(reloadedBoth.showStatusBarSyncProgress);
+        }
+
+        // 2. 纯函数平均进度聚合与边界裁剪、四舍五入。
+        {
+            const SyncProgressSummary idle = SyncActivityIndicator::aggregateProgress({}, {{"h1", 80}});
+            QVERIFY(!idle.active);
+            QCOMPARE(idle.copyingCount, 0);
+            QCOMPARE(idle.averagePercent, 0);
+
+            const SyncProgressSummary single = SyncActivityIndicator::aggregateProgress({"h1"}, {{"h1", 42}});
+            QVERIFY(single.active);
+            QCOMPARE(single.copyingCount, 1);
+            QCOMPARE(single.averagePercent, 42);
+
+            const SyncProgressSummary missingProgress = SyncActivityIndicator::aggregateProgress({"h1"}, {});
+            QVERIFY(missingProgress.active);
+            QCOMPARE(missingProgress.averagePercent, 0);
+
+            const SyncProgressSummary rounded = SyncActivityIndicator::aggregateProgress(
+                {"h1", "h2", "h3"}, {{"h1", 0}, {"h2", 100}, {"h3", 100}});
+            QVERIFY(rounded.active);
+            QCOMPARE(rounded.copyingCount, 3);
+            QCOMPARE(rounded.averagePercent, 67);
+
+            const SyncProgressSummary clamped = SyncActivityIndicator::aggregateProgress(
+                {"h1", "h2"}, {{"h1", -25}, {"h2", 180}});
+            QVERIFY(clamped.active);
+            QCOMPARE(clamped.copyingCount, 2);
+            QCOMPARE(clamped.averagePercent, 50);
+
+            // 验证任务栏百分比角标绘制结果有效且不同百分比像素有差异。
+            const QImage badge0 = SyncActivityIndicator::renderTaskbarProgressBadge(0, 16);
+            const QImage badge42 = SyncActivityIndicator::renderTaskbarProgressBadge(42, 32);
+            const QImage badge100 = SyncActivityIndicator::renderTaskbarProgressBadge(100, 32);
+            QCOMPARE(badge0.size(), QSize(16, 16));
+            QCOMPARE(badge42.size(), QSize(32, 32));
+            QCOMPARE(badge100.size(), QSize(32, 32));
+            QCOMPARE(badge42.pixelColor(0, 0).alpha(), 0);
+            QVERIFY(badge42.pixelColor(16, 16).alpha() > 0);
+            QVERIFY(badge42 != badge100);
+        }
+
+        // 3. 主窗口状态栏控件、偏好设置交互、多方案聚合、运行中切换与 stopAllOperations 复位。
+        {
+            auto main = window();
+            main->m_backgroundTasksPaused = true;
+            main->show();
+            QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+
+            auto *progressWidget = main->findChild<QWidget *>("syncProgressWidget");
+            auto *progressBar = main->findChild<QProgressBar *>("syncProgressBar");
+            auto *progressLabel = main->findChild<QLabel *>("syncProgressLabel");
+            QVERIFY(progressWidget && progressBar && progressLabel);
+            QVERIFY(!progressWidget->isVisible());
+            QVERIFY(!main->m_copyActivity.showTaskbarProgressPercent());
+
+            // 通过偏好设置弹窗勾选两个开关并保存。
+            QTimer::singleShot(0, main.get(), [&]() {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                QTimer::singleShot(5000, dialog, &QDialog::reject);
+                auto *taskbarCheck = dialog->findChild<QCheckBox *>("showTaskbarSyncProgressCheck");
+                auto *statusBarCheck = dialog->findChild<QCheckBox *>("showStatusBarSyncProgressCheck");
+                QVERIFY(taskbarCheck && statusBarCheck);
+                QVERIFY(!taskbarCheck->isChecked());
+                QVERIFY(!statusBarCheck->isChecked());
+                taskbarCheck->setChecked(true);
+                statusBarCheck->setChecked(true);
+                auto *buttons = dialog->findChild<QDialogButtonBox *>("buttonBox");
+                QVERIFY(buttons);
+                buttons->button(QDialogButtonBox::Save)->click();
+            });
+            main->showPreferences();
+
+            const AppConfig persisted = ConfigManager::load(configPath());
+            QVERIFY(persisted.showTaskbarSyncProgress);
+            QVERIFY(persisted.showStatusBarSyncProgress);
+            QVERIFY(main->m_copyActivity.showTaskbarProgressPercent());
+            QVERIFY(!progressWidget->isVisible());
+
+            // 预置旧进度 100%，验证重新进入 Syncing 时自动归零，不污染平均进度。
+            main->m_hostRuntimeStates["qa"].progressPercent = 100;
+            main->handleWorkerState("qa", SyncWorker::Syncing, 50, QStringLiteral("同步中"), QStringLiteral("开始复制"), {});
+            QVERIFY(progressWidget->isVisible());
+            QCOMPARE(progressBar->value(), 0);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 0%"));
+            QCOMPARE(progressWidget->toolTip(), QStringLiteral("正在同步 1 台主机（0%）"));
+            QCOMPARE(main->m_copyActivity.progressPercent(), 0);
+
+            main->handleWorkerProgress("qa", 45, QStringLiteral("复制中 45%"));
+            QCOMPARE(progressBar->value(), 45);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 45%"));
+            QCOMPARE(progressWidget->toolTip(), QStringLiteral("正在同步 1 台主机（45%）"));
+            QCOMPARE(main->m_copyActivity.progressPercent(), 45);
+
+            // 模拟跨方案第二台主机并发同步，即使其历史进度为 100% 也应从 0% 起算。
+            main->m_hostRuntimeStates["profile2-host"].progressPercent = 100;
+            main->handleWorkerState("profile2-host", SyncWorker::Syncing, 20, QStringLiteral("同步中"), QStringLiteral("准备复制"), {});
+            QCOMPARE(progressBar->value(), 23);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 23%"));
+            QCOMPARE(progressWidget->toolTip(), QStringLiteral("正在同步 2 台主机（平均 23%）"));
+            QCOMPARE(main->m_copyActivity.progressPercent(), 23);
+
+            main->handleWorkerProgress("profile2-host", 85, QStringLiteral("复制中 85%"));
+            QCOMPARE(progressBar->value(), 65);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 65%"));
+            QCOMPARE(progressWidget->toolTip(), QStringLiteral("正在同步 2 台主机（平均 65%）"));
+            QCOMPARE(main->m_copyActivity.progressPercent(), 65);
+
+            // 第一台完成后移出集合，重算为剩余主机进度。
+            main->handleWorkerState("qa", SyncWorker::InSync, 0, QStringLiteral("已一致"), QStringLiteral("完成"), {});
+            QCOMPARE(progressBar->value(), 85);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 85%"));
+            QCOMPARE(progressWidget->toolTip(), QStringLiteral("正在同步 1 台主机（85%）"));
+            QCOMPARE(main->m_copyActivity.progressPercent(), 85);
+
+            // 运行中通过 applyPreferences 动态关闭开关，应立即隐藏状态栏进度并关闭任务栏百分比。
+            AppConfig toggledOff = main->m_config;
+            toggledOff.showTaskbarSyncProgress = false;
+            toggledOff.showStatusBarSyncProgress = false;
+            QString error;
+            QVERIFY(main->applyPreferences(toggledOff, &error));
+            QVERIFY(!progressWidget->isVisible());
+            QVERIFY(!main->m_copyActivity.showTaskbarProgressPercent());
+
+            // 运行中再次打开开关，应立即恢复显示。
+            AppConfig toggledOn = main->m_config;
+            toggledOn.showTaskbarSyncProgress = true;
+            toggledOn.showStatusBarSyncProgress = true;
+            QVERIFY(main->applyPreferences(toggledOn, &error));
+            QVERIFY(progressWidget->isVisible());
+            QCOMPARE(progressBar->value(), 85);
+            QCOMPARE(progressLabel->text(), QStringLiteral("同步 85%"));
+            QVERIFY(main->m_copyActivity.showTaskbarProgressPercent());
+            QCOMPARE(main->m_copyActivity.progressPercent(), 85);
+
+            // stopAllOperations 应立即清空复制集合并归零隐藏状态栏进度。
+            main->stopAllOperations();
+            QVERIFY(main->m_hostsCopying.isEmpty());
+            QVERIFY(!progressWidget->isVisible());
+            QCOMPARE(progressBar->value(), 0);
+            QCOMPARE(main->m_copyActivity.progressPercent(), 0);
+        }
+    }
 };
 
 int main(int argc, char *argv[])
