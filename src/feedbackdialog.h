@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QDialog>
+#include "roundedwindow.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -24,7 +24,7 @@ class QShowEvent;
 class QTreeWidget;
 class QWidget;
 
-class FeedbackDialog : public QDialog
+class FeedbackDialog : public RoundedDialog
 {
     Q_OBJECT
 public:

@@ -32,7 +32,7 @@ public:
         recording = true;
         setFocus();
         selectAll();
-        setStyleSheet("border: 2px solid palette(highlight);");
+        setStyleSheet("border: 2px solid palette(highlight); border-radius: 5px;");
         setPlaceholderText(QStringLiteral("请按组合键"));
     }
 protected:

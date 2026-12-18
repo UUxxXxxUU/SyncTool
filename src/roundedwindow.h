@@ -1,10 +1,14 @@
 #pragma once
 
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QShowEvent>
@@ -349,5 +353,45 @@ private:
         RoundedMessageBox box(icon, title, text, buttons, parent);
         if (defaultButton != NoButton && buttons.testFlag(defaultButton)) box.setDefaultButton(defaultButton);
         return static_cast<StandardButton>(box.exec());
+    }
+};
+
+class RoundedInputDialog
+{
+public:
+    static QString getText(QWidget *parent, const QString &title, const QString &label,
+                           QLineEdit::EchoMode echo = QLineEdit::Normal,
+                           const QString &text = QString(), bool *ok = nullptr)
+    {
+        RoundedDialog dialog(parent);
+        dialog.setWindowTitle(title);
+        dialog.setModal(true);
+        dialog.setMinimumWidth(360);
+
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *prompt = new QLabel(label, &dialog);
+        prompt->setWordWrap(true);
+        auto *edit = new QLineEdit(text, &dialog);
+        edit->setEchoMode(echo);
+        edit->selectAll();
+
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        if (auto *okButton = buttons->button(QDialogButtonBox::Ok)) {
+            okButton->setText(QString::fromUtf8("确定"));
+        }
+        if (auto *cancelButton = buttons->button(QDialogButtonBox::Cancel)) {
+            cancelButton->setText(QString::fromUtf8("取消"));
+        }
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+        layout->addWidget(prompt);
+        layout->addWidget(edit);
+        layout->addWidget(buttons);
+        edit->setFocus();
+
+        const bool accepted = dialog.exec() == QDialog::Accepted;
+        if (ok) *ok = accepted;
+        return accepted ? edit->text() : QString();
     }
 };

@@ -574,6 +574,9 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
         QProcess &process = transfer.process;
         process.setProcessChannelMode(QProcess::MergedChannels);
+        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+            args->flags |= CREATE_NO_WINDOW;
+        });
         QObject::connect(&process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &batchEvent, &QEventLoop::quit);
         worker->recordDiagnostic(useFastCopy ? "sync.fastcopy_start" : "sync.robocopy_start", {{"run", operationId},
             {"batch", transfer.index + 1}, {"total_batches", batches.size()}, {"engine", engine},

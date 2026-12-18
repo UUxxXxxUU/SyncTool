@@ -530,6 +530,11 @@ void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QBy
     environment.insert("RRS_DEPLOY_RUN", m_deploymentId);
     m_deployment->setProcessEnvironment(environment);
     m_deployment->setProcessChannelMode(QProcess::SeparateChannels);
+#ifdef Q_OS_WIN
+    m_deployment->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     connect(m_deployment, &QProcess::started, this, [this, payload]() {
         // 凭据仅通过子进程标准输入传递，避免出现在命令行、脚本文件或诊断日志中。
         if (m_deployment->write(payload) != payload.size()) {
@@ -655,6 +660,11 @@ void RemoteDebugger::scan()
     }
     m_ui->debuggerStatus->setText("正在检测本机安装…");
     auto *process = new QProcess(this);
+#ifdef Q_OS_WIN
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, process]() {
         showPaths(process->readAllStandardOutput());
         process->deleteLater();

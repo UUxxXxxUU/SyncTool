@@ -57,7 +57,6 @@
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2763,7 +2762,7 @@ bool MainWindow::ensureRcloneComponentAvailable(QWidget *dialogParent)
         return false;
     }
 
-    QDialog progressDialog(parentWidget);
+    RoundedDialog progressDialog(parentWidget);
     progressDialog.setWindowTitle(QStringLiteral("下载 rclone 组件"));
     progressDialog.setModal(true);
     progressDialog.resize(440, 140);
@@ -2869,6 +2868,9 @@ bool MainWindow::ensureRcloneComponentAvailable(QWidget *dialogParent)
 
 #ifdef Q_OS_WIN
     QProcess extract;
+    extract.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
     const QString extractCmd = QStringLiteral(
         "Add-Type -AssemblyName System.IO.Compression; "
         "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
@@ -3348,9 +3350,9 @@ void MainWindow::createReleaseProfile()
     collectUiToConfig();
     const QString suggested = QStringLiteral("方案 %1").arg(m_config.releaseProfiles.size() + 1);
     bool ok = false;
-    const QString name = QInputDialog::getText(this, QStringLiteral("新建同步方案"),
-                                               QStringLiteral("请输入新 Release 同步方案名称："),
-                                               QLineEdit::Normal, suggested, &ok).trimmed();
+    const QString name = RoundedInputDialog::getText(this, QStringLiteral("新建同步方案"),
+                                                     QStringLiteral("请输入新 Release 同步方案名称："),
+                                                     QLineEdit::Normal, suggested, &ok).trimmed();
     if (!ok || name.isEmpty()) return;
 
     ReleaseProfile profile;
@@ -3399,9 +3401,9 @@ void MainWindow::renameReleaseProfile()
     if (activeIdx < 0 || activeIdx >= m_config.releaseProfiles.size()) return;
     bool ok = false;
     const QString current = m_config.releaseProfiles.at(activeIdx).name;
-    const QString name = QInputDialog::getText(this, QStringLiteral("重命名同步方案"),
-                                               QStringLiteral("请输入新的方案名称："),
-                                               QLineEdit::Normal, current, &ok).trimmed();
+    const QString name = RoundedInputDialog::getText(this, QStringLiteral("重命名同步方案"),
+                                                     QStringLiteral("请输入新的方案名称："),
+                                                     QLineEdit::Normal, current, &ok).trimmed();
     if (!ok || name.isEmpty() || name == current) return;
     m_config.releaseProfiles[activeIdx].name = name;
     refreshReleaseProfilesUi();

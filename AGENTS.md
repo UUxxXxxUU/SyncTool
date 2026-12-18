@@ -14,3 +14,14 @@
 - 发布说明只能记录实际执行的验证；未运行的检查必须标为未验证，不得沿用历史版本的通过结论。
 - 默认仅对修改文件做必要基础静态检查、差异、编码/BOM、换行及空白检查；未经用户在当前任务明确要求，不运行编译、构建或全项目扫描。
 - 保留用户已有修改及函数头注释，不擅自升级/降级依赖或调整目录结构。
+
+## 界面外观与圆角规范
+
+- 所有应用窗口、子对话框、消息框和输入弹窗必须使用 `RoundedMainWindow`、`RoundedDialog`、`RoundedMessageBox` 或 `RoundedInputDialog`；禁止直接实例化裸 `QDialog`、调用 `QMessageBox::*` 或 `QInputDialog::*`（`QFileDialog` 等系统原生选择器除外）。
+- 控件视觉样式统一收口于 `resources/interface.qss`；新增或引入新控件类（如 `QTreeView`/`QTreeWidget`、`QComboBox`、`QSpinBox` 等）时，必须同步检查并补齐 `border`、`border-radius`、悬停/聚焦/禁用态及表头首尾顶角圆角，禁止通过局部 `setStyleSheet` 破坏既有圆角。
+- 对 Qt 5 Windows 顶层弹层（如 `QMenu`、`QComboBox QAbstractItemView`）优先使用简洁 1px 边框与清晰选中态，避免强行设置圆角引发黑角/系统阴影残影。
+
+## Windows 无终端黑框规范
+
+- `CMakeLists.txt`（`WIN32`）、`RemoteReleaseSync.vcxproj`（`<SubSystem>Windows</SubSystem>`）与 `RemoteReleaseSync.pro`（不启用 `console`）必须始终保持 Windows GUI 子系统，禁止改为控制台子系统导致启动时弹出黑色终端窗口。
+- Windows 下所有后台命令行 `QProcess` / `CreateProcessW`（含 `powershell.exe`、`robocopy`、`FastCopy`、`rclone`、`vswhere` 等，显式拉起的 GUI 程序如 `explorer.exe` 除外）必须显式设置 `CREATE_NO_WINDOW`，不得仅依赖 `-WindowStyle Hidden`。

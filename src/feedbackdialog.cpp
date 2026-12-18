@@ -229,7 +229,7 @@ QString FeedbackDialog::sanitizeDiagnosticsText(const QString &raw)
 }
 
 FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor)
-    : QDialog(parent)
+    : RoundedDialog(parent)
     , m_resourceMonitor(resourceMonitor)
 {
     setProperty("diagnosticsPrivate", true);
@@ -297,6 +297,7 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
     m_reports = new QTreeWidget(this);
     m_reports->setHeaderLabels({QStringLiteral("标题"), QStringLiteral("状态")});
     m_reports->setRootIsDecorated(false);
+    m_reports->setAlternatingRowColors(true);
     layout->addWidget(m_reports, 1);
     m_thread = new QPlainTextEdit(this);
     m_thread->setObjectName(QStringLiteral("feedbackConversation"));
@@ -453,7 +454,7 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
         }
     });
     connect(clear, &QPushButton::clicked, this, [this] {
-        if (m_busy || QMessageBox::question(this, QStringLiteral("清空草稿"),
+        if (m_busy || RoundedMessageBox::question(this, QStringLiteral("清空草稿"),
                 QStringLiteral("删除这份本机草稿和待传图片副本？"), QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::No) != QMessageBox::Yes) return;
         m_pending = {};
@@ -493,7 +494,7 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
 
 void FeedbackDialog::showEvent(QShowEvent *event)
 {
-    QDialog::showEvent(event);
+    RoundedDialog::showEvent(event);
     if (!m_token.isEmpty() || m_endpoint.isEmpty() || m_busy || m_showAutoActivateScheduled) return;
     if (qEnvironmentVariableIsSet("SYNC_FEEDBACK_NO_AUTO_ACTIVATE")) return;
     m_showAutoActivateScheduled = true;
@@ -850,7 +851,7 @@ void FeedbackDialog::preview(const QImage &image)
         m_status->setText(QStringLiteral("图片无法预览。"));
         return;
     }
-    QDialog window(this);
+    RoundedDialog window(this);
     window.setWindowTitle(QStringLiteral("附件预览"));
     auto *box = new QVBoxLayout(&window);
     auto *label = new QLabel(&window);

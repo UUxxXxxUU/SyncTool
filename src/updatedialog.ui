@@ -4,10 +4,10 @@
  <widget class="QDialog" name="UpdateDialog">
   <property name="geometry"><rect><x>0</x><y>0</y><width>620</width><height>560</height></rect></property>
   <property name="windowTitle"><string>发现新版本</string></property>
-  <property name="styleSheet"><string>QPushButton#releasePageButton, QPushButton#installButton { background-color: #0a7cff; color: white; border: 1px solid #0a7cff; border-radius: 4px; padding: 6px 18px; }
+  <property name="styleSheet"><string>QPushButton#releasePageButton, QPushButton#installButton { background-color: #0a7cff; color: white; border: 1px solid #0a7cff; border-radius: 5px; padding: 6px 18px; }
 QPushButton#releasePageButton:hover, QPushButton#installButton:hover { background-color: #2b8fff; }
 QPushButton#installButton:disabled { background-color: #9cc9ff; border-color: #9cc9ff; }
-QPushButton#cancelButton { background-color: white; color: #0a7cff; border: 1px solid #0a7cff; border-radius: 4px; padding: 6px 18px; }
+QPushButton#cancelButton { background-color: white; color: #0a7cff; border: 1px solid #0a7cff; border-radius: 5px; padding: 6px 18px; }
 QToolButton#sectionButton { border: none; font-weight: bold; padding: 2px 0px; }
 QProgressBar { border: none; background-color: #cfe4ff; border-radius: 3px; }
 QProgressBar::chunk { background-color: #0a7cff; border-radius: 3px; }</string></property>

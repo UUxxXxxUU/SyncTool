@@ -67,6 +67,7 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTableWidget>
+#include <QTreeWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -4623,6 +4624,86 @@ private slots:
 
         main->showMaximized();
         verifyState(QStringLiteral("maximized"));
+    }
+
+    void roundedControlsAndGuiSubsystemGuards()
+    {
+        QFile qssFile(QStringLiteral(":/interface.qss"));
+        QVERIFY(qssFile.open(QIODevice::ReadOnly));
+        const QString qss = QString::fromUtf8(qssFile.readAll());
+        QVERIFY(qss.contains(QStringLiteral("QTreeView")));
+        QVERIFY(qss.contains(QStringLiteral("QTreeView::item")));
+        QVERIFY(qss.contains(QStringLiteral("QTreeView::indicator:checked")));
+        QVERIFY(qss.contains(QStringLiteral("QComboBox, QSpinBox")));
+        QVERIFY(qss.contains(QStringLiteral("QComboBox::drop-down")));
+        QVERIFY(qss.contains(QStringLiteral("QComboBox::down-arrow")));
+        QVERIFY(qss.contains(QStringLiteral("QSpinBox::up-button")));
+        QVERIFY(qss.contains(QStringLiteral("QSpinBox::down-button")));
+        QVERIFY(qss.contains(QStringLiteral("QHeaderView::section:horizontal:first")));
+        QVERIFY(qss.contains(QStringLiteral("QHeaderView::section:horizontal:last")));
+        QVERIFY(!QPixmap(QStringLiteral(":/icons/chevron_down.png")).isNull());
+        QVERIFY(!QPixmap(QStringLiteral(":/icons/chevron_up.png")).isNull());
+
+        struct RestoreEnv {
+            bool had;
+            QByteArray val;
+            RestoreEnv()
+                : had(qEnvironmentVariableIsSet("SYNC_FEEDBACK_NO_AUTO_ACTIVATE"))
+                , val(qgetenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE"))
+            {
+                qputenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE", "1");
+            }
+            ~RestoreEnv()
+            {
+                if (had) qputenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE", val);
+                else qunsetenv("SYNC_FEEDBACK_NO_AUTO_ACTIVATE");
+            }
+        } restoreEnv;
+
+        struct RestoreOrg {
+            QString name = QCoreApplication::organizationName();
+            ~RestoreOrg() { QCoreApplication::setOrganizationName(name); }
+        } restoreOrg;
+        QCoreApplication::setOrganizationName(
+            QStringLiteral("SyncToolFeedbackRounded-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+
+        FeedbackDialog feedback;
+        QVERIFY(feedback.property("roundedWindow").toBool());
+        QVERIFY(feedback.windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(feedback.testAttribute(Qt::WA_TranslucentBackground));
+        QVERIFY(feedback.findChild<QWidget *>("roundedTitleBar") != nullptr);
+        auto *reports = feedback.findChild<QTreeWidget *>();
+        auto *typeCombo = feedback.findChild<QComboBox *>();
+        QVERIFY(reports != nullptr);
+        QVERIFY(reports->alternatingRowColors());
+        QVERIFY(typeCombo != nullptr);
+        feedback.show();
+        QTest::qWait(50);
+        QCOMPARE(feedback.grab().toImage().pixelColor(0, 0).alpha(), 0);
+        feedback.hide();
+        QSettings().remove(QStringLiteral("feedback"));
+
+        const QDir repoRoot(QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath(QStringLiteral("..")));
+        if (repoRoot.exists(QStringLiteral("CMakeLists.txt"))) {
+            auto readText = [&](const QString &relPath) {
+                QFile file(repoRoot.filePath(relPath));
+                return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+            };
+            const QString cmakeText = readText(QStringLiteral("CMakeLists.txt"));
+            QVERIFY(cmakeText.contains(QStringLiteral("add_executable(RemoteReleaseSync WIN32")));
+            const QString vcxprojText = readText(QStringLiteral("RemoteReleaseSync.vcxproj"));
+            QVERIFY(vcxprojText.contains(QStringLiteral("<SubSystem>Windows</SubSystem>")));
+            QVERIFY(!vcxprojText.contains(QStringLiteral("<SubSystem>Console</SubSystem>")));
+            const QString proText = readText(QStringLiteral("RemoteReleaseSync.pro"));
+            QVERIFY(!proText.contains(QRegularExpression(QStringLiteral(R"(CONFIG\s*\+=\s*[^\r\n]*\bconsole\b)"))));
+
+            const QString feedbackCpp = readText(QStringLiteral("src/feedbackdialog.cpp"));
+            QVERIFY(!feedbackCpp.contains(QStringLiteral("QMessageBox::question(")));
+            QVERIFY(!feedbackCpp.contains(QStringLiteral("QDialog window(")));
+            const QString mainWindowCpp = readText(QStringLiteral("src/mainwindow.cpp"));
+            QVERIFY(!mainWindowCpp.contains(QStringLiteral("QInputDialog::getText(")));
+            QVERIFY(!mainWindowCpp.contains(QStringLiteral("QDialog progressDialog(")));
+        }
     }
 };
 
