@@ -1,5 +1,6 @@
 QMainWindow, QDialog, QWidget#settingsContent, QScrollArea#settingsScroll,
-QWidget#debuggerContent, QScrollArea#debuggerScroll {
+QWidget#debuggerContent, QScrollArea#debuggerScroll,
+QWidget#vsDebugBody, QScrollArea#vsDebugScroll {
     background-color: #f1f5fa;
     color: #172b42;
 }
@@ -185,24 +186,68 @@ QPushButton:focus, QToolButton#showPasswordButton:focus {
     border-color: #0966bf;
 }
 
-QPushButton#syncButton, QPushButton#applyExclusionsButton, QPushButton#downloadDebuggerButton {
+QScrollArea#vsDebugScroll {
+    border: none;
+    border-radius: 6px;
+}
+
+QWidget#vsHostSummary {
+    background-color: #e3f0ff;
+    border: 1px solid #b5d3f5;
+    border-radius: 8px;
+}
+
+QWidget#vsHostSummary QLineEdit {
+    background-color: transparent;
+    border: none;
+    padding: 2px 4px;
+    color: #34577c;
+}
+
+QWidget#vsHostSummary QLineEdit#vsHostName {
+    font-size: 16px;
+    font-weight: bold;
+    color: #124c88;
+}
+
+QLabel#vsKeyLabel, QComboBox#vsSolution:enabled, QComboBox#vsProject:enabled, QLineEdit#vsServer {
+    font-weight: bold;
+    color: #154e86;
+}
+
+QLabel#vsMatched {
+    color: #14663d;
+    font-weight: bold;
+}
+
+QLabel#vsWarning {
+    color: #994509;
+}
+
+QPushButton#vsApplyButton {
+    min-width: 68px;
+    font-weight: bold;
+}
+
+QPushButton#syncButton, QPushButton#applyExclusionsButton, QPushButton#downloadDebuggerButton,
+QPushButton#vsApplyButton {
     background-color: #1865b3;
     border-color: #1865b3;
     color: #ffffff;
 }
 
 QPushButton#syncButton:hover, QPushButton#applyExclusionsButton:hover,
-QPushButton#downloadDebuggerButton:hover {
+QPushButton#downloadDebuggerButton:hover, QPushButton#vsApplyButton:hover {
     background-color: #104e8d;
 }
 
 QPushButton#syncButton:focus, QPushButton#applyExclusionsButton:focus,
-QPushButton#downloadDebuggerButton:focus {
+QPushButton#downloadDebuggerButton:focus, QPushButton#vsApplyButton:focus {
     border-color: #081d33;
 }
 
 QPushButton:disabled, QPushButton#syncButton:disabled, QPushButton#applyExclusionsButton:disabled,
-QPushButton#downloadDebuggerButton:disabled {
+QPushButton#downloadDebuggerButton:disabled, QPushButton#vsApplyButton:disabled {
     background-color: #edf1f6;
     color: #60728a;
     border-color: #d6e0eb;

@@ -6,6 +6,7 @@
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
 #include "remotedebugger.h"
+#include "vsdebugdialog.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
 #include "networkresources.h"
@@ -4129,10 +4130,22 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
 
     QMenu menu(this);
     QAction *copyHostNameAction = menu.addAction("复制主机名");
+#ifdef Q_OS_WIN
+    const HostEntry host = m_config.hosts.at(row);
+    QAction *debugAction = menu.addAction("设置 VS 远程调试…");
+#endif
     QAction *selectedAction = menu.exec(m_hostTable->viewport()->mapToGlobal(position));
     if (selectedAction == copyHostNameAction) {
         copyHostNameFromRow(row);
     }
+#ifdef Q_OS_WIN
+    if (selectedAction == debugAction) {
+        VsDebugDialog dialog(this, host.name, host.sharePath, hostNameFromSharePath(host.sharePath),
+                             m_releaseDirEdit->currentText());
+        if (dialog.exec() == QDialog::Accepted)
+            statusBar()->showMessage("已保存并核对 VS 远程调试设置", 4000);
+    }
+#endif
 }
 
 void MainWindow::copyHostNameFromRow(int row)
