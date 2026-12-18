@@ -89,9 +89,6 @@ public:
         m_hoverLabel->setObjectName("resourceGraphHoverValue");
         m_hoverLabel->setTextFormat(Qt::PlainText);
         m_hoverLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-        m_hoverLabel->setStyleSheet(QStringLiteral(
-            "QLabel {color: #24354b; background: #ffffff; border: 1px solid #b8c9de; "
-            "border-radius: 4px; padding: 4px 6px;}"));
         m_hoverLabel->hide();
         if (metric == Metric::Cpu) {
             setObjectName("resourceCpuGraph");
@@ -162,7 +159,7 @@ protected:
                 : (i == 0 ? QStringLiteral("%1 秒前").arg(secondsAgo) : QString::number(secondsAgo));
             const int width = metrics.horizontalAdvance(label);
             const double labelX = qBound(m_plot.left(), x - width / 2.0, qMax(m_plot.left(), m_plot.right() - width));
-            painter.setPen(QColor("#46566c"));
+            painter.setPen(palette().color(QPalette::WindowText));
             painter.drawText(QPointF(labelX, m_plot.bottom() + metrics.ascent() + 5), label);
         }
         for (int i = 0; i <= yDivisions; ++i) {
@@ -171,7 +168,7 @@ protected:
                 painter.setPen(QColor("#e0e8f2"));
                 painter.drawLine(QPointF(m_plot.left(), y), QPointF(m_plot.right(), y));
             }
-            painter.setPen(QColor("#46566c"));
+            painter.setPen(palette().color(QPalette::WindowText));
             painter.drawText(QPointF(m_plot.right() + 7, y + (metrics.ascent() - metrics.descent()) / 2.0),
                              axisLabel(maximum * i / yDivisions, unit));
         }
@@ -433,9 +430,11 @@ public:
         m_memoryGraph = new ResourceGraph(m_history, ResourceGraph::Metric::WorkingSet, body);
         layout->addWidget(m_memoryGraph, 1);
 
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
         auto *legend = new QLabel(QStringLiteral(
             "<span style='color:#225ec4'>● SyncTool</span>"
-            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 复制进程合计</span>"), body);
+            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 复制进程合计</span>")
+            .replace("#225ec4", dark ? "#89baff" : "#225ec4").replace("#087b69", dark ? "#5edfc6" : "#087b69"), body);
         layout->addWidget(legend);
         addSectionTitle(layout, QStringLiteral("程序内 HTTP 收发速率"));
         m_httpSummary = new QLabel(body);
@@ -458,7 +457,8 @@ public:
         layout->addWidget(m_networkGraph, 1);
         layout->addWidget(new QLabel(QStringLiteral(
             "<span style='color:#225ec4'>● 接收</span>"
-            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 发送</span>"), body));
+            "&nbsp;&nbsp;&nbsp;<span style='color:#087b69'>● 发送</span>")
+            .replace("#225ec4", dark ? "#89baff" : "#225ec4").replace("#087b69", dark ? "#5edfc6" : "#087b69"), body));
 
         addSectionTitle(layout, QStringLiteral("远端链路诊断（SMB）"));
         m_remoteSummary = new QLabel(body);

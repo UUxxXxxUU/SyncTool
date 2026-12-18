@@ -1,0 +1,19 @@
+/* Adapted from GTRONICK/QSS MaterialDark.qss by Jaime A. Quiroga P. (MIT)
+   https://github.com/GTRONICK/QSS/blob/36a3bb9120590d7943cd974f6895f43b820db76e/MaterialDark.qss
+   Keep SyncTool's control sizes, focus rings and rounded corners. */
+QPushButton {
+    border-top-color: transparent;
+    border-right-color: transparent;
+    border-left-color: transparent;
+    border-bottom-color: transparent;
+    color: #a9b7c6;
+    background-color: #1e1d23;
+}
+QPushButton:hover {
+    border-top-color: transparent;
+    border-right-color: transparent;
+    border-left-color: transparent;
+    border-bottom-color: #37efba;
+    color: #FFFFFF;
+    background-color: #1e1d23;
+}

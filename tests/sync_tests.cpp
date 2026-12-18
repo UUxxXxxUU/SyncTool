@@ -1,6 +1,7 @@
 ﻿#pragma execution_character_set("utf-8")
 #include "configmanager.h"
 #include "appearance.h"
+#include "themes.h"
 #include "diagnostics.h"
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
@@ -1467,6 +1468,105 @@ private slots:
         sample.interfaces.append({QStringLiteral("Wi-Fi"), 0, 0});
         QCOMPARE(formatNetworkLink(sample.interfaces.last()), QStringLiteral("Wi-Fi · 链路速率未知"));
         QCOMPARE(sample.referenceBytesPerSecond(), 0.0);
+    }
+
+    void themePreviewAndRestore()
+    {
+        const QString dir = root() + "/主题 目录";
+        const QString classic = qApp->styleSheet();
+        auto main = window();
+        main->show();
+        QApplication::processEvents();
+        QVERIFY(main->findChild<QAction *>("themesAction"));
+        auto refresh = [&]() { main->refreshTheme(); };
+        bool visited = false;
+        QTimer::singleShot(0, main.get(), [&]() {
+            auto *dialog = main->findChild<QDialog *>("themeDialog");
+            QVERIFY(dialog);
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+            const QStringList ids{"classic", "Aqua", "Ubuntu", "ElegantDark", "MaterialDark"};
+            const QStringList windows{"#f1f5fa", "#ececec", "#f0f0f0", "#414141", "#1e1d23"};
+            for (int i = 0; i < ids.size(); ++i) {
+                auto *button = dialog->findChild<QPushButton *>("theme_" + ids[i]);
+                QVERIFY(button);
+                button->click();
+                QVERIFY(button->isChecked());
+                QCOMPARE(main->palette().color(QPalette::Window), QColor(windows[i]));
+                const bool dark = i >= 3;
+                QCOMPARE(main->m_linkLimitedColor, QColor(dark ? "#ffca74" : "#a44b00"));
+                auto *cell = main->m_hostTable->item(0, 8);
+                QVERIFY(cell);
+                QCOMPARE(cell->foreground().color(), QColor(dark ? "#becad5" : "#53677e"));
+                const auto shot = main->grab();
+                QCOMPARE(shot.toImage().pixelColor(0, 0).alpha(), 0);
+                const auto out = qEnvironmentVariable("SYNC_THEME_SCREENSHOTS");
+                if (!out.isEmpty()) {
+                    QVERIFY(shot.save(out + "/" + ids[i] + ".png"));
+                    QVERIFY(dialog->grab().save(out + "/" + ids[i] + "-dialog.png"));
+                }
+            }
+            visited = true;
+        });
+        Themes::choose(main.get(), dir, refresh);
+        QCOMPARE(qApp->styleSheet(), classic);
+        QVERIFY(visited);
+        QVERIFY(!QFile::exists(dir + "/selected.txt"));
+        QTimer::singleShot(0, main.get(), [&]() {
+            auto *dialog = main->findChild<QDialog *>("themeDialog");
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+            dialog->findChild<QPushButton *>("theme_Ubuntu")->click();
+            dialog->findChild<QPushButton *>("applyTheme")->click();
+        });
+        Themes::choose(main.get(), dir, refresh);
+        const auto saved = readFile(dir + "/selected.txt");
+        Themes::restore(dir, false);
+        const auto restored = main->palette().color(QPalette::Window);
+        Themes::restore(dir, true);
+        QCOMPARE(saved, QByteArray("Ubuntu"));
+        QCOMPARE(restored, QColor("#f0f0f0"));
+        QCOMPARE(qApp->styleSheet(), classic);
+        QCOMPARE(readFile(dir + "/selected.txt"), QByteArray("classic"));
+    }
+
+    void themeCustomFiles()
+    {
+        const QString dir = root() + "/主题 目录";
+        const QString selected = dir + "/selected.txt";
+        const QString classic = qApp->styleSheet();
+        const QString name = "灰 色/theme.qss";
+        QVERIFY(writeFile(dir + "/测试.QSS", "QLabel { color: #123456; }"));
+        QVERIFY(writeFile(dir + "/" + name, "QLabel { image: url('图 片.png'); }"));
+        QVERIFY(QFile::copy(":/icons/app_16.png", dir + "/灰 色/图 片.png"));
+        QVERIFY(writeFile(dir + "/ignored.txt"));
+        auto main = window();
+        bool checked = false;
+        QTimer::singleShot(0, main.get(), [&]() {
+            auto *dialog = main->findChild<QDialog *>("themeDialog");
+            QVERIFY(dialog);
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+            auto *list = dialog->findChild<QComboBox *>("customThemes");
+            QVERIFY(list);
+            QCOMPARE(list->count(), 3);
+            QVERIFY(list->findData(name) > 0);
+            list->activated(list->findData("测试.QSS"));
+            QVERIFY(qApp->styleSheet().contains("#123456"));
+            list->activated(list->findData(name));
+            QVERIFY(qApp->styleSheet().contains(dir + "/灰 色/图 片.png"));
+            checked = true;
+        });
+        Themes::choose(main.get(), dir, []() {});
+        QCOMPARE(qApp->styleSheet(), classic);
+        QVERIFY(checked);
+        QVERIFY(QFile::remove(dir + "/" + name));
+        QVERIFY(writeFile(dir + "/broken.qss", "QLabel { color: red;"));
+        QVERIFY(writeFile(dir + "/network.qss", "QLabel { image: url(//server/share/p.png); }"));
+        QVERIFY(writeFile(dir + "/invalid.qss", QByteArray(5, char(0xff))));
+        for (const auto &bad : QStringList{name, "broken.qss", "network.qss", "invalid.qss", "../other.qss"}) {
+            QVERIFY(writeFile(selected, bad.toUtf8()));
+            Themes::restore(dir, false);
+            QCOMPARE(qApp->styleSheet(), classic);
+            QCOMPARE(readFile(selected), QByteArray("classic"));
+        }
     }
 
     void remoteLinkRenderedColors()
@@ -5375,18 +5475,26 @@ private slots:
         feedback.hide();
         QSettings().remove(QStringLiteral("feedback"));
 
-        const QDir repoRoot(QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath(QStringLiteral("..")));
-        if (repoRoot.exists(QStringLiteral("CMakeLists.txt"))) {
+        {
+            // 只在测试程序中嵌入本次构建的输入，避免依赖测试机的源码路径和读取权限。
+            const QDir repoRoot(":/project-checks");
             auto readText = [&](const QString &relPath) {
                 QFile file(repoRoot.filePath(relPath));
-                return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+                if (!file.open(QIODevice::ReadOnly)) {
+                    qWarning() << file.fileName() << file.errorString();
+                    return QString();
+                }
+                return QString::fromUtf8(file.readAll());
             };
             const QString cmakeText = readText(QStringLiteral("CMakeLists.txt"));
+            QVERIFY(cmakeText.contains("src/themes.cpp"));
             QVERIFY(cmakeText.contains(QStringLiteral("add_executable(RemoteReleaseSync WIN32")));
             const QString vcxprojText = readText(QStringLiteral("RemoteReleaseSync.vcxproj"));
+            QVERIFY(vcxprojText.contains("src\\themes.cpp"));
             QVERIFY(vcxprojText.contains(QStringLiteral("<SubSystem>Windows</SubSystem>")));
             QVERIFY(!vcxprojText.contains(QStringLiteral("<SubSystem>Console</SubSystem>")));
             const QString proText = readText(QStringLiteral("RemoteReleaseSync.pro"));
+            QVERIFY(proText.contains("src/themes.cpp"));
             QVERIFY(!proText.contains(QRegularExpression(QStringLiteral(R"(CONFIG\s*\+=\s*[^\r\n]*\bconsole\b)"))));
 
             const QString feedbackCpp = readText(QStringLiteral("src/feedbackdialog.cpp"));

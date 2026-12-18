@@ -1,6 +1,7 @@
 ﻿#pragma execution_character_set("utf-8")
 #include "mainwindow.h"
 #include "appearance.h"
+#include "themes.h"
 #include "diagnostics.h"
 
 #include <QApplication>
@@ -46,6 +47,8 @@ int main(int argc, char *argv[])
     Q_UNUSED(runningMutex);
 #endif
 
+    Themes::restore(Themes::directory(), !startupLaunch &&
+                    QApplication::queryKeyboardModifiers().testFlag(Qt::ShiftModifier));
     Diagnostics::start();
     int result = 0;
     {

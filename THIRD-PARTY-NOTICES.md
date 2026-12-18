@@ -12,8 +12,35 @@ SyncTool 主程序使用木兰宽松许可证第 2 版，见 [LICENSE](LICENSE)�
 | spdlog 1.15.3 与 fmt 11.2.0 | 日志及格式化。 | 见 [spdlog 许可](third_party/spdlog/LICENSE) 和 [fmt 许可](third_party/spdlog/include/spdlog/fmt/bundled/fmt.license.rst)，均随包提供。 |
 | Qt-FramelessWindow | 无边框窗口。 | [MIT](third_party/qt-frameless-window/LICENSE)。[上游固定提交](https://github.com/winsoft666/Qt-FramelessWindow/tree/326a15011a87d776a4a40f4bb395b62b15dd1e22)及本地调整见 [组件说明](third_party/qt-frameless-window/README.md)。 |
 | rclone 1.76.0 | 可选复制引擎，通过独立的 `Rclone/rclone.exe` 调用。 | [MIT](https://github.com/rclone/rclone/blob/v1.76.0/COPYING)。发行包提供对应源码 `rclone-1.76.0-source.zip`、Go 与实际构建依赖的许可和声明 `rclone-dependency-notices.zip`，以及构建信息 `build-info.txt`。 |
+| GTRONICK/QSS | Aqua、Material Dark、Elegant Dark、Ubuntu 主题的适配样式。 | [固定提交](https://github.com/GTRONICK/QSS/tree/36a3bb9120590d7943cd974f6895f43b820db76e)，MIT 许可全文见下文。 |
 
 Microsoft Visual C++ v142 运行库依据 Microsoft 的再分发许可提供。
+
+## GTRONICK/QSS
+
+```text
+MIT License
+
+Copyright (c) 2018 Jaime Quiroga
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 重建 FastCopy
 

@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/project-checks">
+        <file alias="CMakeLists.txt">../CMakeLists.txt</file>
+        <file alias="RemoteReleaseSync.vcxproj">../RemoteReleaseSync.vcxproj</file>
+        <file alias="RemoteReleaseSync.pro">../RemoteReleaseSync.pro</file>
+        <file alias="src/feedbackdialog.cpp">../src/feedbackdialog.cpp</file>
+        <file alias="src/mainwindow.cpp">../src/mainwindow.cpp</file>
+    </qresource>
+</RCC>

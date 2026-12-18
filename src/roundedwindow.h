@@ -144,7 +144,8 @@ protected:
         T::changeEvent(event);
         if (event->type() == QEvent::WindowStateChange) this->m_Direction = Base::Direction::NONE;
         if (event->type() == QEvent::WindowStateChange || event->type() == QEvent::WindowTitleChange
-            || event->type() == QEvent::WindowIconChange || event->type() == QEvent::FontChange) {
+            || event->type() == QEvent::WindowIconChange || event->type() == QEvent::FontChange
+            || event->type() == QEvent::PaletteChange) {
             updateFrame();
         }
 #ifdef Q_OS_WIN
@@ -161,8 +162,9 @@ protected:
         painter.fillRect(this->rect(), Qt::transparent);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QColor("#c4d3e5"));
-        painter.setBrush(QColor("#f1f5fa"));
+        const QColor surface = this->palette().color(QPalette::Window);
+        painter.setPen(surface.lightness() < 128 ? QColor("#616976") : QColor("#c4d3e5"));
+        painter.setBrush(surface);
         const qreal radius = this->isMaximized() || this->isFullScreen() ? 0.0 : 8.0;
         painter.drawRoundedRect(QRectF(this->rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
     }
@@ -266,6 +268,18 @@ private:
         return button;
     }
 
+    QIcon frameIcon(QStyle::StandardPixmap type) const
+    {
+        const auto icon = this->style()->standardIcon(type);
+        if (this->palette().color(QPalette::Window).lightness() >= 128) return icon;
+        auto pixmap = icon.pixmap(16, 16);
+        QPainter painter(&pixmap);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(pixmap.rect(), QColor("#edf2f8"));
+        painter.end();
+        return QIcon(pixmap);
+    }
+
     void updateFrame()
     {
         if (!m_close || m_updatingFrame) return;
@@ -287,7 +301,9 @@ private:
         m_minimize->setVisible(flags.testFlag(Qt::WindowMinimizeButtonHint));
         m_maximize->setVisible(resizable && flags.testFlag(Qt::WindowMaximizeButtonHint));
         m_close->setVisible(flags.testFlag(Qt::WindowCloseButtonHint));
-        m_maximize->setIcon(this->style()->standardIcon(maximized ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton));
+        m_minimize->setIcon(frameIcon(QStyle::SP_TitleBarMinButton));
+        m_close->setIcon(frameIcon(QStyle::SP_TitleBarCloseButton));
+        m_maximize->setIcon(frameIcon(maximized ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton));
         const QString maximizeText = maximized ? QString::fromUtf8("还原") : QString::fromUtf8("最大化");
         m_maximize->setToolTip(maximizeText);
         m_maximize->setAccessibleName(maximizeText);

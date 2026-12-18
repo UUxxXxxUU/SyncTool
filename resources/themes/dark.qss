@@ -1,0 +1,30 @@
+MainWindow {
+    qproperty-linkFastColor: #68e7aa;
+    qproperty-linkLimitedColor: #ffca74;
+    qproperty-linkSlowColor: #ff9097;
+    qproperty-linkUnknownColor: #becad5;
+}
+FeedbackDialog {
+    qproperty-userLabelColor: #87c4ff;
+    qproperty-aiLabelColor: #dcb2ff;
+    qproperty-maintainerLabelColor: #68e7aa;
+}
+QLabel#vsMatched { color: #68e7aa; }
+QLabel#vsWarning { color: #ffca74; }
+QWidget#roundedTitleBar QToolButton#roundedCloseButton:hover { background-color: #9e3542; }
+QLabel#dumpCount { background-color: #485060; color: #f3f5fa; }
+QLabel#dumpCount[tone="history"] { background-color: #704018; color: #ffe0ac; }
+QLabel#dumpCount[tone="recent"] { background-color: #bd253a; color: white; }
+QToolButton#showPasswordButton:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: #465367;
+}
+QLabel#resourceGraphHoverValue { color: #24354b; }
+QScrollBar { background: #262830; border: none; }
+QScrollBar:vertical { width: 13px; }
+QScrollBar:horizontal { height: 13px; }
+QScrollBar::handle { background: #697482; border-radius: 5px; margin: 1px; }
+QScrollBar::handle:vertical { min-height: 24px; }
+QScrollBar::handle:horizontal { min-width: 24px; }
+QScrollBar::handle:hover { background: #9dabbc; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }

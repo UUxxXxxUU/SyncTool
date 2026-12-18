@@ -1,6 +1,13 @@
 <RCC>
     <qresource prefix="/">
         <file>interface.qss</file>
+        <file>themes/LICENSE</file>
+        <file>themes/base.qss</file>
+        <file>themes/dark.qss</file>
+        <file>themes/Aqua.qss</file>
+        <file>themes/MaterialDark.qss</file>
+        <file>themes/ElegantDark.qss</file>
+        <file>themes/Ubuntu.qss</file>
         <file>exclusions-example.html</file>
         <file>hostname-help.html</file>
         <file>feature-guide.html</file>

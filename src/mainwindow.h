@@ -141,6 +141,7 @@ private:
     void applyShortcuts();
     bool applyPreferences(const AppConfig &preferences, QString *errorMessage);
     void updateSettingsSummary();
+    void refreshTheme();
     void showUsageTips();
     void showFeatureGuide(bool interactive);
     void maybeShowFeatureGuide();

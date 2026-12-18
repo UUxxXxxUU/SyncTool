@@ -32,6 +32,7 @@ add_executable(RemoteReleaseSync WIN32
     src/remotedebugger.ui
     src/main.cpp
     src/mainwindow.cpp
+    src/themes.cpp src/themes.h
     src/shortcutmanager.cpp src/shortcutmanager.h
     src/mainwindow.h
     src/synccompletiontoast.cpp
@@ -79,6 +80,7 @@ if (SYNC_BUILD_TESTS)
     enable_testing()
     find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
     add_executable(SyncToolTests
+        tests/project-checks.qrc
         tests/sync_tests.cpp
         src/configmanager.cpp src/configmanager.h src/appconfig.h src/appearance.h
         src/diagnostics.cpp src/diagnostics.h
@@ -88,6 +90,7 @@ if (SYNC_BUILD_TESTS)
         src/syncplan.cpp src/syncplan.h
         src/syncworker.cpp src/syncworker.h
         src/mainwindow.cpp src/mainwindow.h
+        src/themes.cpp src/themes.h
         src/syncactivityindicator.cpp src/syncactivityindicator.h
         src/processresources.cpp src/processresources.h
         src/resourceusagedialog.cpp src/resourceusagedialog.h

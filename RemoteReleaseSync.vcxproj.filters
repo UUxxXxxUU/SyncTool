@@ -40,6 +40,7 @@
     <ClCompile Include="src\main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\themes.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\mainwindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -56,6 +57,7 @@
     <ClInclude Include="src\appearance.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\themes.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\roundedwindow.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\downloadprogress.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="src\feedbackdialog.h"><Filter>Header Files</Filter></QtMoc>

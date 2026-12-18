@@ -13,6 +13,7 @@ SOURCES += \
     src/networkhostdialog.cpp \
     src/main.cpp \
     src/mainwindow.cpp \
+    src/themes.cpp \
     src/feedbackdialog.cpp \
     src/shortcutmanager.cpp \
     src/synccompletiontoast.cpp \
@@ -34,6 +35,7 @@ HEADERS += \
     src/remotedebugger.h \
     src/networkhostdialog.h \
     src/mainwindow.h \
+    src/themes.h \
     src/feedbackdialog.h \
     src/shortcutmanager.h \
     src/synccompletiontoast.h \

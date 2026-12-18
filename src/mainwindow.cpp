@@ -1,5 +1,6 @@
 ﻿#pragma execution_character_set("utf-8")
 #include "mainwindow.h"
+#include "themes.h"
 
 #include "configmanager.h"
 #include "diagnostics.h"
@@ -1167,6 +1168,12 @@ void MainWindow::setupUi()
     connect(m_ui->usageTipsAction, &QAction::triggered, this, &MainWindow::showUsageTips);
     connect(m_ui->featureGuideAction, &QAction::triggered, this, [this]() { showFeatureGuide(true); });
     connect(m_ui->preferencesAction, &QAction::triggered, this, &MainWindow::showPreferences);
+    auto *themes = new QAction("外观与主题…", this);
+    themes->setObjectName("themesAction");
+    m_ui->settingsMenu->insertAction(m_ui->saveConfigAction, themes);
+    connect(themes, &QAction::triggered, this, [this]() {
+        Themes::choose(this, Themes::directory(), [this]() { refreshTheme(); });
+    });
     connect(m_ui->checkUpdatesAction, &QAction::triggered, this, &MainWindow::checkForUpdates);
     auto *feedbackAction = m_ui->helpMenu->addAction(QStringLiteral("反馈问题 / 提需求"));
     feedbackAction->setObjectName(QStringLiteral("feedbackCenterAction"));
@@ -1340,6 +1347,13 @@ void MainWindow::showRemoteDebugger()
     m_remoteDebugger->activateWindow();
 }
 
+void MainWindow::refreshTheme()
+{
+    refreshHostLinks();
+    updateSettingsSummary();
+    setPasswordVisible(m_hostPasswordEdit->echoMode() == QLineEdit::Normal);
+}
+
 void MainWindow::setPasswordVisible(bool visible)
 {
     if (m_hostPasswordEdit->echoMode() != (visible ? QLineEdit::Normal : QLineEdit::Password))
@@ -1349,7 +1363,8 @@ void MainWindow::setPasswordVisible(bool visible)
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(m_ui->showPasswordButton->palette().color(QPalette::ButtonText), 3.0));
+    const auto buttonText = m_ui->showPasswordButton->palette().color(QPalette::ButtonText);
+    painter.setPen(QPen(palette().color(QPalette::Window).lightness() < 128 ? QColor("#edf2f8") : buttonText, 3.0));
     QPainterPath outline;
     outline.moveTo(5, 24);
     outline.cubicTo(15, 8, 33, 8, 43, 24);
@@ -1711,7 +1726,8 @@ void MainWindow::updateSettingsSummary()
     const QString summary = QString("自动同步：%1 · 扫描间隔：%2 秒")
         .arg(m_config.autoSync ? "开启" : "关闭").arg(m_config.scanIntervalSeconds);
     m_ui->settingsSummaryLabel->setText(
-        QString("<a href=\"preferences\" style=\"color: #52606d; text-decoration: none;\">%1</a>").arg(summary));
+        QString("<a href=\"preferences\" style=\"color: %1; text-decoration: none;\">%2</a>")
+            .arg(palette().color(QPalette::Window).lightness() < 128 ? "#bfcddd" : "#52606d", summary));
 }
 
 void MainWindow::refreshRuleTable()
@@ -2229,7 +2245,7 @@ void MainWindow::showAvailableUpdate()
         summaryLabel->setWordWrap(true);
         summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         if (!sections.isEmpty()) {
-            summaryLabel->setStyleSheet("color: #4a5561;");
+            summaryLabel->setProperty("role", "muted");
         }
         notesLayout->addWidget(summaryLabel);
     }
@@ -4579,6 +4595,7 @@ void MainWindow::updateHostRow(int row,
     const QColor color = colorForState(state, mismatchPercent);
     if (QTableWidgetItem *status = m_hostTable->item(row, 5)) {
         status->setBackground(color);
+        status->setForeground(QColor("#172b42"));
         status->setText(statusText);
         status->setToolTip(statusText);
     }
@@ -4600,7 +4617,7 @@ void MainWindow::updateHostRow(int row,
         if (widgets.progressBar->value() != progressPercent) {
             widgets.progressBar->setValue(progressPercent);
         }
-        const QString progressStyle = QString("QProgressBar { text-align: center; } QProgressBar::chunk { background-color: %1; }")
+        const QString progressStyle = QString("QProgressBar { text-align: center; color: #213852; background-color: #f5f8fc; } QProgressBar::chunk { background-color: %1; }")
                                           .arg(color.darker(110).name());
         if (widgets.progressBar->styleSheet() != progressStyle) {
             widgets.progressBar->setStyleSheet(progressStyle);

@@ -19,7 +19,6 @@ FeedbackDialog {
 }
 
 QWidget[roundedWindow="true"] {
-    background-color: transparent;
     border: none;
 }
 
@@ -260,7 +259,7 @@ QPushButton#vsApplyButton {
 }
 
 QPushButton#syncButton, QPushButton#applyExclusionsButton, QPushButton#downloadDebuggerButton,
-QPushButton#vsApplyButton {
+QPushButton#vsApplyButton, QPushButton#applyTheme {
     background-color: #1865b3;
     border-color: #1865b3;
     color: #ffffff;
@@ -548,4 +547,27 @@ QLabel[role="muted"] {
 QLabel[role="sectionTitle"] {
     color: #213852;
     font-weight: bold;
+}
+
+QPushButton[themeCard="true"] {
+    min-height: 48px;
+    padding: 4px 8px;
+    border: 2px solid #d4dfed;
+    border-radius: 7px;
+}
+QPushButton[themeCard="true"]:checked, QPushButton[themeCard="true"]:focus {
+    border-color: #0966bf;
+    background-color: #dcecff;
+    color: #13477b;
+    font-weight: bold;
+}
+QPushButton[themeCard="true"]:hover {
+    border-color: #7fa9d6;
+}
+QLabel#resourceGraphHoverValue {
+    color: #24354b;
+    background: #ffffff;
+    border: 1px solid #b8c9de;
+    border-radius: 4px;
+    padding: 4px 6px;
 }
