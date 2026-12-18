@@ -133,7 +133,15 @@ void SyncActivityIndicator::setWindow(QWidget *window)
 
 void SyncActivityIndicator::setTrayIcon(QSystemTrayIcon *trayIcon)
 {
+    if (m_trayIcon == trayIcon) return;
+    if (m_trayIcon && m_active) {
+        m_trayIcon->setIcon(m_baseIcon);
+        m_trayIcon->setToolTip(m_baseTrayToolTip);
+    }
     m_trayIcon = trayIcon;
+    m_baseTrayToolTip = trayIcon ? trayIcon->toolTip() : QString();
+    m_lastTrayPercent = -1;
+    if (m_active) refreshTrayProgress();
 }
 
 void SyncActivityIndicator::setBaseIcon(const QIcon &icon)
@@ -171,6 +179,7 @@ void SyncActivityIndicator::setShowTaskbarProgressPercent(bool show)
         return;
     }
     m_showTaskbarProgressPercent = show;
+    refreshTrayProgress();
     refreshTaskbarProgress();
 }
 
@@ -187,6 +196,7 @@ void SyncActivityIndicator::setProgressPercent(int percent)
     }
     m_progressPercent = clamped;
     if (m_active && m_showTaskbarProgressPercent) {
+        refreshTrayProgress();
         refreshTaskbarProgress();
     }
 }
@@ -205,6 +215,7 @@ void SyncActivityIndicator::updateProgressState(bool active, int percent, bool s
         if (m_active && m_timer != nullptr && !m_timer->isActive()) {
             m_timer->start();
         }
+        refreshTrayProgress();
         refreshTaskbarProgress();
         return;
     }
@@ -216,6 +227,7 @@ void SyncActivityIndicator::updateProgressState(bool active, int percent, bool s
         }
         m_frameIndex = 0;
         applyFrame();
+        refreshTrayProgress();
         refreshTaskbarProgress();
         if (m_timer != nullptr) {
             m_timer->start();
@@ -234,6 +246,7 @@ void SyncActivityIndicator::updateProgressState(bool active, int percent, bool s
             m_trayIcon->setIcon(m_baseIcon);
         }
     }
+    refreshTrayProgress();
     refreshTaskbarProgress();
 }
 
@@ -312,9 +325,29 @@ void SyncActivityIndicator::applyFrame()
     if (m_window != nullptr) {
         m_window->setWindowIcon(frame);
     }
-    if (m_trayIcon != nullptr) {
+    if (m_trayIcon != nullptr && !m_showTaskbarProgressPercent) {
         m_trayIcon->setIcon(frame);
     }
+}
+
+void SyncActivityIndicator::refreshTrayProgress()
+{
+    if (!m_trayIcon) return;
+    const int percent = m_active && m_showTaskbarProgressPercent ? m_progressPercent : -1;
+    if (percent == m_lastTrayPercent) return;
+    m_lastTrayPercent = percent;
+    if (percent < 0) {
+        m_trayIcon->setToolTip(m_baseTrayToolTip);
+        if (m_active) applyFrame();
+        return;
+    }
+
+    QIcon icon;
+    for (const int size : {16, 20, 24, 32, 40, 48, 64})
+        icon.addPixmap(QPixmap::fromImage(renderTaskbarProgressBadge(percent, size)));
+    m_trayIcon->setIcon(icon);
+    const QString progress = QStringLiteral("同步中 %1%").arg(percent);
+    m_trayIcon->setToolTip(m_baseTrayToolTip.isEmpty() ? progress : m_baseTrayToolTip + " · " + progress);
 }
 
 void SyncActivityIndicator::resetTaskbarInterface()

@@ -62,9 +62,12 @@ public:
 private:
     void rebuildFrames();
     void applyFrame();
+    void refreshTrayProgress();
 
     QPointer<QWidget> m_window;
     QPointer<QSystemTrayIcon> m_trayIcon;
+    QString m_baseTrayToolTip;
+    int m_lastTrayPercent = -1;
     QIcon m_baseIcon;
     QVector<QIcon> m_frames;
     QTimer *m_timer = nullptr;

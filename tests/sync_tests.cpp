@@ -5251,6 +5251,36 @@ private slots:
             QCOMPARE(SyncActivityIndicator::renderTaskbarProgressBadge(101, 32), badge100);
         }
 
+        {
+            QSystemTrayIcon tray;
+            const QIcon original(":/icons/app_32.png");
+            QVERIFY(!original.isNull());
+            tray.setIcon(original);
+            tray.setToolTip("远程 Release 同步工具");
+            SyncActivityIndicator activity;
+            activity.setTrayIcon(&tray);
+            activity.setBaseIcon(original);
+            activity.updateProgressState(true, 4, true);
+            QCOMPARE(tray.toolTip(), QString("远程 Release 同步工具 · 同步中 4%"));
+            const auto key = tray.icon().cacheKey();
+            QVERIFY(key != original.cacheKey());
+            activity.updateProgressState(true, 4, true);
+            QTest::qWait(150);
+            QCOMPARE(tray.icon().cacheKey(), key);
+            activity.setProgressPercent(42);
+            QVERIFY(tray.toolTip().endsWith("42%"));
+            QVERIFY(tray.icon().cacheKey() != key);
+            activity.setShowTaskbarProgressPercent(false);
+            QCOMPARE(tray.toolTip(), QString("远程 Release 同步工具"));
+            activity.setShowTaskbarProgressPercent(true);
+            QVERIFY(tray.toolTip().endsWith("42%"));
+            activity.updateProgressState(true, 100, true);
+            QVERIFY(tray.toolTip().endsWith("100%"));
+            activity.stop();
+            QCOMPARE(tray.icon().cacheKey(), original.cacheKey());
+            QCOMPARE(tray.toolTip(), QString("远程 Release 同步工具"));
+        }
+
         // 3. 主窗口状态栏控件、偏好设置交互、多方案聚合、运行中切换与 stopAllOperations 复位。
         {
             auto main = window();
@@ -5271,6 +5301,7 @@ private slots:
                     auto *taskbarCheck = dialog->findChild<QCheckBox *>("showTaskbarSyncProgressCheck");
                     auto *statusBarCheck = dialog->findChild<QCheckBox *>("showStatusBarSyncProgressCheck");
                     QVERIFY(taskbarCheck && statusBarCheck);
+                    QVERIFY(taskbarCheck->text().contains("系统托盘"));
                     QVERIFY(!taskbarCheck->isChecked());
                     QVERIFY(!statusBarCheck->isChecked());
                     taskbarCheck->setChecked(true);
