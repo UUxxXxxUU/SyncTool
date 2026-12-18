@@ -4770,11 +4770,13 @@ private slots:
         };
         auto *clipboard = QApplication::clipboard();
         auto setTestText = [clipboard](const QString &text) {
-            // Windows 剪贴板可能被暂时占用。此处不处理事件，确保模拟写入先于扫描回调。
-            for (int i = 0; i < 30; ++i) {
+            // OLE 延迟渲染需要处理窗口消息，否则其他进程读取文件列表时会一直占用剪贴板。
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (elapsed.elapsed() < 5000) {
                 clipboard->setText(text);
                 if (clipboard->ownsClipboard() && clipboard->text() == text) return true;
-                QThread::msleep(10);
+                QTest::qWait(50);
             }
             return false;
         };
@@ -4783,8 +4785,16 @@ private slots:
         QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(path));
         QVERIFY(selectAction("复制最新 Dump 文件"));
         QTRY_COMPARE(clipboard->mimeData()->urls(), QList<QUrl>({QUrl::fromLocalFile(path)}));
+        // 在扫描完成之后、快速复制回调之前模拟另一方写入，避免依赖本机目录枚举耗时。
+        const auto updated = main->m_dumps->updated;
+        bool changed = false;
+        main->m_dumps->updated = [&](const HostEntry &host, const Dumps::Result &result) {
+            updated(host, result);
+            changed = setTestText("keep");
+        };
         QVERIFY(selectAction("复制最新 Dump 完整路径"));
-        QVERIFY(setTestText("keep"));
+        QTRY_VERIFY(changed);
+        main->m_dumps->updated = updated;
         QTRY_VERIFY(main->statusBar()->currentMessage().contains("剪贴板已变化"));
         QCOMPARE(clipboard->text(), QString("keep"));
     }
