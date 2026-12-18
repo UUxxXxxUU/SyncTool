@@ -1,17 +1,16 @@
 {
-  "version": "1.1.20",
-  "notes": "修复 1.1.19 补丁更新后出现黑色控制台窗口的问题，并自动迁移旧版试点残留的本地反馈服务地址至云端服务。",
+  "version": "1.1.21",
+  "notes": "优化主界面“远程主机编辑”区域布局，将共享目录与显示名称、账号密码与参与同步复选框分别对齐排布，界面更紧凑清晰。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.20",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.21",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.20/RemoteReleaseSync-1.1.20-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.21/RemoteReleaseSync-1.1.21-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "问题修复",
+      "title": "修复与优化",
       "items": [
-        "修复 CMake 补丁构建产物为 Console 子系统导致启动后出现黑色终端窗口（关闭黑框会退出程序）的问题，并在补丁打包脚本中增加 PE GUI 子系统强制校验。",
-        "自动将早期试点残留的本地反馈地址（127.0.0.1 / localhost）迁移到默认云端反馈地址，新增「恢复默认」按钮并在连网失败时显示具体目标与错误原因。"
+        "优化主界面“远程主机编辑”区域布局，将共享目录与显示名称、账号密码与参与同步复选框分别对齐排布，界面更紧凑清晰"
       ]
     }
   ]
