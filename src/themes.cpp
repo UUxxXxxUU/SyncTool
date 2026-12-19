@@ -65,30 +65,59 @@ QString customStyle(const QString &path)
 {
     QString css = read(path);
     css.remove(QRegularExpression(R"(/\*.*?\*/)", QRegularExpression::DotMatchesEverythingOption));
+    if (css.contains("/*") || css.contains("*/")) return {};
+    const QRegularExpression property(R"(^[-\w]+$)");
+    const QRegularExpression dimension(R"(^-?(\d+(?:\.\d+)?)(?:px|pt|em|ex)$)", QRegularExpression::CaseInsensitiveOption);
     // 先排除不完整规则，避免错误内容连带破坏基础样式。
     const QRegularExpression rule(R"(\G\s*[^{};]+?\s*\{([^{}]*)\})");
     css = css.trimmed();
     for (int pos = 0; pos < css.size();) {
         const auto match = rule.match(css, pos);
-        if (!match.hasMatch()) return {};
+        if (!match.hasMatch() || match.captured(0).section('{', 0, 0).trimmed().isEmpty()) return {};
         const auto body = match.captured(1);
+        bool declared = false;
         for (const auto &part : body.split(';', QString::SkipEmptyParts)) {
             if (part.trimmed().isEmpty()) continue;
             const int colon = part.indexOf(':');
-            if (colon < 1 || part.mid(colon + 1).trimmed().isEmpty()) return {};
+            const auto key = part.left(colon).trimmed().toLower();
+            const auto value = part.mid(colon + 1).trimmed();
+            if (colon < 1 || !property.match(key).hasMatch() || value.isEmpty()) return {};
+            // 允许嵌套渐变和带括号的图片名，但未闭合的函数或引号不能交给全局样式表。
+            QChar quote;
+            int depth = 0;
+            for (int i = 0; i < value.size(); ++i) {
+                const auto ch = value.at(i);
+                if (ch == '\\') { ++i; continue; }
+                if (!quote.isNull()) {
+                    if (ch == quote) quote = QChar();
+                } else if (ch == '\'' || ch == '"') quote = ch;
+                else if (ch == '(') ++depth;
+                else if (ch == ')' && --depth < 0) return {};
+            }
+            if (depth || !quote.isNull()) return {};
+            if ((key == "color" || key == "background-color" || key == "selection-color"
+                || key == "selection-background-color") && !value.contains('(') && !QColor::isValidColor(value)) return {};
+            if (key.endsWith("width") || key.endsWith("height") || key == "font-size") {
+                const auto size = dimension.match(value);
+                if (size.hasMatch() && size.captured(1).toDouble() > (key == "font-size" ? 256 : 16384)) return {};
+            }
+            declared = true;
         }
+        if (!declared) return {};
         pos = match.capturedEnd();
     }
 
     // 图片相对于主题文件定位，拒绝网络地址和越出主题目录的路径。
     const QDir base = QFileInfo(path).absoluteDir();
-    const QRegularExpression url(R"css(url\s*\(\s*(['"]?)(.*?)\1\s*\))css", QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression url(R"css(\burl\s*\(\s*(['"]?)(.*?)\1\s*\))css",
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
     QString result;
     int offset = 0;
     auto matches = url.globalMatch(css);
     while (matches.hasNext()) {
         const auto match = matches.next();
         QString name = QDir::fromNativeSeparators(match.captured(2).trimmed());
+        if (name.isEmpty() || name.contains('"') || name.contains('\n') || name.contains('\r')) return {};
         if (!name.startsWith(":/")) {
             if (name.contains(':') || name.startsWith('/') || name.split('/').contains("..")) return {};
             const auto file = QFileInfo(base.filePath(name));
@@ -217,7 +246,7 @@ void choose(QWidget *parent, const QString &root, const std::function<void()> &r
     auto preview = [&](const QString &id) {
         const QString css = style(root, id);
         if (css.isEmpty()) {
-            status->setText("无法加载主题，请检查文件、编码、样式规则及图片路径。");
+            status->setText("已保留原样式。请检查主题的 UTF-8 编码、颜色、尺寸、括号和图片路径。");
         } else {
             current = id;
             apply(id, css);

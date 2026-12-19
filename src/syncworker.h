@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QObject>
 #include <QElapsedTimer>
+#include <QMutex>
 #include <QSet>
 #include <QJsonObject>
 #include <QStringList>
@@ -33,6 +34,13 @@ public:
     Q_ENUM(VisualState)
 
     using LocalFile = SyncPlan::File;
+
+    struct LocalSnapshot {
+        QMutex mutex;
+        QElapsedTimer age;
+        SyncPlan::Files files;
+    };
+    void setLocalSnapshot(const std::shared_ptr<LocalSnapshot> &snapshot) { m_snapshot = snapshot; }
 
     struct ComparisonSummary
     {
@@ -104,6 +112,7 @@ private:
     QByteArray diagnosticContext() const;
 
     HostEntry m_host;
+    std::shared_ptr<LocalSnapshot> m_snapshot;
     QString m_releaseDir;
     QStringList m_fileTypes;
     QVector<SyncRule> m_rules;

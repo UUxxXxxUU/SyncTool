@@ -202,7 +202,6 @@ private:
     QString activeProfileName() const;
     int hostRowForId(const QString &hostId) const;
     bool findRemoteConflict(const AppConfig &config, QString *conflictMessage) const;
-    QString localFingerprintForProfile(const ReleaseProfile &profile) const;
     void collectUiToConfig();
     void refreshTypeList();
     void refreshHostTable();
@@ -226,7 +225,6 @@ private:
     SyncProgressSummary currentSyncProgressSummary() const;
     void updateSyncProgressIndicators();
     QColor colorForState(int state, int mismatchPercent) const;
-    QString currentLocalFingerprint() const;
     QString normalizedExtension(const QString &value) const;
     QVector<int> targetRows() const;
     void copyHostNameFromRow(int row);
@@ -247,8 +245,6 @@ private:
     AppConfig m_config;
     QString m_configPath;
     bool m_manageSystemStartup = true;
-    QString m_lastFingerprint;
-    QHash<QString, QString> m_lastFingerprints;
     QHash<QString, HostRuntimeState> m_hostRuntimeStates;
     QString m_lastShareOpenPath;
     QElapsedTimer m_shareOpenClickTimer;

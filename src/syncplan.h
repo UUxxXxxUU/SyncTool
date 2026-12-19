@@ -22,6 +22,8 @@ struct File
     QString relativePath;
     qint64 size = 0;
     qint64 modifiedMs = 0;
+    quint64 fileId = 0;
+    qint64 changedTicks = 0;
 };
 
 // 文件集合始终使用相对 Release 的路径，允许 ../，按 Windows 大小写规则去重。

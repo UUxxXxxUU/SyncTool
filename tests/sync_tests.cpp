@@ -807,6 +807,91 @@ private slots:
         QVERIFY(ConfigManager::save(configPath(), config, &error));
         QCOMPARE(int(ConfigManager::load(configPath()).copyEngine), int(CopyEngine::FastCopy));
     }
+    void equalSizeConflictsAndCacheInvalidation()
+    {
+        const auto put = [](const QString &dir, const QByteArray &bytes, int delta) {
+            QFile file(dir + "/app.dll");
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush()
+                && file.setFileTime(QDateTime::fromMSecsSinceEpoch(1700000000000LL + delta), QFileDevice::FileModificationTime);
+        };
+        for (const int ms : {0, 1000, 2000, 3000}) {
+            QVERIFY(put(source(), "NEW", ms));
+            QVERIFY(put(target(), "OLD", 0));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
+            const auto result = runWorker(source(), target(), {"dll"}, {});
+            QVERIFY2(result.success == 1, qPrintable(result.detail));
+            QCOMPARE(readFile(target() + "/app.dll"), QByteArray("NEW"));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 0);
+            QVERIFY(put(source(), "MOD", ms));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
+            QVERIFY(put(source(), "NEW", ms));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::InSync));
+            QVERIFY(put(target(), "BAD", ms));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
+        }
+    }
+
+    void unreadableConflictNeverReportsSuccess()
+    {
+#ifdef Q_OS_WIN
+        const QString file = target() + "/app.dll";
+        QVERIFY(writeFile(source() + "/app.dll", "NEW"));
+        QVERIFY(writeFile(file, "OLD"));
+        const HANDLE locked = CreateFileW(file.toStdWString().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(locked != INVALID_HANDLE_VALUE);
+        const auto result = runWorker(source(), target(), {"dll"}, {});
+        CloseHandle(locked);
+        QCOMPARE(result.state, int(SyncWorker::Error));
+        QCOMPARE(result.success, 0);
+        QCOMPARE(result.copyingStates, 0);
+        QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 1);
+        QCOMPARE(readFile(file), QByteArray("NEW"));
+#endif
+    }
+
+    void sourceChangeDuringCopyNeedsRetry()
+    {
+        QVERIFY(writeFile(source() + "/app.dll", "OLD"));
+        HostEntry host;
+        host.sharePath = target();
+        SyncWorker worker(host, source(), {"dll"}, true);
+        QSignalSpy copied(&worker, &SyncWorker::copySucceeded);
+        int finalState = -1;
+        connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int state) {
+            finalState = state;
+            if (state == SyncWorker::Syncing) QVERIFY(writeFile(source() + "/second.dll", "NEW"));
+        });
+        worker.process();
+        QCOMPARE(finalState, int(SyncWorker::Error));
+        QCOMPARE(copied.count(), 0);
+        QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 1);
+        QCOMPARE(readFile(target() + "/second.dll"), QByteArray("NEW"));
+    }
+
+    void sharedScanSurvivesCancellation()
+    {
+        QVERIFY(writeFile(source() + "/app.dll", "NEW"));
+        const auto snapshot = std::make_shared<SyncWorker::LocalSnapshot>();
+        HostEntry host;
+        host.sharePath = target();
+        SyncWorker stopped(host, source(), {"dll"}, false);
+        stopped.setLocalSnapshot(snapshot);
+        stopped.cancel();
+        stopped.process();
+        QVERIFY(!snapshot->age.isValid());
+        SyncWorker next(host, source(), {"dll"}, true);
+        next.setLocalSnapshot(snapshot);
+        next.process();
+        QCOMPARE(snapshot->files.size(), 1);
+        QCOMPARE(readFile(target() + "/app.dll"), QByteArray("NEW"));
+        host.sharePath = root() + "/other";
+        QVERIFY(QDir().mkpath(host.sharePath));
+        SyncWorker other(host, source(), {"dll"}, true);
+        other.setLocalSnapshot(snapshot);
+        other.process();
+        QCOMPARE(readFile(host.sharePath + "/app.dll"), QByteArray("NEW"));
+    }
+
     void filteredCopyWithSiblingAndNestedRules()
     {
         QVERIFY(writeFile(source() + "/app.exe", "EXE"));
@@ -966,11 +1051,13 @@ private slots:
         main->m_backgroundTasksPaused = true;
         main->show();
         main->showResourceUsage();
-        main->m_releaseDirEdit->setCurrentText(unc);
-        QVERIFY(!main->currentLocalFingerprint().startsWith("error:"));
+        HostEntry host;
+        host.sharePath = source();
+        SyncWorker check(host, unc, {"exe"}, false, {}, nullptr, {}, main->m_resourceMonitor);
+        check.process();
         const auto sample = main->m_resourceMonitor->sample();
         QCOMPARE(sample.smbServers, QStringList{server});
-        QVERIFY(sample.networkActivities.contains(QStringLiteral("检查 Release 目录变化")));
+        QVERIFY(sample.networkActivities.contains(QStringLiteral("共享目录检查与同步")));
 #endif
     }
     void rcloneCopiesOnlySelectedFilesAcrossDifferentRootPairs()
@@ -1543,6 +1630,23 @@ private slots:
         QCOMPARE(readFile(dir + "/selected.txt"), QByteArray("classic"));
     }
 
+    void updateRefusesObsoleteInstaller()
+    {
+        auto main = window();
+        for (const auto &path : QStringList{"v1.1.18/setup.exe", "v1.1.27/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
+                                            "unknown/setup.exe"}) {
+            main->m_installerDownloadVersion = "1.1.27";
+            main->m_availablePatchUrl = QUrl("https://example.invalid/patch.zip");
+            main->m_installerDownloadUrl = QUrl("https://example.invalid/releases/download/" + path);
+            main->m_installerDownloadIsPatch = false;
+            main->requestInstallerChecksum();
+            QVERIFY(main->m_installerDownloadVersion.isEmpty());
+            QVERIFY(main->m_installerReply.isNull());
+            QVERIFY(main->m_readyInstallerPath.isEmpty());
+            QVERIFY(main->statusBar()->currentMessage().contains("保留当前版本"));
+        }
+    }
+
     void themeCustomFiles()
     {
         const QString dir = root() + "/主题 目录";
@@ -1576,7 +1680,12 @@ private slots:
         QVERIFY(writeFile(dir + "/broken.qss", "QLabel { color: red;"));
         QVERIFY(writeFile(dir + "/network.qss", "QLabel { image: url(//server/share/p.png); }"));
         QVERIFY(writeFile(dir + "/invalid.qss", QByteArray(5, char(0xff))));
-        for (const auto &bad : QStringList{name, "broken.qss", "network.qss", "invalid.qss", "../other.qss"}) {
+        QVERIFY(writeFile(dir + "/color.qss", "QLabel { color: #xxffff; }"));
+        QVERIFY(writeFile(dir + "/function.qss", "QLabel { color: rgb(1,2,3; }"));
+        QVERIFY(writeFile(dir + "/empty.qss", "QLabel {  }"));
+        QVERIFY(writeFile(dir + "/size.qss", "QLabel { min-width: 999999px; }"));
+        for (const auto &bad : QStringList{name, "broken.qss", "network.qss", "invalid.qss", "../other.qss",
+                                           "color.qss", "empty.qss", "function.qss", "size.qss"}) {
             QVERIFY(writeFile(selected, bad.toUtf8()));
             Themes::restore(dir, false);
             QCOMPARE(qApp->styleSheet(), classic);
@@ -1876,7 +1985,7 @@ private slots:
         main->m_config.silentUpdate = false;
         main->m_updateNetworkManager = new QNetworkAccessManager(main.get());
         main->m_updateNetworkManager->setProxy(QNetworkProxy::NoProxy);
-        main->m_installerDownloadVersion = QStringLiteral("qa-") + QFileInfo(m_temp->path()).fileName();
+        main->m_installerDownloadVersion = QStringLiteral("0.0.%1").arg(server.serverPort());
         main->m_installerDownloadUrl = QUrl(QStringLiteral("http://127.0.0.1:%1/setup.exe").arg(server.serverPort()));
         main->show();
         main->showResourceUsage();
@@ -3628,7 +3737,10 @@ private slots:
         layout->addWidget(normal); layout->addWidget(password); layout->addWidget(check); layout->addWidget(combo);
         dialog.show();
         Diagnostics::watch(&dialog);
+        dialog.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&dialog));
         normal->setFocus();
+        QTRY_VERIFY(normal->hasFocus());
         QTest::keyClicks(normal, "D:\\release");
         QTest::keyClick(normal, Qt::Key_Tab);
         password->setFocus();
@@ -4507,10 +4619,16 @@ private slots:
         QCOMPARE(main->grab().toImage().pixelColor(0, 0).alpha(), 0);
 
         const QPoint point(100, title->height() / 2);
+        // 无边框窗口通过全局坐标命中标题栏，等待系统完成还原并确认测试窗口位于前台。
+        main->raise();
+        main->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(main.get()));
+        QTRY_COMPARE(QApplication::widgetAt(title->mapToGlobal(point)), title);
         QTest::mouseDClick(title, Qt::LeftButton, Qt::NoModifier, point);
         QTest::mouseRelease(title, Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(main->isMaximized());
         QTRY_VERIFY(fillsWorkArea());
+        QTRY_COMPARE(QApplication::widgetAt(title->mapToGlobal(point)), title);
         QTest::mouseDClick(title, Qt::LeftButton, Qt::NoModifier, point);
         QTest::mouseRelease(title, Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(!main->isMaximized());
@@ -4670,9 +4788,12 @@ private slots:
         auto *clipboard = QApplication::clipboard();
         button("复制完整路径")->click();
         QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(latest));
+        // 等待上一次剪贴板通知被处理，避免两个独立操作争用同一次 OLE 写入。
+        QTest::qWait(250);
         table->selectAll();
         button("复制完整路径")->click();
         QTRY_COMPARE(clipboard->text(), QDir::toNativeSeparators(latest + "\n" + old));
+        QTest::qWait(250);
         button("复制文件")->click();
         QTRY_COMPARE(clipboard->mimeData()->urls(), QList<QUrl>({QUrl::fromLocalFile(latest), QUrl::fromLocalFile(old)}));
 #ifdef Q_OS_WIN

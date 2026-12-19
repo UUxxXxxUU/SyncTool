@@ -39,6 +39,114 @@ QString shareRoot(const QString &path)
 
 enum class EntryKind { Regular, Missing, Shortcut };
 
+#ifdef Q_OS_WIN
+QString nativeAbsolutePath(const QString &path)
+{
+    const QString native = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    if (native.size() < MAX_PATH || native.startsWith("\\\\?\\")) return native;
+    return native.startsWith("\\\\") ? "\\\\?\\UNC\\" + native.mid(2) : "\\\\?\\" + native;
+}
+
+struct DirectoryHandle {
+    HANDLE value;
+    ~DirectoryHandle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+};
+
+bool collectDirectory(const QString &path, const QString &relativeRoot, const SyncPlan::Scope &scope,
+                      const std::atomic<bool> *cancelled, SyncPlan::Files &files, QString *error)
+{
+    // 目录记录已经包含属性、时间、大小及标识，避免 SMB 为每个文件再往返查询。
+    struct Folder { QString path, relative; };
+    QVector<Folder> pending{{path, relativeRoot == "." ? QString() : relativeRoot + '/'}};
+    QByteArray buffer(64 * 1024, Qt::Uninitialized);
+    while (!pending.isEmpty()) {
+        if (cancelled && cancelled->load()) return true;
+        const auto folder = pending.takeLast();
+        const QString native = nativeAbsolutePath(folder.path);
+        auto fail = [&](DWORD code) {
+            *error = QString("枚举目录失败：%1（Windows 错误码 %2）").arg(native).arg(code);
+            return false;
+        };
+        DirectoryHandle dir{CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+        if (dir.value == INVALID_HANDLE_VALUE) return fail(GetLastError());
+        auto add = [&](const QString &name, DWORD attributes, qint64 size, qint64 modified,
+                       quint64 id, qint64 changed) {
+            if (name == "." || name == "..") return true;
+            if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                *error = QString("路径包含符号链接或目录联接，请改用实际目录：%1").arg(native + '\\' + name);
+                return false;
+            }
+            if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+                pending.append(Folder{QDir(folder.path).filePath(name), folder.relative + name + '/'});
+                return true;
+            }
+            if (name.endsWith(".lnk", Qt::CaseInsensitive)) return true;
+            if (!scope.fileTypes.isEmpty() && !scope.fileTypes.contains(QFileInfo(name).suffix().toLower())) return true;
+            for (const auto &pattern : scope.excludedNames)
+                if (pattern.match(name).hasMatch()) return true;
+            const QString relative = folder.relative + name;
+            const QString absolute = QDir(folder.path).filePath(name);
+            files.insert(relative.toCaseFolded(), {absolute, relative, size,
+                modified / 10000 - 11644473600000LL, id, changed});
+            return true;
+        };
+        bool first = true;
+        for (;;) {
+            if (cancelled && cancelled->load()) return true;
+            if (!GetFileInformationByHandleEx(dir.value, first ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo,
+                                              buffer.data(), DWORD(buffer.size()))) {
+                const DWORD code = GetLastError();
+                if (code == ERROR_NO_MORE_FILES) break;
+                // 部分 NAS 无法提供稳定的文件 ID，回退到普通枚举，不复用内容校验结果。
+                if (!first || (code != ERROR_INVALID_PARAMETER && code != ERROR_NOT_SUPPORTED
+                    && code != ERROR_INVALID_FUNCTION && code != ERROR_CALL_NOT_IMPLEMENTED)) return fail(code);
+                WIN32_FIND_DATAW entry{};
+                const auto wildcard = nativeAbsolutePath(QDir(folder.path).filePath("*"));
+                HANDLE handle = FindFirstFileW(reinterpret_cast<LPCWSTR>(wildcard.utf16()), &entry);
+                if (handle == INVALID_HANDLE_VALUE) {
+                    const DWORD findError = GetLastError();
+                    if (findError == ERROR_FILE_NOT_FOUND) break;
+                    return fail(findError);
+                }
+                do {
+                    if (cancelled && cancelled->load()) { FindClose(handle); return true; }
+                    const auto time = entry.ftLastWriteTime;
+                    if (!add(QString::fromWCharArray(entry.cFileName), entry.dwFileAttributes,
+                             (qint64(entry.nFileSizeHigh) << 32) | entry.nFileSizeLow,
+                             (qint64(time.dwHighDateTime) << 32) | time.dwLowDateTime, 0, 0)) {
+                        FindClose(handle);
+                        return false;
+                    }
+                } while (FindNextFileW(handle, &entry));
+                const DWORD last = GetLastError();
+                FindClose(handle);
+                if (last != ERROR_NO_MORE_FILES) return fail(last);
+                break;
+            }
+            first = false;
+            DWORD offset = 0;
+            for (;;) {
+                if (cancelled && cancelled->load()) return true;
+                const DWORD available = DWORD(buffer.size()) - offset;
+                if (available < sizeof(FILE_ID_BOTH_DIR_INFO)) return fail(ERROR_INVALID_DATA);
+                const auto *entry = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO *>(buffer.constData() + offset);
+                if (entry->FileNameLength > available - offsetof(FILE_ID_BOTH_DIR_INFO, FileName)
+                    || entry->FileNameLength % sizeof(WCHAR)) return fail(ERROR_INVALID_DATA);
+                if (!add(QString::fromWCharArray(entry->FileName, int(entry->FileNameLength / sizeof(WCHAR))),
+                         entry->FileAttributes, entry->EndOfFile.QuadPart, entry->LastWriteTime.QuadPart,
+                         quint64(entry->FileId.QuadPart), entry->ChangeTime.QuadPart)) return false;
+                if (!entry->NextEntryOffset) break;
+                if (entry->NextEntryOffset > available || entry->NextEntryOffset % 8) return fail(ERROR_INVALID_DATA);
+                offset += entry->NextEntryOffset;
+            }
+        }
+    }
+    return true;
+}
+#endif
+
 bool inspectEntry(const QString &path, EntryKind &kind, QString *error)
 {
     kind = EntryKind::Regular;
@@ -312,6 +420,9 @@ SyncPlan::Files SyncPlan::collect(const QString &base, const QVector<Scope> &sco
             addFile(root);
             continue;
         }
+#ifdef Q_OS_WIN
+        if (!collectDirectory(path, clean(baseDir.relativeFilePath(path)), scope, cancelled, files, error)) return {};
+#else
         QDirIterator iterator(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
                               QDirIterator::Subdirectories);
         while (iterator.hasNext()) {
@@ -330,6 +441,7 @@ SyncPlan::Files SyncPlan::collect(const QString &base, const QVector<Scope> &sco
             }
             if (info.isFile()) addFile(info);
         }
+#endif
     }
     return files;
 }

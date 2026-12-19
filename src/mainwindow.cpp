@@ -1491,8 +1491,6 @@ void MainWindow::saveExclusions()
             refreshLastSyncTimes();
             m_ui->exclusionsEdit->setPlainText(patterns.join('\n'));
             refreshSyncTabBadges();
-            m_lastFingerprint.clear();
-            m_lastFingerprints.remove(m_config.activeProfileId);
             Diagnostics::record("config.exclusions_saved", QString("count=%1").arg(patterns.size()));
             statusBar()->showMessage("排除规则已保存", 3000);
             requestAutoSync("排除规则已更新，开始自动同步");
@@ -1822,8 +1820,6 @@ void MainWindow::syncRulesChanged()
     refreshLastSyncTimes();
     refreshRuleTable();
     saveConfiguration();
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     requestAutoSync("附加同步规则已更新，开始自动同步");
 }
 
@@ -2415,6 +2411,23 @@ void MainWindow::startInstallerDownload(bool interactive)
 
 void MainWindow::requestInstallerChecksum()
 {
+    // 增量包和完整安装器可能来自不同版本。直接下载与补丁失败回退都经过这里。
+    if (!m_installerDownloadIsPatch) {
+        const QRegularExpression version(R"((?:/releases/download/v?|/RemoteReleaseSync-)(\d+(?:\.\d+)+)(?=/|-))",
+                                         QRegularExpression::CaseInsensitiveOption);
+        auto matches = version.globalMatch(m_installerDownloadUrl.path());
+        const auto expected = QVersionNumber::fromString(m_installerDownloadVersion);
+        if (expected.isNull() || (!matches.hasNext() && !m_availablePatchUrl.isEmpty())) {
+            failInstallerDownload("无法确认完整安装包版本，已保留当前版本。请稍后重试。");
+            return;
+        }
+        while (matches.hasNext()) {
+            if (QVersionNumber::fromString(matches.next().captured(1)) != expected) {
+                failInstallerDownload("完整安装包与目标版本不一致，已保留当前版本。请稍后重试增量更新。");
+                return;
+            }
+        }
+    }
     const QUrl checksumUrl(m_installerDownloadUrl.toString() + ".sha256");
     QNetworkReply *reply = m_updateNetworkManager->get(makeDownloadRequest(checksumUrl));
     ProcessResourceMonitor::trackReply(m_resourceMonitor, reply, QStringLiteral("下载校验文件"));
@@ -3103,8 +3116,6 @@ void MainWindow::onReleaseDirEditFinished(bool explicitSelection)
     if (!path.isEmpty()) {
         addToReleaseDirHistory(path);
     }
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
 }
 
@@ -3185,13 +3196,6 @@ void MainWindow::applyConfigToUi()
     updateSettingsSummary();
     updateSyncProgressIndicators();
     applyActiveProfileToUi();
-    m_lastFingerprints.clear();
-    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
-        if (profile.enabled) {
-            m_lastFingerprints.insert(profile.id, localFingerprintForProfile(profile));
-        }
-    }
-    m_lastFingerprint = m_lastFingerprints.value(m_config.activeProfileId, currentLocalFingerprint());
 }
 
 void MainWindow::applyActiveProfileToUi()
@@ -3411,7 +3415,6 @@ void MainWindow::switchReleaseProfile(const QString &profileId)
     m_config.activeProfileId = profileId;
     m_config.syncTopLevelFromActiveProfile();
     applyActiveProfileToUi();
-    m_lastFingerprint = m_lastFingerprints.value(m_config.activeProfileId, currentLocalFingerprint());
     QString error;
     ConfigManager::save(m_configPath, m_config, &error);
     statusBar()->showMessage(QStringLiteral("已切换到同步方案：%1").arg(activeProfileName()), 3000);
@@ -3506,7 +3509,6 @@ void MainWindow::removeReleaseProfile()
         QStringLiteral("确定删除方案「%1」（包含 %2 台远程主机配置）吗？").arg(profile.name).arg(profile.hosts.size()));
     if (answer != QMessageBox::Yes) return;
 
-    m_lastFingerprints.remove(profile.id);
     for (const HostEntry &host : profile.hosts) {
         m_hostRuntimeStates.remove(host.id);
         m_syncContextRevisions.remove(host.id);
@@ -3911,8 +3913,6 @@ void MainWindow::browseReleaseDir()
     }
 
     addToReleaseDirHistory(dir);
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
     requestAutoSync("本地目录已更新，开始自动同步");
 }
@@ -4095,8 +4095,6 @@ void MainWindow::syncNow()
     } else {
         startOperations(true, false, fromShortcut);
     }
-    m_lastFingerprint = currentLocalFingerprint();
-    m_lastFingerprints.insert(m_config.activeProfileId, m_lastFingerprint);
 }
 
 void MainWindow::stopAllOperations()
@@ -4139,8 +4137,6 @@ void MainWindow::addFileType()
         if (typeKeyForItem(m_typeList->item(index)) == type) {
             m_typeList->item(index)->setCheckState(Qt::Checked);
             m_newTypeEdit->clear();
-            m_lastFingerprint.clear();
-            m_lastFingerprints.remove(m_config.activeProfileId);
             saveConfiguration();
             return;
         }
@@ -4154,8 +4150,6 @@ void MainWindow::addFileType()
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
     item->setCheckState(Qt::Checked);
     m_newTypeEdit->clear();
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
 }
 
@@ -4168,16 +4162,12 @@ void MainWindow::removeSelectedFileType()
     }
 
     delete m_typeList->takeItem(m_typeList->row(item));
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
 }
 
 void MainWindow::handleTypeItemChanged(QListWidgetItem *item)
 {
     Q_UNUSED(item);
-    m_lastFingerprint.clear();
-    m_lastFingerprints.remove(m_config.activeProfileId);
     saveConfiguration();
     requestAutoSync("同步类型已更新，开始自动同步");
 }
@@ -4544,40 +4534,9 @@ void MainWindow::pollForChanges()
         return;
     }
 
-    collectUiToConfig();
-    bool hasMissingBaseline = false;
-    bool changed = false;
-    for (const ReleaseProfile &profile : m_config.releaseProfiles) {
-        if (!profile.enabled) continue;
-        const QString fingerprint = localFingerprintForProfile(profile);
-        const QString previous = m_lastFingerprints.value(profile.id);
-        if (previous.isEmpty()) {
-            hasMissingBaseline = true;
-        } else if (fingerprint != previous) {
-            changed = true;
-        }
-        m_lastFingerprints.insert(profile.id, fingerprint);
-        if (profile.id == m_config.activeProfileId) {
-            m_lastFingerprint = fingerprint;
-        }
-    }
-
-    if (hasMissingBaseline) {
-        startOperations(m_config.autoSync, true);
-        return;
-    }
-
-    // 本地无新变化且没有任务运行时视为空闲，此时执行已下载好的无感更新。
-    if (!changed && installSilentUpdateIfIdle()) {
-        return;
-    }
-    if (changed && m_config.autoSync) {
-        statusBar()->showMessage("检测到本地文件变化，开始自动同步", 3000);
-        startOperations(true, true);
-        return;
-    }
-
+    // 由后台任务一次完成扫描与比较，界面线程不再重复遍历 Release。
     startOperations(m_config.autoSync, true);
+    if (!hasRunningWorkers()) installSilentUpdateIfIdle();
 }
 
 void MainWindow::updateHostRow(int row,
@@ -4650,35 +4609,6 @@ QColor MainWindow::colorForState(int state, int mismatchPercent) const
     }
 }
 
-QString MainWindow::localFingerprintForProfile(const ReleaseProfile &profile) const
-{
-    QStringList selectedTypes = profile.selectedFileTypes;
-    selectedTypes.removeDuplicates();
-#ifdef Q_OS_WIN
-    const QString server = m_resourceUsageDialog && m_resourceUsageDialog->isVisible() && !m_resourceUsageDialog->isMinimized()
-        ? smbServerForPath(profile.releaseDir) : QString();
-    const ProcessResourceMonitor::NetworkActivity networkActivity(
-        server.isEmpty() ? nullptr : m_resourceMonitor.get(), QStringLiteral("检查 Release 目录变化"),
-        server.isEmpty() ? QStringList() : QStringList{server});
-#endif
-    return SyncPlan::fingerprint(profile.releaseDir, selectedTypes, profile.syncRules, profile.excludedFilePatterns);
-}
-
-QString MainWindow::currentLocalFingerprint() const
-{
-    ReleaseProfile active = m_config.topLevelAsProfile();
-    active.releaseDir = m_releaseDirEdit->currentText();
-    active.selectedFileTypes.clear();
-    for (int index = 0; index < m_typeList->count(); ++index) {
-        const QListWidgetItem *item = m_typeList->item(index);
-        if (item->checkState() == Qt::Checked) {
-            const QString key = typeKeyForItem(item);
-            if (!key.isEmpty()) active.selectedFileTypes.append(key);
-        }
-    }
-    return localFingerprintForProfile(active);
-}
-
 QString MainWindow::normalizedExtension(const QString &value) const
 {
     QStringList normalized;
@@ -4694,8 +4624,6 @@ void MainWindow::requestAutoSync(const QString &statusMessage)
         return;
     }
 
-    m_lastFingerprint = currentLocalFingerprint();
-    m_lastFingerprints.insert(m_config.activeProfileId, m_lastFingerprint);
     if (hasRunningWorkers()) {
         m_pendingSyncAfterCurrentRun = true;
         m_pendingSyncStatusMessage = statusMessage;
@@ -4750,6 +4678,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         ReleaseProfile profile;
         HostEntry host;
         QStringList selectedTypes;
+        std::shared_ptr<SyncWorker::LocalSnapshot> snapshot;
     };
     QVector<PlannedTask> tasks;
     int enabledProfiles = 0;
@@ -4774,8 +4703,9 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         if (selectedTypes.isEmpty() && !hasRules) continue;
         ++profilesWithRulesOrTypes;
 
+        const auto snapshot = enabledHosts.size() > 1 ? std::make_shared<SyncWorker::LocalSnapshot>() : nullptr;
         for (const HostEntry &host : enabledHosts) {
-            tasks.append({profile, host, selectedTypes});
+            tasks.append({profile, host, selectedTypes, snapshot});
         }
     }
 
@@ -4820,6 +4750,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         auto *worker = new SyncWorker(host, profile.releaseDir, task.selectedTypes, performCopy,
                                       profile.syncRules, nullptr, profile.excludedFilePatterns,
                                       m_resourceMonitor, profile.copyEngine, profile.testCopyFileTypes);
+        worker->setLocalSnapshot(task.snapshot);
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);
@@ -4854,7 +4785,10 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             int state, int mismatch, const QString &status, const QString &detail, const QString &tooltip, const QByteArray &signature) {
             if (m_syncContextRevisions.value(hostId) != revision || m_stoppingHostIds.contains(hostId)) return;
             // 后台检查保留上一轮最终显示；真正复制的状态先于进度到达，之后正常显示复制过程。
-            if (state == SyncWorker::Syncing) display->copying = true;
+            if (state == SyncWorker::Syncing) {
+                if (backgroundPoll && !display->copying) statusBar()->showMessage("检测到文件差异，开始自动同步", 3000);
+                display->copying = true;
+            }
             if (preserveChecking && state == SyncWorker::Checking) return;
             const bool terminal = state != SyncWorker::Checking && state != SyncWorker::Syncing && state != SyncWorker::Stopping;
             if (terminal) {
@@ -4875,7 +4809,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(worker, &SyncWorker::finished, this, &MainWindow::handleWorkerFinished);
         connect(worker, &SyncWorker::finished, worker, &QObject::deleteLater);
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-        connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback]() {
+        connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback, backgroundPoll]() {
             const bool wasCopying = m_hostsCopying.remove(host.id);
             if (display->copied && !m_isClosing && m_syncContextRevisions.value(host.id) == revision)
                 m_dumps->scan(host, true);
@@ -4932,6 +4866,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                     return;
                 }
 
+                if (backgroundPoll && round->copied.isEmpty() && installSilentUpdateIfIdle()) return;
                 statusBar()->showMessage(m_backgroundTasksPaused ? "已停止，自动同步已关闭" : "所有后台任务已结束", 3000);
             }
         });
