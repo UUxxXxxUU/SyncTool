@@ -366,3 +366,6 @@ FodyWeavers.xsd
 .claude/
 .cx-cache/
 build-codex/
+
+# Local large benchmark fixtures (never commit to git)
+tests/fixtures/

@@ -44,6 +44,8 @@ public:
     static QString defaultServiceUrl();
     static QString sanitizeDiagnosticsText(const QString &raw);
     static QString formatProgressTimeline(const QJsonArray &progress);
+    void setNotifications(bool enabled, bool preview);
+    void openUnread();
 
 signals:
     void unreadChanged(int total);
@@ -57,7 +59,17 @@ protected:
 
 private:
     using Response = std::function<void(const QJsonObject &)>;
-    void request(const QString &route, const QJsonObject *payload, Response handler, bool authenticated = true);
+    void request(const QString &route, const QJsonObject *payload, Response handler, bool authenticated = true,
+                 bool background = false);
+    void poll();
+    void updateReports(const QJsonObject &result, const QString &opening = {});
+    void checkNextReport();
+    QString activityKey(const QString &id) const;
+    void observe(const QString &id, const QJsonObject &detail);
+    void markViewed();
+    void updateBadges();
+    void presentNotice();
+    void openReport(QString id);
     void activate();
     void ensureActivated(std::function<void()> onReady = {});
     void refresh();
@@ -92,6 +104,20 @@ private:
     QString m_reportStatus;
     QHash<QString, QJsonObject> m_reportCache;
     QHash<QString, qint64> m_reportUpdated;
+    QSet<QString> m_unread;
+    QStringList m_toCheck;
+    quint64 m_generation = 0;
+    bool m_polling = false;
+    bool m_notifications = true;
+    bool m_preview = false;
+    struct Notice { QString label, tone, text; };
+    QHash<QString, Notice> m_notices;
+    QTimer *m_mergeTimer = nullptr;
+    std::unique_ptr<RoundedDialog> m_popup;
+    QStringList m_popupReports;
+    QString m_displayedReport;
+    qint64 m_displayedUpdate = 0;
+    QString m_ownResolution;
     QColor m_userLabelColor, m_aiLabelColor, m_maintainerLabelColor;
     QCache<QString, QImage> m_imageCache{64 * 1024 * 1024};
     QStringList m_imageQueue;

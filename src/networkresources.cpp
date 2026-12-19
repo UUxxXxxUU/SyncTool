@@ -19,6 +19,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
+#include <QThread>
+#include <memory>
 #include <QProcessEnvironment>
 #include <algorithm>
 #include <utility>
@@ -27,6 +29,8 @@ namespace
 {
 constexpr qint64 kInterfaceRefreshMs = 5000;
 constexpr qint64 kSmbQueryIntervalMs = 30000;
+constexpr qint64 kPermissionRetryMs = 60000;
+constexpr qint64 kLinkCacheMs = 10 * 60 * 1000;
 constexpr int kSmbQueryTimeoutMs = 4000;
 constexpr qint64 kNameRefreshIntervalMs = 15000;
 constexpr int kNameRefreshTimeoutMs = 6000;
@@ -64,6 +68,12 @@ bool readActiveInterface(quint32 index, MIB_IF_ROW2 &row)
     row.InterfaceIndex = index;
     return GetIfEntry2(&row) == NO_ERROR && row.OperStatus == IfOperStatusUp
         && row.Type != IF_TYPE_SOFTWARE_LOOPBACK;
+}
+
+bool isVirtualInterfaceRow(const MIB_IF_ROW2 &row)
+{
+    return NetworkResourceMonitor::isVirtualTunnelAdapter(
+        QString::fromWCharArray(row.Alias), QString::fromWCharArray(row.Description), row.Type);
 }
 
 template <typename Table, typename Visitor>
@@ -231,20 +241,23 @@ NetworkResourceMonitor::NetworkResourceMonitor(QObject *parent)
         if (error == QProcess::FailedToStart)
             m_nameRefreshTimeout.stop();
     });
+    m_transitionTimer.setSingleShot(true);
+    m_transitionTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_transitionTimer, &QTimer::timeout, this, [this] { refreshRemoteLinks(Refresh::Transition); });
     m_queryTimeout.setSingleShot(true);
-    connect(&m_queryTimeout, &QTimer::timeout, &m_smbQuery, &QProcess::kill);
+    connect(&m_queryTimeout, &QTimer::timeout, this, [this] {
+        m_timedOut = true;
+        m_smbQuery.kill();
+    });
     connect(&m_smbQuery, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
         m_queryTimeout.stop();
-        if (status == QProcess::NormalExit && code == ERROR_ACCESS_DENIED)
-            m_smbQueryAllowed = false;
-        readSmbQuery(code == 0 && status == QProcess::NormalExit
-                     ? m_smbQuery.readAllStandardOutput() : QByteArray());
+        finishSmbQuery(status == QProcess::NormalExit ? code : -1, m_smbQuery.readAllStandardOutput());
     });
     connect(&m_smbQuery, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_queryTimeout.stop();
-            readSmbQuery({});
+            finishSmbQuery(-1, {});
         }
     });
 #endif
@@ -253,9 +266,13 @@ NetworkResourceMonitor::NetworkResourceMonitor(QObject *parent)
 NetworkResourceMonitor::~NetworkResourceMonitor()
 {
 #ifdef Q_OS_WIN
+    if (m_localLinkThread) {
+        m_localLinkThread->disconnect(this);
+        if (m_localLinkThread->isRunning()) m_localLinkThread->wait();
+    }
     m_smbQuery.disconnect(this);
     m_nameRefresh.disconnect(this);
-    m_displayServers.clear();
+    setDisplayServers({});
 #endif
     reset();
 }
@@ -279,6 +296,9 @@ void NetworkResourceMonitor::reset()
     // 资源窗口停止采样后，主机表仍需使用最近一次有效的 SMB 查询。
     if (!m_displayServers.isEmpty()) return;
     m_smbChannels.clear();
+    m_inactiveChannels.clear();
+    m_transitionTimer.stop();
+    m_queryError = QueryError::None;
     m_lastLinkCheck = QDateTime();
     m_smbQueryClock.invalidate();
     m_queryTimeout.stop();
@@ -289,20 +309,48 @@ void NetworkResourceMonitor::reset()
 
 void NetworkResourceMonitor::setDisplayServers(const QMap<QString, QString> &servers)
 {
+#ifdef Q_OS_WIN
+    QMap<QString, QString> targets;
+    for (auto it = servers.cbegin(); it != servers.cend(); ++it) {
+        const QString name = normalizedServer(it.key());
+        if (!name.isEmpty()) targets.insert(name, it.value());
+    }
+    for (auto it = m_displayServers.cbegin(); it != m_displayServers.cend(); ++it) {
+        if (targets.contains(it.key())) continue;
+        m_displayAddresses.remove(it.key());
+        const int id = m_displayLookups.value(it.key(), -1);
+        if (id >= 0) {
+            m_displayLookups.remove(it.key());
+            QHostInfo::abortHostLookup(id);
+        }
+    }
+    m_displayServers = targets;
+#else
     m_displayServers = servers;
+#endif
 }
 
-void NetworkResourceMonitor::refreshRemoteLinks(bool copyingStarted)
+void NetworkResourceMonitor::refreshRemoteLinks(Refresh reason)
 {
 #ifdef Q_OS_WIN
-    if ((m_displayServers.isEmpty() && m_servers.isEmpty()) || !m_smbQueryAllowed
-        || m_smbQuery.state() != QProcess::NotRunning) return;
-    const auto interval = copyingStarted ? kInterfaceRefreshMs : kSmbQueryIntervalMs;
-    if (m_smbQueryClock.isValid() && m_smbQueryClock.elapsed() < interval) return;
+    if (m_displayServers.isEmpty() && m_servers.isEmpty()) return;
+    const bool manual = reason == Refresh::Manual;
+    const auto interval = reason == Refresh::Periodic ? kSmbQueryIntervalMs : kInterfaceRefreshMs;
+    if (!m_readingLocal && (manual || !m_localClock.isValid() || m_localClock.elapsed() >= interval))
+        refreshLocalLinks();
+    const auto limit = m_queryError == QueryError::AccessDenied ? kPermissionRetryMs : interval;
+    if (!manual && m_smbQueryClock.isValid() && m_smbQueryClock.elapsed() < limit) {
+        // 短任务可能在两次采样之间结束，合并密集的开始和结束事件，限频后补查一次。
+        if (reason == Refresh::Transition && !m_transitionTimer.isActive())
+            m_transitionTimer.start(int(qMax<qint64>(1, limit - m_smbQueryClock.elapsed())));
+        return;
+    }
+    if (m_smbQuery.state() != QProcess::NotRunning) return;
+    m_transitionTimer.stop();
     m_smbQueryClock.start();
     startSmbQuery();
 #else
-    Q_UNUSED(copyingStarted);
+    Q_UNUSED(reason);
 #endif
 }
 
@@ -314,34 +362,210 @@ QVector<RemoteLink> NetworkResourceMonitor::remoteLinks(const QString &server) c
     const auto age = m_lastLinkCheck.msecsTo(QDateTime::currentDateTime());
     if (name.isEmpty() || !m_lastLinkCheck.isValid() || age < 0 || age > kSmbQueryIntervalMs + kSmbQueryTimeoutMs)
         return matches;
-    const QHostAddress literal = normalizedAddress(QHostAddress(name));
-    for (const auto &link : m_smbChannels) {
-        if (link.server == name || (!literal.isNull() && literal == link.remoteAddress))
-            matches.append(link);
-    }
-    // 仅在没有同名通道时才使用已解析的别名，避免把同 IP 的另一主机混入结果。
-    if (matches.isEmpty()) {
-        const auto addresses = m_addresses.value(server);
-        for (const auto &link : m_smbChannels)
-            if (addresses.contains(link.remoteAddress)) matches.append(link);
-    }
+    matches = matchingLinks(server, m_smbChannels);
 #else
     Q_UNUSED(server);
 #endif
     return matches;
 }
 
+LinkDisplay NetworkResourceMonitor::displayLink(const QString &server) const
+{
+    LinkDisplay result;
+#ifdef Q_OS_WIN
+    const auto name = normalizedServer(server);
+    if (name.isEmpty()) return result;
+    const auto now = QDateTime::currentDateTime();
+    const auto fresh = [&now](const QDateTime &time, qint64 limit) {
+        const auto age = time.msecsTo(now);
+        return time.isValid() && age >= 0 && age <= limit;
+    };
+    auto links = remoteLinks(server);
+    const auto activeAddress = links.size() == 1 ? links.first().remoteAddress : QHostAddress();
+    const auto show = [&](LinkDisplay::Source source, const QString &prefix) {
+        result.source = source;
+        for (const auto &link : links) result.details << link.description();
+        if (links.size() == 1 || (source != LinkDisplay::Active && std::all_of(links.cbegin(), links.cend(),
+            [&](const RemoteLink &link) { return link.bitsPerSecond == links.first().bitsPerSecond; }))) {
+            result.speed = links.first().bitsPerSecond;
+            result.text = prefix + links.first().speedText();
+        } else result.text = prefix + QString("多链路（%1）").arg(links.size());
+    };
+    if (links.size() > 1 || (!links.isEmpty() && links.first().bitsPerSecond)) {
+        result.details << "远端活动 SMB 链路";
+        show(LinkDisplay::Active, {});
+        return result;
+    }
+    result.details << (links.isEmpty() ? remoteQueryStatus() : QString("活动 SMB 链路未报告速率"));
+    const QVector<RemoteLink> inactiveLinks = fresh(m_lastLinkCheck, kSmbQueryIntervalMs + kSmbQueryTimeoutMs)
+        ? matchingLinks(server, m_inactiveChannels) : QVector<RemoteLink>();
+    // 优先复用近期已确认的活动链路缓存，避免空闲瞬间被同主机未使用的其他网口（如 1 Gbps）覆盖导致跳变。
+    auto cached = m_linkCache.constFind(name);
+    if (cached == m_linkCache.cend() || !fresh(cached->checked, kLinkCacheMs)) {
+        cached = m_linkCache.cend();
+        auto addresses = m_addresses.value(server);
+        if (addresses.isEmpty()) addresses = m_displayAddresses.value(name);
+        for (const auto &address : addresses) {
+            const auto byIp = m_linkCache.constFind(address.toString());
+            if (byIp != m_linkCache.cend() && fresh(byIp->checked, kLinkCacheMs)) {
+                cached = byIp;
+                break;
+            }
+        }
+    }
+    if (cached != m_linkCache.cend()) {
+        links = cached->links;
+        result.details << "远端活动链路缓存（仅供参考）：" + cached->checked.toString("yyyy-MM-dd HH:mm:ss");
+        show(LinkDisplay::Cached, "缓存 ");
+        if (!inactiveLinks.isEmpty()) {
+            result.details << "其他未使用的非活动 SMB 链路：";
+            for (const auto &inactive : inactiveLinks) result.details << inactive.description();
+        }
+        return result;
+    }
+    if (!inactiveLinks.isEmpty()) {
+        result.details << "未使用的非活动 SMB 候选链路（非当前传输速率）：";
+        for (const auto &inactive : inactiveLinks) result.details << inactive.description();
+    }
+    if (fresh(m_localChecked, kSmbQueryIntervalMs + kSmbQueryTimeoutMs)) {
+        auto addresses = m_addresses.value(server);
+        if (addresses.isEmpty()) addresses = m_displayAddresses.value(name);
+        if (!activeAddress.isNull()) addresses.insert(activeAddress);
+        const auto literal = normalizedAddress(QHostAddress(name));
+        if (!literal.isNull()) addresses = {literal};
+        const auto indexes = matchTcpInterfaces(addresses, m_localSockets);
+        if (indexes.size() == 1) {
+            const auto local = m_localLinks.value(*indexes.cbegin());
+            if (knownLinkSpeed(local.sendBitsPerSecond)) {
+                result.details << "本机 SMB 发送网卡（远端速率未知）："
+                               << formatNetworkLink(local) << "本地检测：" + m_localChecked.toString("yyyy-MM-dd HH:mm:ss");
+            }
+        }
+    }
+#else
+    Q_UNUSED(server);
+#endif
+    return result;
+}
+
+bool NetworkResourceMonitor::isVirtualTunnelAdapter(const QString &alias, const QString &description, quint32 ifType)
+{
+#ifdef Q_OS_WIN
+    if (ifType == IF_TYPE_TUNNEL || ifType == IF_TYPE_PROP_VIRTUAL || ifType == IF_TYPE_PPP)
+        return true;
+#else
+    if (ifType == 131 || ifType == 53 || ifType == 23)
+        return true;
+#endif
+    const auto matches = [](const QString &raw) {
+        const QString lower = raw.toLower();
+        return lower == QLatin1String("meta") || lower.contains(QLatin1String("meta tunnel"))
+            || lower.contains(QLatin1String("mihomo")) || lower.contains(QLatin1String("clash"))
+            || lower.contains(QLatin1String("wintun")) || lower.contains(QLatin1String("wireguard"))
+            || lower.contains(QLatin1String("tap-windows")) || lower.contains(QLatin1String("tun "));
+    };
+    return matches(alias) || matches(description);
+}
+
 QString NetworkResourceMonitor::remoteQueryStatus() const
 {
 #ifdef Q_OS_WIN
-    if (!m_smbQueryAllowed) return QStringLiteral("查询 SMB 链路的权限不足");
     if (m_smbQuery.state() != QProcess::NotRunning) return QStringLiteral("正在查询 SMB 链路…");
-    if (m_smbQueryClock.isValid() && !m_lastLinkCheck.isValid()) return QStringLiteral("SMB 链路查询失败");
+    if (m_queryError == QueryError::AccessDenied) return QStringLiteral("查询 SMB 链路的权限不足，每 60 秒重试");
+    if (m_queryError == QueryError::TimedOut) return QStringLiteral("SMB 链路查询超时");
+    if (m_queryError == QueryError::Failed) return QStringLiteral("SMB 链路查询失败");
 #endif
     return QStringLiteral("未确认活动 SMB 链路");
 }
 
 #ifdef Q_OS_WIN
+QVector<RemoteLink> NetworkResourceMonitor::matchingLinks(const QString &server, const QVector<RemoteLink> &links) const
+{
+    QVector<RemoteLink> matches;
+    const auto name = normalizedServer(server);
+    const auto literal = normalizedAddress(QHostAddress(name));
+    for (const auto &link : links)
+        if (link.server == name || (!literal.isNull() && literal == link.remoteAddress)) matches.append(link);
+    // 优先匹配准确的主机名，避免把同 IP 的其他主机合并进来。
+    if (matches.isEmpty()) {
+        const auto addresses = m_addresses.value(server);
+        for (const auto &link : links)
+            if (addresses.contains(link.remoteAddress)) matches.append(link);
+    }
+    return matches;
+}
+
+void NetworkResourceMonitor::refreshLocalLinks()
+{
+    // 只读取现有的 TCP 445 连接，不探测远端，也不要求打开资源占用窗口。
+    struct Snapshot {
+        TcpInterfaceMap sockets;
+        QHash<quint32, NetworkInterfaceLink> links;
+    };
+    m_localClock.start();
+    m_readingLocal = true;
+    const auto data = std::make_shared<Snapshot>();
+    auto *thread = QThread::create([data] {
+        data->sockets = tcpSmbInterfaces();
+        for (const auto &indexes : data->sockets) {
+            for (const auto index : indexes) {
+                if (data->links.contains(index)) continue;
+                MIB_IF_ROW2 row{};
+                if (readActiveInterface(index, row))
+                    data->links.insert(index, {QString::fromWCharArray(row.Alias), row.ReceiveLinkSpeed, row.TransmitLinkSpeed, index});
+            }
+        }
+    });
+    m_localLinkThread = thread;
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, thread, data] {
+        if (m_localLinkThread == thread) m_localLinkThread.clear();
+        m_readingLocal = false;
+        m_localSockets = data->sockets;
+        m_localLinks = data->links;
+        m_localChecked = QDateTime::currentDateTime();
+        m_displayAddresses.clear();
+        if (!m_localLinks.isEmpty()) startDisplayLookups();
+    }, Qt::QueuedConnection);
+    thread->start(QThread::LowPriority);
+}
+
+void NetworkResourceMonitor::startDisplayLookups()
+{
+    for (auto it = m_displayServers.cbegin(); it != m_displayServers.cend(); ++it) {
+        const auto &name = it.key();
+        if (!QHostAddress(name).isNull() || m_displayLookups.contains(name)
+            || !m_addresses.value(name).isEmpty() || !remoteLinks(name).isEmpty()) continue;
+        // Qt 5.12.3 的函数对象回调可能在 DNS 工作线程直接执行。字符串槽重载显式使用排队连接。
+        const int id = QHostInfo::lookupHost(name, this, SLOT(displayLookupFinished(QHostInfo)));
+        if (id >= 0) m_displayLookups.insert(name, id);
+    }
+}
+
+void NetworkResourceMonitor::displayLookupFinished(const QHostInfo &info)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    // 取消前已经排队的结果仍可能送达，按请求 ID 区分同名主机的新旧查询。
+    const QString name = m_displayLookups.key(info.lookupId());
+    if (name.isEmpty()) return;
+    m_displayLookups.remove(name);
+    if (info.error() != QHostInfo::NoError || !m_displayServers.contains(name)) return;
+    for (const auto &address : info.addresses())
+        m_displayAddresses[name].insert(normalizedAddress(address));
+}
+
+void NetworkResourceMonitor::resourceLookupFinished(const QHostInfo &info)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const QString server = m_dnsLookups.key(info.lookupId());
+    if (server.isEmpty()) return;
+    m_dnsLookups.remove(server);
+    if (info.error() != QHostInfo::NoError) return;
+    for (const auto &resolved : info.addresses())
+        m_addresses[server].insert(normalizedAddress(resolved));
+    m_nextRefreshMs = 0;
+}
+
 void NetworkResourceMonitor::setServers(const QStringList &servers, qint64 nowMs)
 {
     if (servers.isEmpty()) {
@@ -369,22 +593,14 @@ void NetworkResourceMonitor::setServers(const QStringList &servers, qint64 nowMs
     m_nextRefreshMs = 0;
     m_unconfirmedTargets = servers;
     m_nextNameRefreshMs = nowMs + kInterfaceRefreshMs;
-    const auto generation = m_lookupGeneration;
     for (const QString &server : servers) {
-        if (m_addresses.contains(server))
+        if (server.isEmpty() || m_addresses.contains(server) || m_dnsLookups.contains(server))
             continue;
         QHostAddress address;
         if (address.setAddress(server)) {
             m_addresses[server].insert(normalizedAddress(address));
         } else {
-            const int id = QHostInfo::lookupHost(server, this, [this, server, generation](const QHostInfo &info) {
-                if (generation != m_lookupGeneration || m_dnsLookups.value(server, -1) != info.lookupId())
-                    return;
-                m_dnsLookups.remove(server);
-                for (const auto &resolved : info.addresses())
-                    m_addresses[server].insert(normalizedAddress(resolved));
-                m_nextRefreshMs = 0;
-            });
+            const int id = QHostInfo::lookupHost(server, this, SLOT(resourceLookupFinished(QHostInfo)));
             if (id >= 0)
                 m_dnsLookups.insert(server, id);
         }
@@ -395,9 +611,10 @@ void NetworkResourceMonitor::startSmbQuery()
 {
     if (m_smbQuery.state() != QProcess::NotRunning)
         return;
+    m_timedOut = false;
     const QString powershell = windowsPowerShell();
     if (powershell.isEmpty()) {
-        readSmbQuery({});
+        finishSmbQuery(-1, {});
         return;
     }
 
@@ -406,8 +623,8 @@ void NetworkResourceMonitor::startSmbQuery()
         "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
         "try { "
         "$rows=@(Get-SmbMultichannelConnection -ErrorAction Stop | "
-        "Where-Object { $_.Selected -and $_.CurrentChannels -gt 0 } | "
-        "Select-Object ServerName, ServerIpAddress, ClientInterfaceIndex, ServerInterfaceIndex, ServerLinkSpeed); "
+        "Where-Object { $_.Selected } | "
+        "Select-Object ServerName, ServerIpAddress, ClientInterfaceIndex, ServerInterfaceIndex, ServerLinkSpeed, CurrentChannels); "
         "ConvertTo-Json -InputObject $rows -Compress "
         "} catch { if ($_.CategoryInfo.Category -eq 'PermissionDenied') { exit 5 }; exit 1 }");
     m_smbQuery.start(powershell, {QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"),
@@ -415,10 +632,23 @@ void NetworkResourceMonitor::startSmbQuery()
     m_queryTimeout.start(kSmbQueryTimeoutMs);
 }
 
+void NetworkResourceMonitor::finishSmbQuery(int code, const QByteArray &output)
+{
+    readSmbQuery(code == 0 && !m_timedOut ? output : QByteArray());
+    if (m_timedOut) m_queryError = QueryError::TimedOut;
+    else if (code == ERROR_ACCESS_DENIED) m_queryError = QueryError::AccessDenied;
+    if (m_queryError == QueryError::AccessDenied) {
+        m_smbQueryClock.start();
+        m_transitionTimer.start(int(kPermissionRetryMs));
+    }
+}
+
 void NetworkResourceMonitor::readSmbQuery(const QByteArray &output)
 {
     const auto document = QJsonDocument::fromJson(output);
     m_smbChannels.clear();
+    m_inactiveChannels.clear();
+    m_queryError = document.isArray() ? QueryError::None : QueryError::Failed;
     m_nextRefreshMs = 0;
     m_lastLinkCheck = document.isArray() ? QDateTime::currentDateTime() : QDateTime();
     if (!document.isArray())
@@ -436,8 +666,25 @@ void NetworkResourceMonitor::readSmbQuery(const QByteArray &output)
         // Windows 可能用无符号最大值表示未知，转换前剔除超过 JSON 精确整数范围的值。
         const quint64 speed = bits > 0 && bits < double(1ULL << 53) ? quint64(bits) : 0;
         const auto remoteIndex = row.value(QStringLiteral("ServerInterfaceIndex")).toVariant().toUInt();
-        m_smbChannels.append(RemoteLink{server, remote, static_cast<quint32>(index),
-                                        speed, remoteIndex});
+        const RemoteLink link{server, remote, static_cast<quint32>(index), speed, remoteIndex};
+        if (row["CurrentChannels"].toInt() > 0) m_smbChannels.append(link);
+        else if (row["CurrentChannels"].toInt(-1) == 0 && speed) m_inactiveChannels.append(link);
+    }
+    for (auto it = m_linkCache.begin(); it != m_linkCache.end();) {
+        if (it->checked.msecsTo(m_lastLinkCheck) > kLinkCacheMs) it = m_linkCache.erase(it);
+        else ++it;
+    }
+    // 同一主机的多个通道按本次快照整体替换，不能把不同时刻的速率拼成多链路。
+    QHash<QString, QVector<RemoteLink>> targets;
+    for (const auto &link : m_smbChannels) {
+        if (!link.server.isEmpty()) targets[link.server].append(link);
+        if (!link.remoteAddress.isNull() && link.remoteAddress.toString() != link.server)
+            targets[link.remoteAddress.toString()].append(link);
+    }
+    for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
+        const auto &links = it.value();
+        if (std::any_of(links.cbegin(), links.cend(), [](const RemoteLink &link) { return link.bitsPerSecond > 0; }))
+            m_linkCache.insert(it.key(), {links, m_lastLinkCheck});
     }
 }
 
@@ -552,6 +799,16 @@ void NetworkResourceMonitor::refreshInterfaces()
         for (const auto &channel : remoteLinks(server))
             found.insert(channel.interfaceIndex);
         removeInactive(found);
+        // 若同目标同时存在物理网卡和虚拟 TUN 网卡通道，优先保留物理网卡。
+        if (found.size() > 1) {
+            QSet<quint32> physical;
+            for (quint32 idx : found) {
+                MIB_IF_ROW2 row{};
+                if (readActiveInterface(idx, row) && !isVirtualInterfaceRow(row))
+                    physical.insert(idx);
+            }
+            if (!physical.isEmpty()) found = std::move(physical);
+        }
         if (found.isEmpty() && !addresses.isEmpty()) {
             if (!readTcp) {
                 tcpInterfaces = tcpSmbInterfaces();
@@ -578,12 +835,12 @@ void NetworkResourceMonitor::appendDiagnostics(NetworkResourceSample &sample) co
         if (!targets.contains(key)) targets.insert(key, server);
     }
     for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
-        const auto links = remoteLinks(it.key());
-        if (links.isEmpty()) {
-            sample.remoteDetails << it.value() + "    " + remoteQueryStatus();
+        const auto display = displayLink(it.key());
+        if (display.source != LinkDisplay::Active) {
+            sample.remoteDetails << it.value() + "    " + display.text + "    " + display.details.join(" · ");
             continue;
         }
-        for (const auto &link : links) {
+        for (const auto &link : remoteLinks(it.key())) {
             QString line = it.value() + "    " + link.description();
             if (link.bitsPerSecond > 0 && link.bitsPerSecond < 100000000)
                 line += "    链路速率较低，请检查网络设备";
@@ -649,7 +906,24 @@ NetworkResourceSample NetworkResourceMonitor::sample(const QStringList &servers,
     result.unconfirmedServers = static_cast<int>(m_unconfirmedTargets.size());
     QMap<quint32, InterfaceCounters> current;
     QSet<quint32> unavailableInterfaces;
-    const QSet<quint32> interfaces = m_interfaces | knownInterfaces;
+    QSet<quint32> interfaces = m_interfaces;
+    // knownInterfaces 可能包含代理/HTTP 使用的虚拟 TUN 网卡（如 Meta 100 Gbps），在监测 SMB 时不让其顶替物理网卡。
+    for (quint32 index : knownInterfaces) {
+        if (interfaces.contains(index)) continue;
+        MIB_IF_ROW2 probe{};
+        if (!m_servers.isEmpty() && readActiveInterface(index, probe) && isVirtualInterfaceRow(probe))
+            continue;
+        interfaces.insert(index);
+    }
+    if (interfaces.size() > 1) {
+        QSet<quint32> physical;
+        for (quint32 index : interfaces) {
+            MIB_IF_ROW2 probe{};
+            if (readActiveInterface(index, probe) && !isVirtualInterfaceRow(probe))
+                physical.insert(index);
+        }
+        if (!physical.isEmpty()) interfaces = std::move(physical);
+    }
     for (quint32 index : interfaces) {
         MIB_IF_ROW2 row{};
         if (!readActiveInterface(index, row)) {

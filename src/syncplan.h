@@ -24,6 +24,7 @@ struct File
     qint64 modifiedMs = 0;
     quint64 fileId = 0;
     qint64 changedTicks = 0;
+    int modifiedFraction = 0; // Windows 修改时间中不足一毫秒的部分，单位为 100 纳秒。
 };
 
 // 文件集合始终使用相对 Release 的路径，允许 ../，按 Windows 大小写规则去重。

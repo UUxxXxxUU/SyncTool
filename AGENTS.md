@@ -33,3 +33,17 @@
 
 - `CMakeLists.txt`（`WIN32`）、`RemoteReleaseSync.vcxproj`（`<SubSystem>Windows</SubSystem>`）与 `RemoteReleaseSync.pro`（不启用 `console`）必须始终保持 Windows GUI 子系统，禁止改为控制台子系统导致启动时弹出黑色终端窗口。
 - Windows 下所有后台命令行 `QProcess` / `CreateProcessW`（含 `powershell.exe`、`robocopy`、`FastCopy`、`rclone`、`vswhere` 等，显式拉起的 GUI 程序如 `explorer.exe` 除外）必须显式设置 `CREATE_NO_WINDOW`，不得仅依赖 `-WindowStyle Hidden`。
+
+## 同步速率优先与性能基线规范
+
+- **同步吞吐优先于次要交互**：高速稳定同步是本工具第一核心目标。禁止为了迁就同步期间手动打开共享浏览等低频次要场景，而对 `robocopy` / `FastCopy` / `rclone` 做过度限流（例如禁止将百兆单通道硬压至 `/MT:2` 或单线程）。
+- **已验证实测性能基线（2026-12-20，v1.1.27 后重构基线）**：
+  - 测试环境：本机千兆物理网卡（`1 Gbps`，排除代理 TUN 对 `192.168.0.0/16` 的拦截）→ 远端百兆机台（`100 Mbps`，SMB 理论有效上限约 `11.2 ~ 11.4 MiB/s`），同步典型 `Release` 目录（109 个 `.dll/.exe/.pdb`，共 `1,449.9 MiB`）。
+  - 当前水准：拷贝前扫描 + 连共享 `0.002 秒`，纯 `robocopy`（`/MT:8` + 体积降序）耗时 `134.12 秒`（均速 `10.81 MiB/s`，`10% → 100%` 持续 `11.0 ~ 11.7 MiB/s`），拷贝后复扫 `0.18 秒`，端到端总耗时 `134.32 秒`（`10.79 MiB/s`，超过 `v1.1.27` 同条件实测 `134.64 秒 / 10.72 MiB/s`）。
+  - 5 轮 1 GiB 自动化实机压测基线（`tools/run-live-copy-benchmark.ps1` + `.gitignore` 的 `tests/fixtures/benchmark-1g.zip`，82 个真实 `.dll/.pdb` 共 `1,031.5 MiB` → `ReleaseTest`）：连续 5 轮均通过零漏拷复扫，`avg = 10.83 MiB/s`（`min = 10.62`、`max = 10.92 MiB/s`），拷贝后复扫最大耗时 `7 ms`。
+  - 后续任何涉及扫描、连接复用、并发度、批次排序或拷贝引擎参数的改动，不得造成上述扫描耗时（`< 1 秒`）或百兆/千兆有效吞吐显著退化（退化超过 5% 必须查明原因或回退）。
+- **已踩坑的硬性禁区（禁止回退）**：
+  - **禁止对 SMB / UNC 网络路径启用 `robocopy /J`（无缓冲 I/O）**：Windows SMB 下 `/J` 会绕过客户端异步写回缓存，实测会导致中大型 `.pdb` 同步速度从 `10+ MiB/s` 暴跌至 `2.8 MiB/s`（降速 3~4 倍）；`/J` 仅允许用于本机固定磁盘间超超大文件（平均 `>= 512 MiB`）。
+  - **保持同目录批次按文件体积降序排列（LPT 调度）**：确保大体积 `.pdb` 最先并行起跑，避免尾段单线程拖尾及大文件关闭刷盘期间网口掉零。
+  - **保持共享连接复用与原生目录扫描**：禁止在每轮同步前重复断开/重建已复用 SMB 会话，禁止在纯同步启动阶段夹带无关的 Dump 全盘扫描拖慢起步。
+  - **网络速率与网卡监控必须过滤代理虚拟 TUN 网卡**（`Meta`/`Mihomo`/`Clash`/`Wintun`/`WireGuard` 等），避免错误将虚拟 100 Gbps 网卡当成真实 SMB 发送网卡。

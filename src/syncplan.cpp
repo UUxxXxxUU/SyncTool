@@ -89,7 +89,7 @@ bool collectDirectory(const QString &path, const QString &relativeRoot, const Sy
             const QString relative = folder.relative + name;
             const QString absolute = QDir(folder.path).filePath(name);
             files.insert(relative.toCaseFolded(), {absolute, relative, size,
-                modified / 10000 - 11644473600000LL, id, changed});
+                modified / 10000 - 11644473600000LL, id, changed, int(modified % 10000)});
             return true;
         };
         bool first = true;
@@ -414,10 +414,53 @@ SyncPlan::Files SyncPlan::collect(const QString &base, const QVector<Scope> &sco
             file.relativePath = clean(baseDir.relativeFilePath(file.absolutePath));
             file.size = info.size();
             file.modifiedMs = info.lastModified().toMSecsSinceEpoch();
+#ifdef Q_OS_WIN
+            // 单文件规则与目录枚举使用相同的长路径前缀、FILETIME 精度及文件标识/变更时间。
+            const QString nativePath = nativeAbsolutePath(file.absolutePath);
+            const auto *nativeWide = reinterpret_cast<LPCWSTR>(nativePath.utf16());
+            bool filled = false;
+            DirectoryHandle handle{CreateFileW(nativeWide, FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+            if (handle.value != INVALID_HANDLE_VALUE) {
+                FILE_BASIC_INFO basic{};
+                if (GetFileInformationByHandleEx(handle.value, FileBasicInfo, &basic, sizeof(basic))) {
+                    const quint64 ticks = static_cast<quint64>(basic.LastWriteTime.QuadPart);
+                    file.modifiedMs = qint64(ticks / 10000) - 11644473600000LL;
+                    file.modifiedFraction = int(ticks % 10000);
+                    file.changedTicks = basic.ChangeTime.QuadPart;
+                    filled = true;
+                }
+                BY_HANDLE_FILE_INFORMATION byHandle{};
+                if (GetFileInformationByHandle(handle.value, &byHandle)) {
+                    file.fileId = (quint64(byHandle.nFileIndexHigh) << 32) | byHandle.nFileIndexLow;
+                    file.size = (qint64(byHandle.nFileSizeHigh) << 32) | byHandle.nFileSizeLow;
+                    if (!filled) {
+                        const auto &stamp = byHandle.ftLastWriteTime;
+                        const quint64 ticks = (quint64(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
+                        file.modifiedMs = qint64(ticks / 10000) - 11644473600000LL;
+                        file.modifiedFraction = int(ticks % 10000);
+                        filled = true;
+                    }
+                }
+            }
+            if (!filled) {
+                WIN32_FILE_ATTRIBUTE_DATA attributes{};
+                if (!GetFileAttributesExW(nativeWide, GetFileExInfoStandard, &attributes)) {
+                    *error = QStringLiteral("无法读取文件时间：%1").arg(file.absolutePath);
+                    return;
+                }
+                const auto &stamp = attributes.ftLastWriteTime;
+                const quint64 ticks = (quint64(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
+                file.modifiedMs = qint64(ticks / 10000) - 11644473600000LL;
+                file.modifiedFraction = int(ticks % 10000);
+            }
+#endif
             files.insert(file.relativePath.toCaseFolded(), file);
         };
         if (root.isFile()) {
             addFile(root);
+            if (!error->isEmpty()) return {};
             continue;
         }
 #ifdef Q_OS_WIN

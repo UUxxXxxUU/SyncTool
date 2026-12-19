@@ -212,7 +212,7 @@
     <ClInclude Include="src\syncactivityindicator.h" />
     <ClInclude Include="src\processresources.h" />
     <ClInclude Include="src\resourceusagedialog.h" />
-    <ClInclude Include="src\networkresources.h" />
+    <QtMoc Include="src\networkresources.h" />
     <ClInclude Include="src\configmanager.h" />
     <ClInclude Include="src\diagnostics.h" />
     <QtMoc Include="src\remotedebugger.h" />

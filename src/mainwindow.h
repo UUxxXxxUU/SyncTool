@@ -52,6 +52,7 @@ namespace Dumps { class Monitor; }
 class ShortcutManager;
 class RecentCopyPreview;
 class SyncCompletionToast;
+class FeedbackDialog;
 class RemoteDebugger;
 namespace Ui { class MainWindow; }
 
@@ -229,8 +230,10 @@ private:
     QVector<int> targetRows() const;
     void copyHostNameFromRow(int row);
     void requestAutoSync(const QString &statusMessage);
+    void requestManualSync(bool strict);
+    void positionFeedbackUnreadBadge();
     void startOperations(bool performCopy, bool backgroundPoll = false, bool fromShortcut = false,
-                         const QString &onlyProfileId = QString());
+                         const QString &onlyProfileId = QString(), bool strict = false);
     bool hasRunningWorkers() const;
     void requestWorkerToStop(const QString &hostId);
     void requestWorkersToStop();
@@ -242,6 +245,9 @@ private:
     std::unique_ptr<Ui::MainWindow> m_ui;
     std::unique_ptr<ShortcutManager> m_shortcuts;
     std::unique_ptr<SyncCompletionToast> m_syncCompletionToast;
+    FeedbackDialog *m_feedback = nullptr;
+    QPushButton *m_feedbackUnreadBadge = nullptr;
+    int m_feedbackUnreadCount = 0;
     AppConfig m_config;
     QString m_configPath;
     bool m_manageSystemStartup = true;
@@ -255,6 +261,8 @@ private:
     bool m_isRefreshingProfiles = false;
     bool m_featureGuideCheckedOnShow = false;
     bool m_pendingSyncAfterCurrentRun = false;
+    bool m_pendingStrictSync = false;
+    bool m_startupCheckPending = true;
     bool m_pendingShortcut = false;
     bool m_backgroundTasksPaused = false;
     bool m_isClosing = false;
@@ -325,6 +333,9 @@ private:
     QHash<QString, CheckDisplay> m_checkDisplays;
     QHash<QString, QThread *> m_runningThreads;
     QHash<QString, std::shared_ptr<std::atomic<bool>>> m_cancellationFlags;
+    QHash<QString, std::shared_ptr<std::atomic<bool>>> m_verificationYieldFlags;
+    QSet<QString> m_strictRunningHostIds;
+    QHash<QString, quint64> m_deferredCopies;
     QSet<QString> m_stoppingHostIds;
     QSet<QString> m_hostsCopying;
     QHash<QString, quint64> m_syncContextRevisions;

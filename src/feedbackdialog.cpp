@@ -37,6 +37,8 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScreen>
+#include <QScrollBar>
 #include <QSet>
 #include <QSettings>
 #include <QDateTime>
@@ -641,16 +643,21 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
     });
     connect(m_type, qOverload<int>(&QComboBox::currentIndexChanged), this, &FeedbackDialog::saveDraft);
     connect(m_diagnostics, &QCheckBox::toggled, this, &FeedbackDialog::saveDraft);
+    m_mergeTimer = new QTimer(this);
+    m_mergeTimer->setSingleShot(true);
+    connect(m_mergeTimer, &QTimer::timeout, this, &FeedbackDialog::presentNotice);
+    connect(qApp, &QApplication::focusChanged, this, [this] { markViewed(); });
     auto *timer = new QTimer(this);
-    connect(timer, &QTimer::timeout, this, [this] { if (!m_busy && !m_token.isEmpty()) refresh(); });
-    timer->start(120000);
+    timer->setObjectName("feedbackPoll");
+    connect(timer, &QTimer::timeout, this, &FeedbackDialog::poll);
+    timer->start(60000);
     m_activeRefreshTimer = new QTimer(this);
     m_activeRefreshTimer->setInterval(10000);
     connect(m_activeRefreshTimer, &QTimer::timeout, this, [this] {
-        if (!isVisible() || m_busy || m_token.isEmpty() || m_report.isEmpty()) return;
+        if (!isVisible() || isMinimized() || m_busy || m_token.isEmpty() || m_report.isEmpty()) return;
         showReport(m_report, true);
     });
-    if (!m_token.isEmpty()) QTimer::singleShot(0, this, &FeedbackDialog::refresh);
+    if (!m_token.isEmpty()) QTimer::singleShot(0, this, &FeedbackDialog::poll);
 }
 
 void FeedbackDialog::setThreadLoading(bool loading, const QString &message)
@@ -682,6 +689,11 @@ void FeedbackDialog::hideEvent(QHideEvent *event)
 void FeedbackDialog::showEvent(QShowEvent *event)
 {
     RoundedDialog::showEvent(event);
+    QTimer::singleShot(0, this, [this] {
+        if (isVisible() && !m_busy && !m_token.isEmpty() && !m_report.isEmpty()
+            && (m_report != m_displayedReport || m_displayedUpdate < m_reportUpdated.value(m_report)))
+            showReport(m_report, true);
+    });
     queueAttachments();
     updateActiveRefreshTimer();
     if (!m_token.isEmpty() || m_endpoint.isEmpty() || m_busy || m_showAutoActivateScheduled) return;
@@ -705,15 +717,18 @@ QString FeedbackDialog::credentialKey() const
         + QString::fromLatin1(QCryptographicHash::hash(origin.toEncoded(), QCryptographicHash::Sha256).toHex());
 }
 
-void FeedbackDialog::request(const QString &route, const QJsonObject *payload, Response handler, bool authenticated)
+void FeedbackDialog::request(const QString &route, const QJsonObject *payload, Response handler, bool authenticated,
+                             bool background)
 {
-    if (m_busy || m_endpoint.isEmpty() || (authenticated && m_token.isEmpty())) {
+    if ((!background && m_busy) || m_endpoint.isEmpty() || (authenticated && m_token.isEmpty())) {
+        if (background) return;
         if (!m_busy) m_status->setText(QStringLiteral("请先配置反馈地址并启用反馈。"));
         return;
     }
     QUrl url = m_endpoint;
     url.setPath(QStringLiteral("/v1/") + route);
     QNetworkRequest request(url);
+    if (background) request.setPriority(QNetworkRequest::LowPriority);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     if (authenticated) request.setRawHeader("Authorization", "Bearer " + m_token);
@@ -722,16 +737,27 @@ void FeedbackDialog::request(const QString &route, const QJsonObject *payload, R
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-    timeout->start(90000);
-    setBusy(true);
-    m_status->setText(QStringLiteral("正在连接反馈服务…"));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, handler = std::move(handler)] {
+    timeout->start(background ? 15000 : 90000);
+    if (background) m_polling = true;
+    else {
+        setBusy(true);
+        m_status->setText(QStringLiteral("正在连接反馈服务…"));
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply, background, generation = m_generation, handler = std::move(handler)] {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonDocument result = QJsonDocument::fromJson(reply->readAll());
         const QString netErr = reply->errorString().trimmed();
         const QString host = m_endpoint.host();
         const bool ok = reply->error() == QNetworkReply::NoError && status >= 200 && status < 300 && result.isObject();
         reply->deleteLater();
+        if (background) {
+            // 切换服务或刷新列表后丢弃过期回复，后台失败不影响用户编辑和重试。
+            if (generation != m_generation) return;
+            m_polling = false;
+            if (ok) handler(result.object());
+            else checkNextReport();
+            return;
+        }
         setBusy(false);
         setThreadLoading(false);
         if (!ok) {
@@ -763,6 +789,15 @@ void FeedbackDialog::ensureActivated(std::function<void()> onReady)
 
 void FeedbackDialog::resetFeedbackSession()
 {
+    ++m_generation;
+    m_polling = false;
+    m_toCheck.clear();
+    m_unread.clear();
+    m_notices.clear();
+    m_ownResolution.clear();
+    m_displayedReport.clear();
+    if (m_popup) m_popup->hide();
+    emit unreadChanged(0);
     stopAttachmentLoads(true);
     m_report.clear();
     m_reportStatus.clear();
@@ -833,26 +868,289 @@ void FeedbackDialog::activate()
 
 void FeedbackDialog::refresh()
 {
-    request(QStringLiteral("reports"), nullptr, [this](const QJsonObject &result) {
-        m_reports->clear();
-        int unread = 0;
-        QSettings settings;
-        for (const QJsonValue &value : result["reports"].toArray()) {
-            const QJsonObject report = value.toObject();
-            const QString id = report["id"].toString();
-            const QString key = QStringLiteral("feedback/read/") + id;
-            const qint64 updated = report["updated"].toVariant().toLongLong();
-            m_reportUpdated.insert(id, updated);
-            if (isVisible() && id == m_report) settings.setValue(key, updated);
-            const bool newActivity = updated > settings.value(key).toLongLong();
-            if (newActivity) ++unread;
-            auto *item = new QTreeWidgetItem(m_reports, {(newActivity ? QStringLiteral("未读 · ") : QString()) + report["title"].toString(),
-                                                       statusText(report["status"].toString())});
-            item->setData(0, Qt::UserRole, id);
-        }
-        emit unreadChanged(unread);
-        if (isVisible() && !m_report.isEmpty()) showReport(m_report, true);
+    request("reports", nullptr, [this](const QJsonObject &result) {
+        ++m_generation;
+        m_polling = false;
+        const auto opening = isVisible() && !isMinimized() ? m_report : QString();
+        updateReports(result, opening);
+        if (!opening.isEmpty()) showReport(opening, true);
     });
+}
+
+void FeedbackDialog::poll()
+{
+    if (m_busy || m_polling || m_token.isEmpty() || m_endpoint.isEmpty()) return;
+    request("reports", nullptr, [this](const QJsonObject &result) { updateReports(result); }, true, true);
+}
+
+QString FeedbackDialog::activityKey(const QString &id) const
+{
+    // 不持久化令牌、标题或消息正文。相同编号的不同服务和账号各自记录。
+    const auto identity = m_endpoint.toEncoded() + '\0' + m_token + '\0' + id.toUtf8();
+    return "feedback/activity/" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
+void FeedbackDialog::updateReports(const QJsonObject &result, const QString &opening)
+{
+    if (!result["reports"].isArray()) return;
+    const QString selectedId = m_reports->currentItem()
+        ? m_reports->currentItem()->data(0, Qt::UserRole).toString()
+        : m_report;
+    const int scrollPos = m_reports->verticalScrollBar() ? m_reports->verticalScrollBar()->value() : 0;
+    QSettings settings;
+    m_toCheck.clear();
+    m_reports->clear();
+    m_unread.clear();
+    QTreeWidgetItem *restoredItem = nullptr;
+    for (const auto &value : result["reports"].toArray()) {
+        const auto summary = value.toObject();
+        const auto id = summary["id"].toString();
+        const auto updated = summary["updated"].toVariant().toLongLong();
+        if (id.isEmpty() || updated <= 0 || id.contains('/') || id.contains("..")) continue;
+        const auto state = settings.value(activityKey(id)).toMap();
+        if (state.value("unread").toBool()) m_unread.insert(id);
+        const auto status = summary["status"].toString();
+        auto *item = new QTreeWidgetItem(m_reports, {summary["title"].toString(), statusText(status)});
+        item->setData(0, Qt::UserRole, id);
+        item->setData(0, Qt::UserRole + 1, summary["title"].toString());
+        if (!selectedId.isEmpty() && id == selectedId) restoredItem = item;
+        if (updated < m_reportUpdated.value(id)) continue;
+        m_reportUpdated.insert(id, updated);
+        if (id != opening && (updated != state.value("updated").toLongLong() || status != state.value("status").toString()))
+            m_toCheck.append(id);
+    }
+    if (restoredItem) {
+        QSignalBlocker blocker(m_reports);
+        m_reports->setCurrentItem(restoredItem);
+    }
+    if (m_reports->verticalScrollBar()) m_reports->verticalScrollBar()->setValue(scrollPos);
+    updateBadges();
+    checkNextReport();
+}
+
+void FeedbackDialog::checkNextReport()
+{
+    if (m_polling || m_toCheck.isEmpty()) return;
+    const auto id = m_toCheck.takeFirst();
+    // 列表没有发送方，只串行补查变化的会话，不调用附件预加载。
+    request("reports/" + id, nullptr, [this, id](const QJsonObject &detail) {
+        if (detail["updated"].toVariant().toLongLong() >= m_reportUpdated.value(id)
+            && detail["messages"].isArray() && detail["id"].toString(id) == id) {
+            observe(id, detail);
+            m_reportUpdated.insert(id, detail["updated"].toVariant().toLongLong());
+            if (m_report == id && isVisible() && !isMinimized() && !m_busy) {
+                m_reportCache.insert(id, detail);
+                applyReportDetail(id, detail);
+            }
+        }
+        checkNextReport();
+    }, true, true);
+}
+
+void FeedbackDialog::observe(const QString &id, const QJsonObject &detail)
+{
+    const auto updated = detail["updated"].toVariant().toLongLong();
+    if (updated <= 0 || id.isEmpty()) return;
+    QSettings settings;
+    const auto key = activityKey(id);
+    auto state = settings.value(key).toMap();
+    if (updated < state.value("updated").toLongLong()) return;
+    const auto messages = detail["messages"].toArray();
+    QJsonObject reply;
+    QByteArray signature;
+    for (int i = messages.size() - 1; i >= 0; --i) {
+        const auto message = messages.at(i).toObject();
+        if (message["sender"].toString().isEmpty() || message["sender"] == "user") continue;
+        reply = message;
+        // 仅比较消息身份与正文，用户修改图片授权等附属信息不应再次提醒。
+        const QJsonArray identity{i, message["id"], message["sender"], message["body"]};
+        signature = QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact),
+                                            QCryptographicHash::Sha256);
+        break;
+    }
+    const auto status = detail["status"].toString();
+    const auto version = detail["release_version"].toString().trimmed();
+    const bool legacyRead = state.isEmpty() && m_endpoint == feedbackUrl(defaultServiceUrl())
+        && updated <= settings.value("feedback/read/" + id).toLongLong();
+    const bool newReply = !signature.isEmpty() && signature != state.value("reply").toByteArray()
+        && (!state.isEmpty() || messages.last().toObject()["sender"] != "user");
+    const bool changed = status != state.value("status").toString();
+    Notice notice;
+    if (status == "published" && (changed || version != state.value("version").toString()))
+        notice = {version.isEmpty() ? "修复已发布，请验证" : "修复已发布，请验证 v" + version, "success", {}};
+    else if (status == "resolved" && changed && m_ownResolution != id)
+        notice = {"问题已解决", "success", {}};
+    else if (status == "needs_input" && (changed || newReply))
+        notice = {"需要您补充信息", "question", {}};
+    else if (newReply)
+        notice = reply["sender"] == "ai" ? Notice{"AI 助手回复", "ai", {}} : Notice{"开发者回复", "reply", {}};
+    if (id == m_ownResolution) m_ownResolution.clear();
+    state.insert("status", status);
+    state.insert("updated", updated);
+    state.insert("version", version);
+    state.insert("reply", signature);
+    if (!legacyRead && !notice.label.isEmpty()) {
+        state.insert("unread", true);
+        m_unread.insert(id);
+        if (m_notifications) {
+            if (m_preview) {
+                notice.text = detail["title"].toString().simplified().left(60);
+                if (newReply) notice.text += "\n" + reply["body"].toString().simplified().left(100);
+            }
+            m_notices.insert(id, notice);
+            if (!m_mergeTimer->isActive()) m_mergeTimer->start(800);
+        }
+    }
+    if (state != settings.value(key).toMap()) settings.setValue(key, state);
+    if (!notice.label.isEmpty() && !legacyRead) updateBadges();
+}
+
+void FeedbackDialog::markViewed()
+{
+    if (!isVisible() || isMinimized() || !isActiveWindow() || m_report.isEmpty()
+        || m_report != m_displayedReport || !m_unread.contains(m_report)
+        || m_displayedUpdate < m_reportUpdated.value(m_report)) return;
+    QSettings settings;
+    const auto key = activityKey(m_report);
+    auto state = settings.value(key).toMap();
+    if (state.value("updated").toLongLong() > m_displayedUpdate) return;
+    state.insert("unread", false);
+    settings.setValue(key, state);
+    m_unread.remove(m_report);
+    updateBadges();
+}
+
+void FeedbackDialog::updateBadges()
+{
+    for (int i = 0; i < m_reports->topLevelItemCount(); ++i) {
+        auto *item = m_reports->topLevelItem(i);
+        const auto id = item->data(0, Qt::UserRole).toString();
+        const bool unread = m_unread.contains(id);
+        auto font = item->font(0);
+        font.setBold(unread);
+        item->setFont(0, font);
+        item->setText(0, (unread ? QString("未读 · ") : QString()) + item->data(0, Qt::UserRole + 1).toString());
+    }
+    for (auto it = m_notices.begin(); it != m_notices.end(); ) {
+        if (!m_unread.contains(it.key())) it = m_notices.erase(it);
+        else ++it;
+    }
+    if (m_popup && m_popup->isVisible()) {
+        for (int i = m_popupReports.size() - 1; i >= 0; --i)
+            if (!m_unread.contains(m_popupReports.at(i))) m_popupReports.removeAt(i);
+        if (m_popupReports.isEmpty()) m_popup->hide();
+        else if (auto *label = m_popup->findChild<QLabel *>("feedbackNoticeHeading")) {
+            if (label->property("grouped").toBool())
+                label->setText(QString("%1 条反馈有新动态").arg(m_popupReports.size()));
+        }
+    }
+    emit unreadChanged(m_unread.size());
+}
+
+void FeedbackDialog::setNotifications(bool enabled, bool preview)
+{
+    if (!enabled || preview != m_preview) {
+        m_notices.clear();
+        if (m_popup) m_popup->hide();
+    }
+    m_notifications = enabled;
+    m_preview = preview;
+}
+
+void FeedbackDialog::presentNotice()
+{
+    if (!m_notifications || m_notices.isEmpty() || !QApplication::primaryScreen()) return;
+    // 较慢的网络可能让同轮的详情分批到达，合并到仍在展示的提醒，优先打开待补充项。
+    if (!m_popup || !m_popup->isVisible()) m_popupReports.clear();
+    for (auto it = m_notices.cbegin(); it != m_notices.cend(); ++it) {
+        m_popupReports.removeAll(it.key());
+        if (it.value().tone == "question") m_popupReports.prepend(it.key());
+        else m_popupReports.append(it.key());
+    }
+    const auto notice = m_notices.value(m_popupReports.first());
+    const int count = m_popupReports.size();
+    m_notices.clear();
+    // 独立工具窗在主窗口隐藏到托盘时仍可见，只有点击查看才激活反馈中心。
+    m_popup = std::make_unique<RoundedDialog>();
+    auto *popup = m_popup.get();
+    popup->setObjectName("feedbackNotice");
+    popup->setProperty("diagnosticsPrivate", true);
+    popup->setWindowTitle("反馈中心");
+    popup->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                          | Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint | Qt::WindowCloseButtonHint);
+    popup->setAttribute(Qt::WA_ShowWithoutActivating);
+    popup->setAttribute(Qt::WA_QuitOnClose, false);
+    auto *layout = new QVBoxLayout(popup);
+    layout->setContentsMargins(14, 8, 14, 12);
+    layout->setSpacing(10);
+    auto *heading = new QLabel(popup);
+    heading->setObjectName("feedbackNoticeHeading");
+    heading->setProperty("grouped", count > 1);
+    heading->setProperty("tone", count > 1 ? QString("reply") : notice.tone);
+    heading->setTextFormat(Qt::PlainText);
+    heading->setText(count > 1 ? QString("%1 条反馈有新动态").arg(count) : notice.label);
+    layout->addWidget(heading);
+    if (m_preview && count == 1 && !notice.text.trimmed().isEmpty()) {
+        auto *text = new QLabel(popup);
+        text->setObjectName("feedbackNoticePreview");
+        text->setTextFormat(Qt::PlainText);
+        text->setWordWrap(true);
+        text->setMinimumWidth(0);
+        text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        text->setText(notice.text.trimmed());
+        layout->addWidget(text);
+    }
+    auto *row = new QHBoxLayout;
+    auto *later = new QPushButton("稍后处理", popup);
+    auto *view = new QPushButton("查看消息", popup);
+    view->setObjectName("feedbackNoticeView");
+    row->addStretch();
+    row->addWidget(later);
+    row->addWidget(view);
+    layout->addLayout(row);
+    connect(later, &QPushButton::clicked, popup, &QWidget::hide);
+    connect(view, &QPushButton::clicked, this, [this] {
+        if (!m_popupReports.isEmpty()) openReport(m_popupReports.first());
+    });
+    const auto area = QApplication::primaryScreen()->availableGeometry();
+    popup->ensurePolished();
+    const int width = qMin(380, area.width() - 24);
+    popup->setFixedWidth(width);
+    popup->adjustSize();
+    popup->move(area.right() - popup->width() - 14, area.bottom() - popup->height() - 14);
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == QLatin1String("windows")) {
+        // Qt 5.12 仅靠 WindowDoesNotAcceptFocus 不会设置 WS_EX_NOACTIVATE，显式附加以免抢焦点。
+        const HWND handle = reinterpret_cast<HWND>(popup->winId());
+        const LONG_PTR style = GetWindowLongPtrW(handle, GWL_EXSTYLE);
+        SetWindowLongPtrW(handle, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
+    }
+#endif
+    popup->show();
+    QTimer::singleShot(12000, popup, &QWidget::hide);
+}
+
+void FeedbackDialog::openUnread()
+{
+    for (int i = 0; i < m_reports->topLevelItemCount(); ++i) {
+        const auto id = m_reports->topLevelItem(i)->data(0, Qt::UserRole).toString();
+        if (m_unread.contains(id)) { openReport(id); return; }
+    }
+}
+
+void FeedbackDialog::openReport(QString id)
+{
+    if (m_popup) m_popup->hide();
+    if (parentWidget() && (!parentWidget()->isVisible() || parentWidget()->isMinimized())) parentWidget()->showNormal();
+    showNormal();
+    raise();
+    activateWindow();
+    if (m_busy || (id != m_report && (!m_body->toPlainText().trimmed().isEmpty() || !m_files.isEmpty()
+        || !m_pending.isEmpty() || (m_report.isEmpty() && !m_title->text().trimmed().isEmpty())))) {
+        m_status->setText("请先完成当前操作或处理草稿，再双击未读反馈。");
+        return;
+    }
+    if (!id.isEmpty()) showReport(id, true);
 }
 
 void FeedbackDialog::applyReportDetail(const QString &report, const QJsonObject &result)
@@ -876,8 +1174,18 @@ void FeedbackDialog::applyReportDetail(const QString &report, const QJsonObject 
     QString header = report + QStringLiteral("  ·  ") + statusText(status);
     if (!releaseVersion.isEmpty()) header += QStringLiteral("  ·  修复版本 v%1").arg(releaseVersion);
     const qint64 updated = result["updated"].toVariant().toLongLong();
-    QSettings().setValue(QStringLiteral("feedback/read/") + report, updated);
     renderConversation(header, result);
+    m_displayedReport = report;
+    m_displayedUpdate = updated;
+    for (int i = 0; i < m_reports->topLevelItemCount(); ++i) {
+        auto *item = m_reports->topLevelItem(i);
+        if (item->data(0, Qt::UserRole).toString() == report && updated >= m_reportUpdated.value(report)) {
+            item->setText(1, statusText(status));
+            m_reports->setCurrentItem(item);
+            break;
+        }
+    }
+    markViewed();
     queueAttachments();
     saveDraft();
 }
@@ -942,6 +1250,8 @@ void FeedbackDialog::showReport(const QString &report, bool forceNetwork)
         setThreadLoading(true, QStringLiteral("正在加载会话…"));
     }
     request(QStringLiteral("reports/") + report, nullptr, [this, report](const QJsonObject &result) {
+        if (result["updated"].toVariant().toLongLong() < m_reportUpdated.value(report)) return;
+        observe(report, result);
         m_reportCache.insert(report, result);
         m_reportUpdated.insert(report, result["updated"].toVariant().toLongLong());
         applyReportDetail(report, result);
@@ -1259,7 +1569,11 @@ void FeedbackDialog::markResolution(bool resolved)
     if (m_report.isEmpty()) return;
     const QJsonObject payload{{"resolved", resolved}};
     request(QStringLiteral("reports/") + m_report + QStringLiteral("/resolution"), &payload,
-            [this](const QJsonObject &) { m_reportCache.remove(m_report); refresh(); });
+            [this, resolved](const QJsonObject &) {
+                if (resolved) m_ownResolution = m_report;
+                m_reportCache.remove(m_report);
+                refresh();
+            });
 }
 
 void FeedbackDialog::setBusy(bool busy)

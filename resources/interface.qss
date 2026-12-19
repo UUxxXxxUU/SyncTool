@@ -564,6 +564,32 @@ QPushButton[themeCard="true"]:checked, QPushButton[themeCard="true"]:focus {
 QPushButton[themeCard="true"]:hover {
     border-color: #7fa9d6;
 }
+QPushButton#feedbackUnreadBadge {
+    border: 1px solid #bf2339;
+    border-radius: 10px;
+    padding: 0px;
+    min-height: 0px;
+    min-width: 0px;
+    background: #d52b42;
+    color: white;
+    font-weight: bold;
+}
+QPushButton#feedbackUnreadBadge:hover, QPushButton#feedbackUnreadBadge:focus {
+    background: #b31a32;
+    border-color: white;
+}
+QPushButton#feedbackUnreadBadge:disabled { background: #92636b; }
+QLabel#feedbackNoticeHeading {
+    border: none;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-weight: bold;
+    background: #e0edff;
+    color: #174d94;
+}
+QLabel#feedbackNoticeHeading[tone="question"] { background: #ffefd6; color: #904300; }
+QLabel#feedbackNoticeHeading[tone="success"] { background: #d9f5e8; color: #126443; }
+QLabel#feedbackNoticeHeading[tone="ai"] { background: #efe4ff; color: #673098; }
 QLabel#resourceGraphHoverValue {
     color: #24354b;
     background: #ffffff;

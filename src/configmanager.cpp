@@ -318,6 +318,8 @@ AppConfig ConfigManager::load(const QString &filePath)
     config.showTaskbarSyncProgress = root.value("showTaskbarSyncProgress").toBool(false);
     config.showStatusBarSyncProgress = root.value("showStatusBarSyncProgress").toBool(false);
     config.showShortcutFeedback = root.value("showShortcutFeedback").toBool(true);
+    config.feedbackNotifications = root.value("feedbackNotifications").toBool(true);
+    config.feedbackPreview = root.value("feedbackPreview").toBool(false);
     config.startWithSystem = root.value("startWithSystem").toBool(false);
     config.checkUpdatesOnStartup = root.value("checkUpdatesOnStartup").toBool(false);
     config.silentUpdate = root.value("silentUpdate").toBool(false);
@@ -379,6 +381,8 @@ bool ConfigManager::save(const QString &filePath, const AppConfig &inputConfig, 
         shortcuts.append(QJsonObject{{"action", binding.action}, {"keys", binding.keys}, {"global", binding.global}});
     root.insert("shortcuts", shortcuts);
     root.insert("showShortcutFeedback", config.showShortcutFeedback);
+    root.insert("feedbackNotifications", config.feedbackNotifications);
+    root.insert("feedbackPreview", config.feedbackPreview);
     root.insert("autoSync", config.autoSync);
     root.insert("showTaskbarSyncProgress", config.showTaskbarSyncProgress);
     root.insert("showStatusBarSyncProgress", config.showStatusBarSyncProgress);

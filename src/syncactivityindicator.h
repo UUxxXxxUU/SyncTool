@@ -42,6 +42,7 @@ public:
 
     void setWindow(QWidget *window);
     void setTrayIcon(QSystemTrayIcon *trayIcon);
+    void setFeedbackUnread(int unread);
     void setBaseIcon(const QIcon &icon);
     void setCopyingActive(bool active);
     void setShowTaskbarProgressPercent(bool show);
@@ -68,6 +69,7 @@ private:
     QPointer<QSystemTrayIcon> m_trayIcon;
     QString m_baseTrayToolTip;
     int m_lastTrayPercent = -1;
+    int m_feedbackUnread = 0;
     QIcon m_baseIcon;
     QVector<QIcon> m_frames;
     QTimer *m_timer = nullptr;

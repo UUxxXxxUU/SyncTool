@@ -658,6 +658,7 @@
       </widget>
       <widget class="QMenu" name="toolsMenu">
         <property name="title"><string>工具(&amp;T)</string></property>
+        <addaction name="strictSyncAction" />
         <addaction name="remoteDebuggerAction" />
         <addaction name="diagnosticsAction" />
       </widget>
@@ -738,6 +739,10 @@
     </action>
     <action name="checkUpdatesAction">
       <property name="text"><string>检查更新...</string></property>
+    </action>
+    <action name="strictSyncAction">
+      <property name="text"><string>严格校验并同步一次</string></property>
+      <property name="statusTip"><string>读取两端文件内容，用本地文件覆盖远端差异。仅本次生效，大目录可能耗时较长。</string></property>
     </action>
     <action name="remoteDebuggerAction"><property name="text"><string>远程调试器…</string></property></action>
     <action name="diagnosticsAction"><property name="text"><string>打开诊断目录</string></property></action>

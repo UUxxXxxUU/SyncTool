@@ -134,14 +134,22 @@ void SyncActivityIndicator::setWindow(QWidget *window)
 void SyncActivityIndicator::setTrayIcon(QSystemTrayIcon *trayIcon)
 {
     if (m_trayIcon == trayIcon) return;
-    if (m_trayIcon && m_active) {
+    if (m_trayIcon && (m_active || m_feedbackUnread)) {
         m_trayIcon->setIcon(m_baseIcon);
         m_trayIcon->setToolTip(m_baseTrayToolTip);
     }
     m_trayIcon = trayIcon;
     m_baseTrayToolTip = trayIcon ? trayIcon->toolTip() : QString();
-    m_lastTrayPercent = -1;
-    if (m_active) refreshTrayProgress();
+    m_lastTrayPercent = -2;
+    refreshTrayProgress();
+}
+
+void SyncActivityIndicator::setFeedbackUnread(int unread)
+{
+    if (unread == m_feedbackUnread) return;
+    m_feedbackUnread = unread;
+    m_lastTrayPercent = -2;
+    refreshTrayProgress();
 }
 
 void SyncActivityIndicator::setBaseIcon(const QIcon &icon)
@@ -221,6 +229,7 @@ void SyncActivityIndicator::updateProgressState(bool active, int percent, bool s
     }
 
     m_active = active;
+    m_lastTrayPercent = -2;
     if (m_active) {
         if (m_frames.isEmpty()) {
             rebuildFrames();
@@ -337,8 +346,20 @@ void SyncActivityIndicator::refreshTrayProgress()
     if (percent == m_lastTrayPercent) return;
     m_lastTrayPercent = percent;
     if (percent < 0) {
-        m_trayIcon->setToolTip(m_baseTrayToolTip);
-        if (m_active) applyFrame();
+        m_trayIcon->setToolTip(m_feedbackUnread
+            ? m_baseTrayToolTip + QString(" · %1 条未读反馈").arg(m_feedbackUnread) : m_baseTrayToolTip);
+        if (m_active) {
+            applyFrame();
+        } else if (m_feedbackUnread && !m_baseIcon.isNull()) {
+            QPixmap icon = m_baseIcon.pixmap(32, 32);
+            QPainter painter(&icon);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(Qt::white, 2));
+            painter.setBrush(QColor("#d52b42"));
+            painter.drawEllipse(QRectF(18, 1, 13, 13));
+            painter.end();
+            m_trayIcon->setIcon(QIcon(icon));
+        } else if (!m_baseIcon.isNull()) m_trayIcon->setIcon(m_baseIcon);
         return;
     }
 

@@ -22,7 +22,16 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 <p class="lead">以下为当前版本的新增特性与近期重点功能回顾，帮助您更快上手：</p>
 
 <div class="card highlight">
-  <h3>1. 为选中的机台设置 Visual Studio 远程调试</h3>
+  <h3>1. 严格校验同步、高速传输与反馈后台通知</h3>
+  <ul>
+    <li>在菜单中选择<b>「严格校验并同步一次」</b>，可逐字节比对本地与远端文件内容并强制覆盖同大小差异文件；常规同步已升级为精确时间戳比对，避免同大小文件漏拷。</li>
+    <li>全面优化目录扫描、共享连接复用、大文件优先调度与并发策略，并新增网络波动断线（错误 64）自动重连续传；「链路速率」列仅保留真实远端活动速率与近期缓存，自动过滤代理虚拟网卡干扰。</li>
+    <li>「反馈中心」支持后台轮询未读红点与静默通知弹窗，刷新列表时保持当前选中的会话与滚动位置。</li>
+  </ul>
+</div>
+
+<div class="card highlight">
+  <h3>2. 为选中的机台设置 Visual Studio 远程调试</h3>
   <ul>
     <li>在 VS 中打开 C++ 解决方案。在同步工具的<b>「远程主机状态」</b>中右键目标机台，选择<b>「设置 VS 远程调试…」</b>。</li>
     <li>工具会根据本地目录匹配已打开的解决方案，优先选择启动项目。请核对<b>机台、目标项目、配置和平台</b>。目录不一致时，可在展开的详细信息中对照路径。</li>
@@ -32,7 +41,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card highlight">
-  <h3>2. 反馈中心：查看图片和区分回复</h3>
+  <h3>3. 反馈中心：查看图片和区分回复</h3>
   <ul>
     <li>打开反馈会话后，图片会在后台加载。<b>双击附件</b>即可打开预览。图片尚未就绪时会显示加载提示，再次查看时优先使用内存缓存。</li>
     <li>消息上方的<b>【我】【AI 助手】【维护方】</b>标签标明发送方。附件名前也有对应标签，方便区分同名截图。</li>
@@ -40,7 +49,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card highlight">
-  <h3>3. 在任务栏和系统托盘查看同步进度</h3>
+  <h3>4. 在任务栏和系统托盘查看同步进度</h3>
   <ul>
     <li>在「偏好设置」中勾选<b>「在任务栏和系统托盘图标上显示同步百分比」</b>。同步期间，任务栏角标和托盘图标会显示带百分号的平均进度，例如 <b>42%</b>。</li>
     <li>将鼠标移到托盘图标上也能查看进度。同步结束后会恢复原图标和提示。关闭该选项可保留托盘旋转动画。</li>
@@ -48,7 +57,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card highlight">
-  <h3>4. 查看远端链路速率，排查同步速度瓶颈</h3>
+  <h3>5. 查看远端链路速率，排查同步速度瓶颈</h3>
   <ul>
     <li>在「远程主机状态」查看<b>「链路速率」</b>。将鼠标移到速率上，可查看活动 SMB 连接的远端 IP、接口编号、理论上限和检测时间。未确认连接时显示「—」。</li>
     <li>同步时打开<b>「资源占用 → 远端链路诊断」</b>。例如，百兆链路的理论上限约为 11.92 MiB/s。若远端只有百兆，可检查网线、交换机端口及网卡。</li>
@@ -57,7 +66,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card highlight">
-  <h3>5. 查看和复制远程 Dump 文件</h3>
+  <h3>6. 查看和复制远程 Dump 文件</h3>
   <ul>
     <li>在<b>「远程主机状态」</b>中查看 Dump 数量。红色表示最新文件在过去 24 小时内修改过，橙色表示历史文件。悬停可查看修改时间和大小。</li>
     <li>单击数量打开列表，默认选中最新文件。按住 Ctrl 或 Shift 多选，再点<b>「复制文件」</b>，到本地文件夹按 Ctrl+V 粘贴。双击一行可复制完整路径。</li>
@@ -66,7 +75,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
   <p class="note">只检查共享目录第一层的 .dmp、.mdmp、.hdmp 和 .dump 文件。请等远端写入完成再粘贴，并在传输期间保持共享目录可访问。</p>
 </div>
 <div class="card highlight">
-  <h3>6. 切换界面主题</h3>
+  <h3>7. 切换界面主题</h3>
   <ul>
     <li>打开<b>「设置 → 外观与主题」</b>，单击卡片预览经典蓝白、Aqua、Material Dark、Elegant Dark 或 Ubuntu。点击「应用」保存，取消则还原。</li>
     <li>点击「打开目录」，放入可信的 UTF-8 .qss 文件，或放入包含 theme.qss 和图片的文件夹。图片路径相对于样式表填写。点击「刷新」后选择，也可先导出默认样式表再修改。</li>
@@ -77,7 +86,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 <p class="section-title">近期重点功能回顾</p>
 
 <div class="card">
-  <h3>7. 云端反馈中心全面升级（开箱即用）</h3>
+  <h3>8. 云端反馈中心全面升级（开箱即用）</h3>
   <ul>
     <li>打开「帮助 → 反馈问题 / 提需求」即可自动启用云端反馈服务，<b>免填服务地址与邀请码</b>；如需自定义服务地址，可展开「高级连接」单独配置。</li>
     <li>支持选填称呼与联系方式；默认自动附带当前版本、系统信息及脱敏后的最近错误摘要（自动脱敏 UNC 路径、IPv4、Windows 用户名及密码/Token）。</li>
@@ -87,7 +96,7 @@ code { background: #e9eff7; padding: 1px 5px; border-radius: 3px; font-family: C
 </div>
 
 <div class="card">
-  <h3>8. 多 Release 方案并行同步（配置隔离 + 防误覆盖）</h3>
+  <h3>9. 多 Release 方案并行同步（配置隔离 + 防误覆盖）</h3>
   <ul>
     <li>在「本地目录与同步规则」顶部可<b>新建、重命名、删除、切换</b>多个 Release 方案。</li>
     <li>每个方案独立保存自己的 <b>Release 目录、基本同步类型、排除文件、附加规则、复制方式（复制引擎与按类型复制）以及远程主机列表</b>，切换目录不会再影响其他方案的主机勾选。</li>

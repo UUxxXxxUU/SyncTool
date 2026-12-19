@@ -59,6 +59,18 @@
      <item><widget class="QCheckBox" name="startWithSystemCheck"><property name="text"><string>开机自动启动</string></property></widget></item>
     </layout>
    </widget></item>
+   <item><widget class="QGroupBox" name="feedbackGroup">
+    <property name="title"><string>反馈中心</string></property>
+    <layout class="QVBoxLayout" name="feedbackLayout">
+     <item><widget class="QCheckBox" name="feedbackNotificationsCheck">
+      <property name="text"><string>收到回复、补充请求或处理结果时显示桌面提醒</string></property>
+      <property name="toolTip"><string>关闭后仍保留未读标记。程序退出期间的更新会在下次启动时检查。</string></property>
+     </widget></item>
+     <item><widget class="QCheckBox" name="feedbackPreviewCheck">
+      <property name="text"><string>在提醒中预览反馈标题和消息正文</string></property>
+     </widget></item>
+    </layout>
+   </widget></item>
    <item><widget class="QGroupBox" name="updateGroup">
     <property name="title"><string>更新</string></property>
     <layout class="QVBoxLayout" name="updateLayout">

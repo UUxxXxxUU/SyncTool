@@ -98,7 +98,7 @@
     <ClInclude Include="src\syncactivityindicator.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\processresources.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\resourceusagedialog.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\networkresources.h"><Filter>Header Files</Filter></ClInclude>
+    <QtMoc Include="src\networkresources.h"><Filter>Header Files</Filter></QtMoc>
     <QtUic Include="src\mainwindow.ui"><Filter>Resource Files</Filter></QtUic>
     <QtUic Include="src\preferencesdialog.ui"><Filter>Resource Files</Filter></QtUic>
     <QtUic Include="src\remotedebugger.ui"><Filter>Resource Files</Filter></QtUic>

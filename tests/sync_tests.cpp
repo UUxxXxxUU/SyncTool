@@ -24,6 +24,7 @@
 #include <QFrame>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QHostInfo>
 #include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
@@ -124,6 +125,12 @@ bool writeFile(const QString &path, const QByteArray &data = "payload")
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
+bool writeStamped(const QString &path, const QByteArray &bytes, int delta = 0)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush()
+        && file.setFileTime(QDateTime::fromMSecsSinceEpoch(1700000000000LL + delta), QFileDevice::FileModificationTime);
+}
 QByteArray readFile(const QString &path)
 {
     QFile file(path);
@@ -142,12 +149,13 @@ struct Run
 };
 Run runWorker(const QString &source, const QString &target, const QStringList &types,
               const QVector<SyncRule> &rules, bool copy = true, CopyEngine engine = CopyEngine::Robocopy,
-              const QStringList &testCopyTypes = {}, bool cancelOnCopy = false)
+              const QStringList &testCopyTypes = {}, bool cancelOnCopy = false, bool strict = false)
 {
     HostEntry host;
     host.id = "qa-host";
     host.sharePath = target;
     SyncWorker worker(host, source, types, copy, rules, nullptr, {}, {}, engine, testCopyTypes);
+    worker.setStrictVerification(strict);
     Run run;
     QObject::connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int state, int, const QString &, const QString &detail, const QString &tooltip) {
         run.state = state; run.detail = detail; run.tooltip = tooltip;
@@ -299,6 +307,14 @@ class SyncTests : public QObject
     Q_OBJECT
 private:
     std::unique_ptr<QTemporaryDir> m_temp;
+    struct FeedbackSettingsScope {
+        QString previous = QCoreApplication::organizationName();
+        FeedbackSettingsScope() { QCoreApplication::setOrganizationName("SyncToolNotificationQA-" + QUuid::createUuid().toString()); }
+        ~FeedbackSettingsScope() {
+            QSettings().clear();
+            QCoreApplication::setOrganizationName(previous);
+        }
+    };
     static bool workersAreIdle(const MainWindow &window) { return !window.hasRunningWorkers(); }
     QString root() const { return m_temp->path(); }
     QString source() const { return root() + "/本地 source/a/Release"; }
@@ -348,7 +364,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.27");
+        QApplication::setApplicationVersion("1.1.28");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -469,6 +485,167 @@ private slots:
         QTest::mouseClick(&dialog.apply, Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(!dialog.isVisible() || dialog.refresh.isEnabled(), 45000);
         QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.status.text()));
+    }
+
+    void feedbackBackgroundNotifications()
+    {
+        FeedbackSettingsScope settings;
+        QTcpServer server;
+        server.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QUrl endpoint(QString("http://127.0.0.1:%1").arg(server.serverPort()));
+        const auto token = QUuid::createUuid().toByteArray();
+        const QString id = "QA-1";
+        QJsonArray messages{QJsonObject{{"sender", "user"}, {"body", "我的提问"}}};
+        QJsonObject summary{{"id", id}, {"title", "私密标题"}, {"updated", 1}, {"status", "received"}};
+        int lists = 0, details = 0, attachments = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            QVERIFY(socket);
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) return;
+                const auto request = socket->readAll();
+                QJsonObject response;
+                if (request.startsWith("GET /v1/reports ")) {
+                    ++lists;
+                    response.insert("reports", QJsonArray{summary});
+                } else if (request.startsWith("GET /v1/reports/QA-1 ")) {
+                    ++details;
+                    response = summary;
+                    response.insert("messages", messages);
+                } else ++attachments;
+                const auto body = QJsonDocument(response).toJson(QJsonDocument::Compact);
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        auto setup = [&](FeedbackDialog *dialog) {
+            dialog->m_token.clear();
+            QCoreApplication::processEvents();
+            dialog->m_network.setProxy(QNetworkProxy::NoProxy);
+            dialog->m_endpoint = endpoint;
+            dialog->m_token = token;
+            dialog->m_report.clear();
+        };
+        auto main = window();
+        auto *dialog = main->m_feedback;
+        setup(dialog);
+        dialog->show();
+        dialog->close();
+        auto *timer = dialog->findChild<QTimer *>("feedbackPoll");
+        QVERIFY(timer);
+        QCOMPARE(timer->interval(), 60000);
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout"));
+        QTRY_VERIFY(!dialog->m_polling);
+        QCOMPARE(details, 1);
+        QVERIFY(dialog->m_unread.isEmpty());
+        QVERIFY(!dialog->m_mergeTimer->isActive());
+        summary["updated"] = 2;
+        summary["status"] = "needs_input";
+        messages.append(QJsonObject{{"sender", "maintainer"}, {"body", "请提供系统版本"},
+            {"attachments", QJsonArray{QJsonObject{{"id", "image"}, {"name", "图.png"}}}}});
+        dialog->poll();
+        dialog->poll();
+        QVERIFY(!dialog->m_busy);
+        QTRY_VERIFY(dialog->m_popup && dialog->m_popup->isVisible());
+        QCOMPARE(lists, 2);
+        QCOMPARE(details, 2);
+        QCOMPARE(attachments, 0);
+        QVERIFY(!dialog->isVisible() && !main->isVisible());
+        if (QGuiApplication::platformName() == "windows") QVERIFY(!dialog->m_popup->isActiveWindow());
+        QVERIFY(!dialog->m_popup->findChild<QLabel *>("feedbackNoticePreview"));
+        QCOMPARE(dialog->m_popup->findChild<QLabel *>("feedbackNoticeHeading")->text(), QString("需要您补充信息"));
+        auto *badge = main->findChild<QPushButton *>("feedbackUnreadBadge");
+        QVERIFY(badge && !badge->isHidden());
+        QCOMPARE(badge->text(), QString("1"));
+        auto *tray = main->findChild<QSystemTrayIcon *>();
+        QVERIFY(tray && tray->toolTip().contains("1 条未读反馈"));
+        main->m_copyActivity.updateProgressState(true, 42, true);
+        QVERIFY(tray->toolTip().endsWith("42%"));
+        main->m_copyActivity.stop();
+        QVERIFY(tray->toolTip().contains("1 条未读反馈"));
+        const auto stateKey = dialog->activityKey(id);
+        dialog->m_popup->close();
+        main.reset();
+
+        // 重建窗口只恢复未读，离线期间的新回复应当另行提醒。
+        main = window();
+        dialog = main->m_feedback;
+        setup(dialog);
+        dialog->poll();
+        QTRY_VERIFY(!dialog->m_polling);
+        QCOMPARE(details, 2);
+        QVERIFY(dialog->m_unread.contains(id));
+        QVERIFY(!dialog->m_mergeTimer->isActive());
+        dialog->setNotifications(true, true);
+        summary["updated"] = 3;
+        summary["status"] = "answered";
+        messages.append(QJsonObject{{"sender", "ai"}, {"body", "已收到说明"}});
+        dialog->poll();
+        QTRY_VERIFY(dialog->m_popup && dialog->m_popup->isVisible());
+        QCOMPARE(dialog->m_popup->findChild<QLabel *>("feedbackNoticeHeading")->text(), QString("AI 助手回复"));
+        QVERIFY(dialog->m_popup->findChild<QLabel *>("feedbackNoticePreview")->text().contains("已收到说明"));
+        const auto screenshots = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        if (!screenshots.isEmpty()) QVERIFY(dialog->m_popup->grab().save(screenshots + "/feedback-notice.png"));
+        dialog->m_popup->findChild<QPushButton *>("feedbackNoticeView")->click();
+        QTRY_VERIFY(dialog->isVisible() && dialog->m_report == id && !dialog->m_busy);
+        QTRY_VERIFY(dialog->m_unread.isEmpty());
+        QVERIFY(dialog->m_thread->toPlainText().contains("已收到说明"));
+        QVERIFY(main->findChild<QPushButton *>("feedbackUnreadBadge")->isHidden());
+        QVERIFY(!main->m_trayIcon->toolTip().contains("未读"));
+        dialog->hide();
+        summary["updated"] = 4;
+        messages.append(QJsonObject{{"sender", "user"}, {"body", "谢谢"}});
+        dialog->poll();
+        QTRY_VERIFY(!dialog->m_polling);
+        QVERIFY(dialog->m_unread.isEmpty());
+        QVERIFY(!dialog->m_mergeTimer->isActive());
+        QSettings().remove(stateKey);
+    }
+
+    void feedbackNoticeGroupingAndPrivacy()
+    {
+        FeedbackSettingsScope settings;
+        FeedbackDialog dialog;
+        dialog.m_token = QUuid::createUuid().toByteArray();
+        dialog.m_endpoint = QUrl("https://example.invalid");
+        const QJsonObject detail{{"updated", 100}, {"status", "resolved"}, {"messages", QJsonArray{}}};
+        dialog.observe("A", detail);
+        QCOMPARE(dialog.m_notices.value("A").label, QString("问题已解决"));
+        dialog.observe("B", {{"updated", 101}, {"status", "published"}, {"release_version", "1.2.3"}});
+        QVERIFY(dialog.m_notices.value("B").label.contains("1.2.3"));
+        dialog.m_mergeTimer->stop();
+        dialog.presentNotice();
+        QVERIFY(dialog.m_popup->findChild<QLabel *>("feedbackNoticeHeading")->text().contains("2 条"));
+        dialog.observe("D", {{"updated", 102}, {"status", "answered"}, {"messages", QJsonArray{
+            QJsonObject{{"sender", "maintainer"}, {"body", "维护方回复"}}}}});
+        QCOMPARE(dialog.m_notices.value("D").label, QString("开发者回复"));
+        dialog.m_mergeTimer->stop();
+        dialog.presentNotice();
+        QVERIFY(dialog.m_popup->findChild<QLabel *>("feedbackNoticeHeading")->text().contains("3 条"));
+        dialog.setNotifications(false, false);
+        QVERIFY(!dialog.m_popup->isVisible());
+        dialog.observe("C", detail);
+        QVERIFY(dialog.m_unread.contains("C"));
+        QVERIFY(dialog.m_notices.isEmpty());
+        dialog.setNotifications(true, false);
+        dialog.observe("C", detail);
+        QVERIFY(dialog.m_notices.isEmpty());
+        const auto key = dialog.activityKey("C");
+        for (const auto &id : dialog.m_unread) QSettings().remove(dialog.activityKey(id));
+        dialog.resetFeedbackSession();
+        dialog.m_token = "other";
+        QVERIFY(key != dialog.activityKey("C"));
+        QVERIFY(dialog.m_unread.isEmpty());
+        AppConfig config;
+        QVERIFY(config.feedbackNotifications && !config.feedbackPreview);
+        config.feedbackNotifications = false;
+        config.feedbackPreview = true;
+        QString error;
+        QVERIFY(ConfigManager::save(configPath(), config, &error));
+        const auto saved = ConfigManager::load(configPath());
+        QVERIFY(!saved.feedbackNotifications && saved.feedbackPreview);
     }
 
     void feedbackAttachmentPreviewAndSenders()
@@ -807,27 +984,144 @@ private slots:
         QVERIFY(ConfigManager::save(configPath(), config, &error));
         QCOMPARE(int(ConfigManager::load(configPath()).copyEngine), int(CopyEngine::FastCopy));
     }
-    void equalSizeConflictsAndCacheInvalidation()
+    void coldSyncCopiesKnownDifferencesBeforeReadingExistingFiles()
     {
-        const auto put = [](const QString &dir, const QByteArray &bytes, int delta) {
-            QFile file(dir + "/app.dll");
-            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush()
-                && file.setFileTime(QDateTime::fromMSecsSinceEpoch(1700000000000LL + delta), QFileDevice::FileModificationTime);
+        QVERIFY(writeFile(source() + "/missing.dll", "new"));
+        QVERIFY(writeFile(source() + "/resize.dll", "larger"));
+        QVERIFY(writeFile(target() + "/resize.dll", "x"));
+        QVERIFY(writeStamped(source() + "/ambiguous.dll", "AAA"));
+        QVERIFY(writeStamped(target() + "/ambiguous.dll", "BBB"));
+        HostEntry host;
+        host.sharePath = target();
+        SyncWorker worker(host, source(), {"dll"}, true);
+        worker.setStrictVerification(true);
+        QSignalSpy copied(&worker, &SyncWorker::copySucceeded);
+        QSignalSpy finished(&worker, &SyncWorker::finished);
+        int batches = 0, checks = 0, state = -1;
+        connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int s) {
+            state = s;
+            if (state == SyncWorker::Syncing) ++batches;
+        });
+        connect(&worker, &SyncWorker::verificationProgress, [&](const QString &, int percent, const QString &detail) {
+            QVERIFY(percent >= 0 && percent < 100);
+            QVERIFY(detail.contains(QString::number(percent) + "%"));
+            if (++checks != 1) return;
+            QCOMPARE(batches, 1);
+            QCOMPARE(copied.count(), 0);
+            QCOMPARE(readFile(target() + "/missing.dll"), QByteArray("new"));
+            QCOMPARE(readFile(target() + "/resize.dll"), QByteArray("larger"));
+            QCOMPARE(readFile(target() + "/ambiguous.dll"), QByteArray("BBB"));
+        });
+        worker.process();
+        QVERIFY(checks > 0);
+        QCOMPARE(batches, 2);
+        QCOMPARE(state, int(SyncWorker::InSync));
+        QCOMPARE(copied.count(), 1);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(readFile(target() + "/ambiguous.dll"), QByteArray("AAA"));
+    }
+
+    void quickSyncNeverReadsMatchingFilesAndStrictAlwaysChecks()
+    {
+#ifdef Q_OS_WIN
+        const QByteArray data(1024 * 1024, 'A');
+        QVERIFY(writeStamped(source() + "/large.dll", data));
+        QVERIFY(writeStamped(target() + "/large.dll", data));
+        HostEntry host;
+        host.sharePath = target();
+        auto readPasses = [&](bool strict) {
+            SyncWorker worker(host, source(), {"dll"}, false);
+            worker.setStrictVerification(strict);
+            QSignalSpy checks(&worker, &SyncWorker::verificationProgress);
+            int state = -1;
+            connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int s) { state = s; });
+            worker.process();
+            return state == SyncWorker::InSync ? checks.count() : -1;
         };
-        for (const int ms : {0, 1000, 2000, 3000}) {
-            QVERIFY(put(source(), "NEW", ms));
-            QVERIFY(put(target(), "OLD", 0));
+        QCOMPARE(readPasses(false), 0);
+        QVERIFY(readPasses(true) > 0);
+        QVERIFY(readPasses(true) > 0);
+        QCOMPARE(readPasses(false), 0);
+        const auto key = QCryptographicHash::hash((source() + QChar::Null + target()).toUtf8(), QCryptographicHash::Sha256);
+        const auto path = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+            .filePath(QStringLiteral("Verified/v1-%1.bin").arg(QString::fromLatin1(key.toHex())));
+        QVERIFY(!QFileInfo::exists(path));
+#endif
+    }
+
+    void manualSyncPreemptsOnlyVerification_data()
+    {
+        QTest::addColumn<QByteArray>("existing");
+        QTest::newRow("unchanged") << QByteArray("AAA");
+        QTest::newRow("conflict") << QByteArray("BBB");
+    }
+
+    void manualSyncPreemptsOnlyVerification()
+    {
+        QFETCH(QByteArray, existing);
+        QVERIFY(writeFile(source() + "/new.exe", "new"));
+        QVERIFY(writeStamped(source() + "/app.exe", "AAA"));
+        QVERIFY(writeStamped(target() + "/app.exe", existing));
+        auto main = window();
+        auto *table = main->findChild<QTableWidget *>("hostTable");
+        QVERIFY(table);
+        QStringList statuses;
+        QObject observer;
+        connect(table->model(), &QAbstractItemModel::dataChanged, &observer, [&] {
+            statuses << table->item(0, 5)->text();
+        });
+        auto *action = main->findChild<QAction *>("strictSyncAction");
+        QVERIFY(action);
+        action->trigger();
+        QVERIFY(!workersAreIdle(*main));
+        QVERIFY(!main->m_startupCheckPending);
+        if (existing == "AAA") main->syncNow();
+        else action->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+        QVERIFY(statuses.contains(QStringLiteral("校验中")));
+        QVERIFY(statuses.contains(QStringLiteral("已排队")));
+        QCOMPARE(table->item(0, 5)->text(), QStringLiteral("已同步"));
+        QCOMPARE(readFile(target() + "/new.exe"), QByteArray("new"));
+        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("AAA"));
+        QVERIFY(main->m_verificationYieldFlags.isEmpty());
+        QVERIFY(main->m_deferredCopies.isEmpty());
+        QVERIFY(ConfigManager::load(configPath()).hosts.first().lastSyncUtc.isValid());
+        QVERIFY(writeStamped(target() + "/app.exe", "BBB"));
+        main->syncNow();
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("BBB"));
+        action->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("AAA"));
+    }
+
+    void liveMetadataAndStrictContentConflicts()
+    {
+        const auto a = source() + "/app.dll";
+        const auto b = target() + "/app.dll";
+        const auto strict = [&](bool copy) {
+            return runWorker(source(), target(), {"dll"}, {}, copy, CopyEngine::Robocopy, {}, false, true);
+        };
+        for (const int ms : {1, 1000, 2000, 3000}) {
+            QVERIFY(writeStamped(a, "NEW", ms));
+            QVERIFY(writeStamped(b, "OLD"));
             QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
-            const auto result = runWorker(source(), target(), {"dll"}, {});
-            QVERIFY2(result.success == 1, qPrintable(result.detail));
-            QCOMPARE(readFile(target() + "/app.dll"), QByteArray("NEW"));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 1);
+            QCOMPARE(readFile(b), QByteArray("NEW"));
             QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 0);
-            QVERIFY(put(source(), "MOD", ms));
-            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
-            QVERIFY(put(source(), "NEW", ms));
-            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::InSync));
-            QVERIFY(put(target(), "BAD", ms));
-            QCOMPARE(runWorker(source(), target(), {"dll"}, {}, false).state, int(SyncWorker::Mismatch));
+            QVERIFY(writeStamped(b, "BAD", ms + 1));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 1);
+            QCOMPARE(readFile(b), QByteArray("NEW"));
+            QVERIFY(writeStamped(a, "MOD", ms));
+            QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 0);
+            QCOMPARE(strict(false).state, int(SyncWorker::Mismatch));
+            QCOMPARE(strict(true).success, 1);
+            QCOMPARE(readFile(b), QByteArray("MOD"));
+            QCOMPARE(strict(false).state, int(SyncWorker::InSync));
+            QVERIFY(writeStamped(b, "BAD", ms));
+            QCOMPARE(strict(false).state, int(SyncWorker::Mismatch));
+            QCOMPARE(strict(true).success, 1);
+            QCOMPARE(readFile(b), QByteArray("MOD"));
         }
     }
 
@@ -835,16 +1129,18 @@ private slots:
     {
 #ifdef Q_OS_WIN
         const QString file = target() + "/app.dll";
-        QVERIFY(writeFile(source() + "/app.dll", "NEW"));
-        QVERIFY(writeFile(file, "OLD"));
+        QVERIFY(writeStamped(source() + "/app.dll", "NEW"));
+        QVERIFY(writeStamped(file, "OLD"));
         const HANDLE locked = CreateFileW(file.toStdWString().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         QVERIFY(locked != INVALID_HANDLE_VALUE);
-        const auto result = runWorker(source(), target(), {"dll"}, {});
+        const auto quick = runWorker(source(), target(), {"dll"}, {});
+        const auto result = runWorker(source(), target(), {"dll"}, {}, true, CopyEngine::Robocopy, {}, false, true);
         CloseHandle(locked);
+        QCOMPARE(quick.state, int(SyncWorker::InSync));
         QCOMPARE(result.state, int(SyncWorker::Error));
         QCOMPARE(result.success, 0);
         QCOMPARE(result.copyingStates, 0);
-        QCOMPARE(runWorker(source(), target(), {"dll"}, {}).success, 1);
+        QCOMPARE(runWorker(source(), target(), {"dll"}, {}, true, CopyEngine::Robocopy, {}, false, true).success, 1);
         QCOMPARE(readFile(file), QByteArray("NEW"));
 #endif
     }
@@ -1131,7 +1427,7 @@ private slots:
         const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("CustomCopy/test.exe");
         if (QFileInfo::exists(program)) QSKIP("Requires a test run without the custom copy component");
 
-        QVERIFY(writeFile(source() + "/settings.ini", "NEW"));
+        QVERIFY(writeFile(source() + "/settings.ini", "UPDATED"));
         QVERIFY(writeFile(target() + "/settings.ini", "OLD"));
         const auto customOnly = runWorker(source(), target(), {"ini"}, {}, true, CopyEngine::Robocopy, {"ini"});
         QCOMPARE(customOnly.state, int(SyncWorker::Error));
@@ -1160,11 +1456,11 @@ private slots:
         const QString destination = qEnvironmentVariable("SYNC_QA_TEST_COPY_TARGET", target());
         const QString sourceFile = source() + "/中文.DLL";
         const QString targetFile = destination + "/中文.DLL";
-        QVERIFY(writeFile(sourceFile, "NEW-DLL"));
+        QVERIFY(writeStamped(sourceFile, "NEW-DLL"));
         QVERIFY(writeFile(targetFile, "OLD-DLL"));
         QFile oldTarget(targetFile);
         QVERIFY(oldTarget.open(QIODevice::ReadWrite));
-        QVERIFY(oldTarget.setFileTime(QFileInfo(sourceFile).lastModified(), QFileDevice::FileModificationTime));
+        QVERIFY(oldTarget.setFileTime(QFileInfo(sourceFile).lastModified().addMSecs(-1), QFileDevice::FileModificationTime));
         oldTarget.close();
         QVERIFY(writeFile(source() + "/regular.exe", "STANDARD"));
         const QStringList types{"dll", "exe"};
@@ -1185,6 +1481,12 @@ private slots:
         QCOMPARE(second.state, int(SyncWorker::InSync));
         QCOMPARE(second.success, 0);
         QVERIFY(second.copied.isEmpty());
+
+        QVERIFY(writeStamped(targetFile, "BAD-DLL"));
+        QCOMPARE(run().success, 0);
+        const auto strict = runWorker(source(), destination, types, {}, true, CopyEngine::Robocopy, routed, false, true);
+        QVERIFY2(strict.success == 1, qPrintable(strict.detail));
+        QCOMPARE(readFile(targetFile), QByteArray("NEW-DLL"));
 
         QVERIFY(writeFile(targetFile, "EXTERNALLY REPLACED"));
         const Run stopped = run(true, true);
@@ -1721,10 +2023,10 @@ private slots:
             }
             return false;
         };
-        const QByteArray channel = R"([{"ServerName":"machine","ServerIpAddress":"192.168.2.255","ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":)";
+        const QByteArray channel = R"([{"ServerName":"machine","ServerIpAddress":"192.168.2.255","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":)";
         struct Sample { int speed; const char *color; };
-        const Sample samples[] = {{100000000, "#a44b00"}, {1000000000, "#117546"},
-                                  {10000000, "#b12424"}, {0, "#53677e"}};
+        const Sample samples[] = {{0, "#53677e"}, {100000000, "#a44b00"}, {1000000000, "#117546"},
+                                  {10000000, "#b12424"}};
         for (const auto &sample : samples) {
             main->m_networkMonitor->readSmbQuery(sample.speed ? channel + QByteArray::number(sample.speed) + "}]" : QByteArray("[]"));
             main->refreshHostLinks();
@@ -1749,7 +2051,7 @@ private slots:
         NetworkResourceMonitor monitor;
         monitor.m_servers = QStringList{"machine"};
         monitor.setDisplayServers({{"machine", "测试机台"}});
-        const QByteArray channel = R"({"ServerName":"MACHINE","ServerIpAddress":"192.168.2.255","ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":100000000})";
+        const QByteArray channel = R"({"ServerName":"MACHINE","ServerIpAddress":"192.168.2.255","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":100000000})";
         monitor.readSmbQuery("[" + channel + "]");
         const auto links = monitor.remoteLinks("machine.");
         QCOMPARE(links.size(), 1);
@@ -1774,7 +2076,7 @@ private slots:
         monitor.m_servers.append("other");
         QVERIFY(diagnose(10000000).estimatedUtilization < 0);
         monitor.m_servers.removeLast();
-        const QByteArray second = R"({"ServerName":"machine","ServerIpAddress":"192.168.0.110","ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000})";
+        const QByteArray second = R"({"ServerName":"machine","ServerIpAddress":"192.168.0.110","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000})";
         monitor.readSmbQuery("[" + channel + "," + second + "]");
         QCOMPARE(monitor.remoteLinks("machine").size(), 2);
         QVERIFY(diagnose(10000000).estimatedUtilization < 0);
@@ -1782,11 +2084,11 @@ private slots:
         QCOMPARE(monitor.remoteLinks("machine").first().speedText(), QString("1 Gbps"));
         monitor.m_lastLinkCheck = QDateTime::currentDateTime().addSecs(-60);
         QVERIFY(monitor.remoteLinks("machine").isEmpty());
-        monitor.readSmbQuery(R"([{"ServerName":"machine","ClientInterfaceIndex":12}])");
+        monitor.readSmbQuery(R"([{"ServerName":"machine","CurrentChannels":1,"ClientInterfaceIndex":12}])");
         QVERIFY(diagnose(10000000).estimatedUtilization < 0);
         monitor.readSmbQuery("invalid");
         QVERIFY(monitor.remoteLinks("machine").isEmpty());
-        monitor.m_smbQueryAllowed = false;
+        monitor.finishSmbQuery(5, {});
         QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
 
         auto main = window();
@@ -1801,10 +2103,107 @@ private slots:
         QVERIFY(cell->toolTip().contains("最近检测"));
         main->m_networkMonitor->readSmbQuery("[]");
         main->refreshHostLinks();
+        QCOMPARE(cell->text(), QString("缓存 100 Mbps"));
+        QVERIFY(cell->toolTip().contains("远端活动链路缓存"));
+        main->m_networkMonitor->m_linkCache["machine"].checked = QDateTime::currentDateTime().addSecs(-601);
+        main->refreshHostLinks();
         QCOMPARE(cell->text(), QString("—"));
         QVERIFY(!cell->toolTip().contains("192.168.2.255"));
 #else
         QSKIP("Requires Windows SMB data");
+#endif
+    }
+
+    void smbFallbackKeepsLocalAndRemoteSeparate()
+    {
+#ifdef Q_OS_WIN
+        NetworkResourceMonitor monitor;
+        const auto name = QString("machine");
+        const QHostAddress ip("192.0.2.9");
+        monitor.m_servers = QStringList{name};
+        monitor.m_addresses[name].insert(ip);
+        monitor.m_localSockets[ip].insert(12);
+        monitor.m_localLinks.insert(12, {"以太网", 1000000000, 1000000000, 12});
+        monitor.m_localChecked = QDateTime::currentDateTime();
+        const auto check = [&](LinkDisplay::Source source, const QString &text) {
+            const auto display = monitor.displayLink(name);
+            QCOMPARE(int(display.source), int(source));
+            QCOMPARE(display.text, text);
+            NetworkResourceSample sample;
+            sample.interfaces.append(monitor.m_localLinks.value(12));
+            sample.sendBytesPerSecond = 10000000;
+            monitor.appendDiagnostics(sample);
+            if (source != LinkDisplay::Active) {
+                QVERIFY(sample.estimatedUtilization < 0);
+                QVERIFY(monitor.remoteLinks(name).isEmpty());
+            }
+        };
+        const QByteArray active = R"({"ServerName":"machine","ClientInterfaceIndex":12,"CurrentChannels":1,"ServerLinkSpeed":100000000})";
+        const QByteArray inactive = R"({"ServerName":"machine","ClientInterfaceIndex":12,"CurrentChannels":0,"ServerLinkSpeed":1000000000})";
+        monitor.readSmbQuery("[]");
+        // 未确认远端活动链路前，主列仅显示“—”，本机网卡速率仅保留在悬浮详情中。
+        check(LinkDisplay::Unknown, "—");
+        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
+        // Windows 返回的非活动 SMB 候选链路不再写入主列（避免“历史 1 Gbps”误导），仅保留在悬浮详情中。
+        monitor.readSmbQuery("[" + inactive + "," + inactive + "]");
+        check(LinkDisplay::Unknown, "—");
+        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("非活动 SMB 候选链路")));
+        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("1 Gbps")));
+        // 观测到 100 Mbps 活动链路后，空闲时应保持 100 Mbps 缓存，不再跳回同机未使用的 1 Gbps 候选网口。
+        monitor.readSmbQuery("[" + inactive + "," + active + "]");
+        check(LinkDisplay::Active, "100 Mbps");
+        monitor.readSmbQuery("[" + inactive + "," + inactive + "]");
+        check(LinkDisplay::Cached, "缓存 100 Mbps");
+        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("1 Gbps")));
+        monitor.readSmbQuery("[]");
+        check(LinkDisplay::Cached, "缓存 100 Mbps");
+        QCOMPARE(monitor.displayLink("other").text, QString("—"));
+        monitor.m_linkCache[name].checked = QDateTime::currentDateTime().addSecs(-601);
+        check(LinkDisplay::Unknown, "—");
+        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
+        monitor.m_localSockets[ip].insert(13);
+        check(LinkDisplay::Unknown, "—");
+        QVERIFY(!monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
+        monitor.m_localSockets[ip].remove(13);
+        monitor.m_localChecked = QDateTime::currentDateTime().addSecs(-60);
+        check(LinkDisplay::Unknown, "—");
+        QVERIFY(!monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
+#endif
+    }
+
+    void smbRetryAndRecovery()
+    {
+#ifdef Q_OS_WIN
+        NetworkResourceMonitor monitor;
+        monitor.setDisplayServers({{"192.0.2.42", "测试"}});
+        monitor.finishSmbQuery(5, {});
+        QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
+        QVERIFY(monitor.m_transitionTimer.isActive());
+        QCOMPARE(monitor.m_transitionTimer.interval(), 60000);
+        monitor.refreshRemoteLinks(NetworkResourceMonitor::Refresh::Transition);
+        QCOMPARE(monitor.m_smbQuery.state(), QProcess::NotRunning);
+        monitor.m_timedOut = true;
+        monitor.finishSmbQuery(5, {});
+        QVERIFY(monitor.remoteQueryStatus().contains("超时"));
+        monitor.m_timedOut = false;
+        monitor.finishSmbQuery(1, {});
+        QVERIFY(monitor.remoteQueryStatus().contains("查询失败"));
+        monitor.finishSmbQuery(0, "[]");
+        QVERIFY(monitor.remoteQueryStatus().contains("未确认活动"));
+        monitor.finishSmbQuery(5, {});
+        // 模拟退避已结束，执行与定时器一致的真实只读本机查询。
+        monitor.m_smbQueryClock.invalidate();
+        QSignalSpy started(&monitor.m_smbQuery, &QProcess::started);
+        QVERIFY(QMetaObject::invokeMethod(&monitor.m_transitionTimer, "timeout"));
+        QTRY_COMPARE(started.count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
+        monitor.finishSmbQuery(0, R"([{"ServerName":"192.0.2.42","ClientInterfaceIndex":12,"CurrentChannels":1,"ServerLinkSpeed":100000000}])");
+        QCOMPARE(monitor.displayLink("192.0.2.42").text, QString("100 Mbps"));
+        QVERIFY(!monitor.remoteQueryStatus().contains("权限不足"));
+        monitor.finishSmbQuery(5, {});
+        monitor.refreshRemoteLinks(NetworkResourceMonitor::Refresh::Manual);
+        QTRY_COMPARE(started.count(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
 #endif
     }
 
@@ -1830,9 +2229,10 @@ private slots:
 
         NetworkResourceMonitor monitor;
         monitor.m_servers.append(QStringLiteral("example.invalid"));
+        monitor.finishSmbQuery(5, {});
+        // 查询结束会使网卡映射失效，在模拟拒绝后再指定本次已确认的实际接口。
         monitor.m_interfaces.insert(quint32(index));
         monitor.m_nextRefreshMs = 1000;
-        monitor.m_smbQueryAllowed = false;
         const auto sample = monitor.sample(monitor.m_servers, 0, interfaceIndexes);
         QCOMPARE(sample.interfaces.size(), 1);
         QCOMPARE(sample.interfaces.first().receiveBitsPerSecond, expected);
@@ -1840,6 +2240,62 @@ private slots:
         QCOMPARE(sample.referenceBytesPerSecond(), double(expected) / 8);
 #else
         QSKIP("Requires Windows interface data");
+#endif
+    }
+
+    void smbManualRetryFromHostMenu()
+    {
+#ifdef Q_OS_WIN
+        auto main = window();
+        main->m_backgroundTasksPaused = true;
+        main->m_config.hosts[0].sharePath = QStringLiteral("//192.0.2.42/share/Release");
+        main->refreshHostTable();
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        auto &monitor = *main->m_networkMonitor;
+        monitor.finishSmbQuery(5, {});
+        auto *table = main->m_hostTable;
+        const auto point = table->visualItemRect(table->item(0, 1)).center();
+        QSignalSpy started(&monitor.m_smbQuery, &QProcess::started);
+        bool clicked = false;
+        bool timedOut = false;
+        QElapsedTimer menuClock;
+        menuClock.start();
+        QTimer menuPoll;
+        menuPoll.setInterval(20);
+        connect(&menuPoll, &QTimer::timeout, main.get(), [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) {
+                if (menuClock.elapsed() >= 5000) {
+                    menuPoll.stop();
+                    timedOut = true;
+                }
+                return;
+            }
+            menuPoll.stop();
+            for (auto *action : menu->actions()) {
+                if (action->text() == "重新检测链路" && action->isEnabled()) {
+                    clicked = true;
+                    menu->setActiveAction(action);
+                    QTest::keyClick(menu, Qt::Key_Return);
+                    return;
+                }
+            }
+            menu->close();
+        });
+        menuPoll.start();
+        main->showHostTableContextMenu(point);
+        menuPoll.stop();
+        QVERIFY2(clicked && !timedOut, "Host table context menu did not open or timed out");
+        QTRY_COMPARE(started.count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
+        monitor.readSmbQuery(R"([{"ServerName":"192.0.2.42","ClientInterfaceIndex":12,"CurrentChannels":0,"ServerLinkSpeed":1000000000}])");
+        main->refreshHostLinks();
+        QCOMPARE(table->item(0, 8)->text(), QString("—"));
+        QVERIFY(table->item(0, 8)->toolTip().contains("非活动"));
+        QVERIFY(table->item(0, 8)->toolTip().contains("1 Gbps"));
+        const auto dir = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
+        if (!dir.isEmpty()) QVERIFY(table->grab().save(dir + "/history.png"));
 #endif
     }
 
@@ -4748,6 +5204,7 @@ private slots:
 
     void dumpDialogAndBadges()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires Windows OLE clipboard platform");
         auto main = window();
         main->m_backgroundTasksPaused = true;
         main->show();
@@ -4833,6 +5290,7 @@ private slots:
     void dumpUncClipboard()
     {
 #ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires Windows OLE clipboard platform");
         const QString path = R"(\\DESKTOP-U6HE6A0\share\LHJ\Release\测试 文件_11296dumpfile.dmp)";
         const QVector<Dumps::File> files{{path, QDateTime::currentDateTimeUtc(), 42}};
         QObject context;
@@ -4861,6 +5319,7 @@ private slots:
 
     void dumpQuickCopy()
     {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires Windows OLE clipboard platform");
         auto main = window();
         main->m_backgroundTasksPaused = true;
         main->show();
@@ -5184,7 +5643,7 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
-        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 3);
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 4);
 
         AppConfig config;
         config.releaseDir = source();
@@ -5208,6 +5667,8 @@ private slots:
         const QString plainText = browser->toPlainText();
         QVERIFY(plainText.contains(currentVersion));
         QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
+        QVERIFY(plainText.contains(QStringLiteral("严格校验并同步一次")));
+        QVERIFY(plainText.indexOf(QStringLiteral("严格校验并同步一次")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
         QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
         QVERIFY(plainText.contains(QStringLiteral("目标项目、配置和平台")));
         QVERIFY(plainText.contains(QStringLiteral("【我】【AI 助手】【维护方】")));
@@ -5967,10 +6428,406 @@ private slots:
             // stopAllOperations 应立即清空复制集合并归零隐藏状态栏进度。
             main->stopAllOperations();
             QVERIFY(main->m_hostsCopying.isEmpty());
+            QVERIFY(main->m_deferredCopies.isEmpty());
+            QVERIFY(main->m_strictRunningHostIds.isEmpty());
             QVERIFY(!progressWidget->isVisible());
             QCOMPARE(progressBar->value(), 0);
             QCOMPARE(main->m_copyActivity.progressPercent(), 0);
         }
+    }
+
+    void refactorStabilityAndPerformanceGuards()
+    {
+        // 1. 单文件规则在 Windows 下应填充完整 fileId/changedTicks 及 FILETIME 精度；
+        //    同时远端若截断不足 1ms 的 modifiedFraction（例如毫秒精度组件）不得触发死循环重拷。
+#ifdef Q_OS_WIN
+        const QString srcFile = source() + "/single.dll";
+        const QString dstFile = target() + "/single.dll";
+        QVERIFY(writeFile(srcFile, "SAME-PAYLOAD"));
+        QVERIFY(writeFile(dstFile, "SAME-PAYLOAD"));
+        const quint64 baseTicks = (1700000000000LL + 11644473600000LL) * 10000ULL;
+        auto setRawTicks = [](const QString &filePath, quint64 ticks) -> bool {
+            const std::wstring wpath = QDir::toNativeSeparators(filePath).toStdWString();
+            HANDLE h = CreateFileW(wpath.c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return false;
+            FILETIME ft{static_cast<DWORD>(ticks & 0xFFFFFFFFULL), static_cast<DWORD>(ticks >> 32)};
+            const bool ok = SetFileTime(h, nullptr, nullptr, &ft) != FALSE;
+            CloseHandle(h);
+            return ok;
+        };
+        QVERIFY(setRawTicks(srcFile, baseTicks + 4321));
+        QVERIFY(setRawTicks(dstFile, baseTicks));
+
+        SyncRule singleRule;
+        singleRule.relativePath = "single.dll";
+        singleRule.enabled = true;
+        QString planError;
+        QVector<SyncPlan::Scope> scopes;
+        QVERIFY2(SyncPlan::build(source(), target(), {}, {singleRule}, &scopes, &planError), qPrintable(planError));
+        const auto collected = SyncPlan::collect(source(), scopes, true, nullptr, &planError);
+        QVERIFY2(planError.isEmpty(), qPrintable(planError));
+        QCOMPARE(collected.size(), 1);
+        const auto singleEntry = collected.constBegin().value();
+        QVERIFY(singleEntry.fileId != 0);
+        QVERIFY(singleEntry.changedTicks != 0);
+        QCOMPARE(singleEntry.modifiedFraction, 4321);
+
+        // 毫秒一致、远端 sub-ms 为 0 时快速同步应视为已同步，不死循环重拷。
+        const auto noLoop = runWorker(source(), target(), {"dll"}, {}, true);
+        QCOMPARE(noLoop.state, int(SyncWorker::InSync));
+        QCOMPARE(noLoop.success, 0);
+
+        // 两端 sub-ms 均非 0 且不同时，仍能检测 NTFS 亚毫秒级变更。
+        QVERIFY(setRawTicks(dstFile, baseTicks + 1234));
+        const auto subMsDiff = runWorker(source(), target(), {"dll"}, {}, false);
+        QCOMPARE(subMsDiff.state, int(SyncWorker::Mismatch));
+#endif
+
+        // 2. NetworkResourceMonitor 链路缓存应支持通过已解析 IP 别名命中。
+#ifdef Q_OS_WIN
+        {
+            NetworkResourceMonitor monitor;
+            const QString hostName = QStringLiteral("alias-host");
+            const QHostAddress ip(QStringLiteral("192.0.2.88"));
+            monitor.m_servers = QStringList{hostName};
+            monitor.m_addresses[hostName].insert(ip);
+            monitor.readSmbQuery(R"([{"ServerName":"192.0.2.88","ServerIpAddress":"192.0.2.88","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000}])");
+            QCOMPARE(monitor.displayLink(hostName).source, LinkDisplay::Active);
+            monitor.readSmbQuery("[]");
+            const auto cached = monitor.displayLink(hostName);
+            QCOMPARE(cached.source, LinkDisplay::Cached);
+            QCOMPARE(cached.text, QStringLiteral("缓存 1 Gbps"));
+        }
+#endif
+
+        // 3. FeedbackDialog 后台刷新列表时应保留当前选中的工单，不突然清空选择。
+        {
+            FeedbackSettingsScope settings;
+            FeedbackDialog dialog;
+            dialog.m_endpoint = QUrl(QStringLiteral("https://example.invalid"));
+            dialog.m_token = "qa-token";
+            const QJsonObject payload{
+                {"reports", QJsonArray{
+                    QJsonObject{{"id", "R-1"}, {"title", "工单 1"}, {"status", "received"}, {"updated", 10}},
+                    QJsonObject{{"id", "R-2"}, {"title", "工单 2"}, {"status", "received"}, {"updated", 20}},
+                }}
+            };
+            dialog.updateReports(payload, QStringLiteral("R-2"));
+            auto *tree = dialog.findChild<QTreeWidget *>("feedbackReports");
+            QVERIFY(tree && tree->topLevelItemCount() == 2);
+            tree->setCurrentItem(tree->topLevelItem(1));
+            dialog.m_toCheck.clear();
+            dialog.updateReports(payload, QStringLiteral("R-2"));
+            QVERIFY(tree->currentItem() != nullptr);
+            QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(), QStringLiteral("R-2"));
+        }
+
+        // 4. stopAllOperations 应清空 m_deferredCopies 与 m_strictRunningHostIds；
+        //    普通快速同步排队时不应误提示“将中断严格校验”。
+        {
+            auto main = window();
+            main->m_deferredCopies.insert("qa", 1);
+            main->m_strictRunningHostIds.insert("qa");
+            main->stopAllOperations();
+            QVERIFY(main->m_deferredCopies.isEmpty());
+            QVERIFY(main->m_strictRunningHostIds.isEmpty());
+
+            main->m_backgroundTasksPaused = false;
+            QThread dummyThread;
+            main->m_runningThreads.insert("qa", &dummyThread);
+            main->syncNow();
+            const QString msg = main->statusBar()->currentMessage();
+            main->m_runningThreads.remove("qa");
+            main->m_pendingSyncAfterCurrentRun = false;
+            QVERIFY(!msg.contains(QStringLiteral("中断严格校验")));
+            QVERIFY(msg.contains(QStringLiteral("完成后会自动执行一次同步")));
+        }
+
+        // 5. 同步吞吐优先并发策略：百兆/千兆均保持高并发掩盖刷盘与元数据停顿，且避免 32 路大文件写碎远端磁盘。
+        {
+            const QVector<qint64> large109(109, 14LL * 1024 * 1024);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(large109, 100000000ULL), 8);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(large109, 1000000000ULL), 12);
+            const QVector<qint64> huge21(21, 21LL * 1024 * 1024);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(huge21, 100000000ULL), 8);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(huge21, 1000000000ULL), 8);
+            const QVector<qint64> mid50(50, 2LL * 1024 * 1024);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(mid50, 100000000ULL), 10);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(mid50, 1000000000ULL), 16);
+            const QVector<qint64> tiny500(500, 100LL * 1024);
+            QCOMPARE(SyncWorker::recommendedRobocopyThreadCount(tiny500, 100000000ULL), 12);
+            const int gigabitTiny = SyncWorker::recommendedRobocopyThreadCount(tiny500, 1000000000ULL);
+            QVERIFY(gigabitTiny >= 16 && gigabitTiny <= 24);
+        }
+
+        // 6. 虚拟 TUN/代理网卡识别应准确区分 Meta/Wintun/WireGuard 与物理以太网。
+        {
+            QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Meta"), QStringLiteral("Meta Tunnel"), 53));
+            QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Clash"), QStringLiteral("Wintun Userspace Tunnel"), 0));
+            QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("wg0"), QStringLiteral("WireGuard Tunnel"), 0));
+            QVERIFY(!NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("以太网"), QStringLiteral("Intel(R) Ethernet Connection (7) I219-V"), 6));
+        }
+    }
+
+    void networkMonitorDnsConcurrencyAndDestructionStress()
+    {
+#ifdef Q_OS_WIN
+        qRegisterMetaType<QHostInfo>();
+        auto monitor = std::make_unique<NetworkResourceMonitor>();
+        QMap<QString, QString> servers;
+        for (int i = 0; i < 16; ++i) {
+            const QString host = QStringLiteral("qa-host-%1.invalid").arg(i);
+            servers.insert(host, host);
+        }
+        monitor->setDisplayServers(servers);
+        for (int i = 0; i < 16; ++i) {
+            const QString host = QStringLiteral("qa-host-%1.invalid").arg(i);
+            monitor->m_displayLookups.insert(host, 1000 + i);
+            monitor->m_dnsLookups.insert(host, 2000 + i);
+        }
+
+        // 模拟多条 DNS 工作线程同时投递正常结果与过期 lookupId 结果，验证排队回到主线程后无竞态且过滤旧结果。
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([raw = monitor.get(), t]() {
+                for (int i = 0; i < 16; ++i) {
+                    QHostInfo stale(9000 + t * 100 + i);
+                    stale.setAddresses({QHostAddress(QStringLiteral("198.51.100.%1").arg(10 + i))});
+                    QMetaObject::invokeMethod(raw, "displayLookupFinished", Qt::QueuedConnection, Q_ARG(QHostInfo, stale));
+                    QMetaObject::invokeMethod(raw, "resourceLookupFinished", Qt::QueuedConnection, Q_ARG(QHostInfo, stale));
+
+                    if (t == 0) {
+                        QHostInfo validDisplay(1000 + i);
+                        validDisplay.setAddresses({QHostAddress(QStringLiteral("192.0.2.%1").arg(10 + i))});
+                        QMetaObject::invokeMethod(raw, "displayLookupFinished", Qt::QueuedConnection, Q_ARG(QHostInfo, validDisplay));
+
+                        QHostInfo validResource(2000 + i);
+                        validResource.setAddresses({QHostAddress(QStringLiteral("192.0.2.%1").arg(100 + i))});
+                        QMetaObject::invokeMethod(raw, "resourceLookupFinished", Qt::QueuedConnection, Q_ARG(QHostInfo, validResource));
+                    }
+                }
+            });
+        }
+        for (auto &w : workers) w.join();
+        QCoreApplication::processEvents();
+
+        for (int i = 0; i < 16; ++i) {
+            const QString host = QStringLiteral("qa-host-%1.invalid").arg(i);
+            QVERIFY(monitor->m_displayAddresses.value(host).contains(QHostAddress(QStringLiteral("192.0.2.%1").arg(10 + i))));
+            QVERIFY(!monitor->m_displayAddresses.value(host).contains(QHostAddress(QStringLiteral("198.51.100.%1").arg(10 + i))));
+            QVERIFY(monitor->m_addresses.value(host).contains(QHostAddress(QStringLiteral("192.0.2.%1").arg(100 + i))));
+        }
+
+        // 模拟在途 DNS 结果尚未处理时快速移除主机并销毁监控器，不得崩溃。
+        monitor->setDisplayServers({});
+        QHostInfo late(1000);
+        late.setAddresses({QHostAddress(QStringLiteral("192.0.2.250"))});
+        QMetaObject::invokeMethod(monitor.get(), "displayLookupFinished", Qt::QueuedConnection, Q_ARG(QHostInfo, late));
+        monitor.reset();
+        QCoreApplication::processEvents();
+#endif
+    }
+
+    void liveSmbCopyThroughputBenchmark()
+    {
+#ifdef Q_OS_WIN
+        const QString targetDir = qEnvironmentVariable("SYNC_QA_LIVE_COPY_TARGET").trimmed();
+        if (targetDir.isEmpty())
+            QSKIP("Requires SYNC_QA_LIVE_COPY_TARGET (opt-in live 1 GiB SMB throughput benchmark)");
+        if (qEnvironmentVariableIntValue("SYNC_QA_LIVE_COPY_ALLOW_CLEAN") != 1)
+            QSKIP("Requires SYNC_QA_LIVE_COPY_ALLOW_CLEAN=1 to confirm target directory can be cleaned each round");
+        const QString targetLeaf = QFileInfo(QDir::fromNativeSeparators(targetDir)).fileName();
+        QVERIFY2(targetLeaf.contains(QStringLiteral("ReleaseTest"), Qt::CaseInsensitive)
+                     || targetLeaf.contains(QStringLiteral("SyncBench"), Qt::CaseInsensitive),
+                 "Refusing to clean target directory whose leaf name does not contain ReleaseTest or SyncBench");
+
+        QString fixturePath = qEnvironmentVariable("SYNC_QA_LIVE_COPY_FIXTURE").trimmed();
+        if (fixturePath.isEmpty()) {
+            fixturePath = QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()
+                + QStringLiteral("/fixtures/benchmark-1g.zip");
+        }
+        if (!QFileInfo::exists(fixturePath))
+            QSKIP("1 GiB benchmark fixture not found (expected tests/fixtures/benchmark-1g.zip or SYNC_QA_LIVE_COPY_FIXTURE)");
+
+        QTemporaryDir extractedTemp;
+        QString sourceDir = fixturePath;
+        if (QFileInfo(fixturePath).isFile() && fixturePath.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+            QVERIFY2(extractedTemp.isValid(), "Failed to create temp extraction directory for 1 GiB benchmark fixture");
+            QProcess unzip;
+            unzip.setProcessChannelMode(QProcess::MergedChannels);
+            unzip.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+                args->flags |= CREATE_NO_WINDOW;
+            });
+            unzip.start(QStringLiteral("tar.exe"), {QStringLiteral("-xf"), QDir::toNativeSeparators(fixturePath),
+                                                    QStringLiteral("-C"), QDir::toNativeSeparators(extractedTemp.path())});
+            QVERIFY2(unzip.waitForStarted(5000), "Failed to launch tar.exe to extract benchmark fixture");
+            QVERIFY2(unzip.waitForFinished(180000) && unzip.exitStatus() == QProcess::NormalExit && unzip.exitCode() == 0,
+                     qPrintable(QStringLiteral("Failed to extract fixture zip: ") + QString::fromLocal8Bit(unzip.readAll())));
+            sourceDir = extractedTemp.path();
+        }
+        QVERIFY2(QFileInfo(sourceDir).isDir(), "Benchmark source fixture directory is invalid");
+
+        qint64 totalBytes = 0;
+        int expectedFiles = 0;
+        for (const QFileInfo &fi : QDir(sourceDir).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+            totalBytes += fi.size();
+            ++expectedFiles;
+        }
+        QVERIFY2(expectedFiles > 0 && totalBytes >= 100LL * 1024 * 1024, "Benchmark fixture appears empty or too small");
+
+        bool okRounds = false;
+        const int rounds = qBound(1, qEnvironmentVariableIntValue("SYNC_QA_LIVE_COPY_ROUNDS", &okRounds), 20);
+        const int actualRounds = okRounds ? rounds : 5;
+        bool okMin = false;
+        const double minMiBs = qEnvironmentVariable("SYNC_QA_LIVE_COPY_MIN_MIB_S").toDouble(&okMin);
+        const double thresholdMiBs = okMin ? minMiBs : 9.5;
+        bool okLink = false;
+        const quint64 remoteLinkBps = qgetenv("SYNC_QA_LIVE_COPY_LINK_BPS").toULongLong(&okLink);
+
+        const QString normalizedTarget = QDir::fromNativeSeparators(targetDir);
+
+        QString username = qEnvironmentVariable("SYNC_QA_LIVE_COPY_USER");
+        QString password = qEnvironmentVariable("SYNC_QA_LIVE_COPY_PASS");
+        const QString configHint = qEnvironmentVariable("SYNC_QA_LIVE_COPY_CONFIG").trimmed();
+        if (username.isEmpty() && password.isEmpty() && !configHint.isEmpty() && QFileInfo::exists(configHint)) {
+            const AppConfig savedCfg = ConfigManager::load(configHint);
+            const QString targetServer = normalizedTarget.mid(2).section('/', 0, 0).toLower();
+            const auto pickFrom = [&](const QVector<HostEntry> &hosts) {
+                for (const HostEntry &h : hosts) {
+                    const QString hServer = QDir::fromNativeSeparators(h.sharePath).mid(2).section('/', 0, 0).toLower();
+                    if (!h.username.isEmpty() && (hServer == targetServer || hServer.contains(QStringLiteral("u6he6a0")))) {
+                        username = h.username;
+                        password = h.password;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (!pickFrom(savedCfg.hosts)) {
+                for (const ReleaseProfile &p : savedCfg.releaseProfiles) {
+                    if (pickFrom(p.hosts)) break;
+                }
+            }
+        }
+
+        // 若目标共享尚未建立凭据会话，先通过一次只读 SyncWorker 建立共享连接。
+        if (!QFileInfo::exists(normalizedTarget) && !username.isEmpty()) {
+            HostEntry authHost;
+            authHost.id = QStringLiteral("live-bench-auth");
+            authHost.name = QStringLiteral("LiveBenchAuth");
+            authHost.sharePath = normalizedTarget;
+            authHost.username = username;
+            authHost.password = password;
+            SyncWorker authWorker(authHost, sourceDir, {"dll"}, false, {}, nullptr, {}, {}, CopyEngine::Robocopy, {});
+            authWorker.process();
+        }
+        QVERIFY2(QFileInfo::exists(normalizedTarget) && QFileInfo(normalizedTarget).isDir(),
+                 qPrintable(QStringLiteral("Live benchmark target directory is not accessible: ") + targetDir));
+
+        const auto cleanTarget = [&]() -> bool {
+            QDir dir(normalizedTarget);
+            for (const QFileInfo &entry : dir.entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries)) {
+                if (entry.isDir()) {
+                    if (!QDir(entry.absoluteFilePath()).removeRecursively()) return false;
+                } else {
+                    if (!QFile::remove(entry.absoluteFilePath())) return false;
+                }
+            }
+            return dir.entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty();
+        };
+
+        QVector<double> speeds;
+        QVector<qint64> recheckTimes;
+        for (int round = 1; round <= actualRounds; ++round) {
+            QVERIFY2(cleanTarget(), qPrintable(QStringLiteral("Failed to clean target before round %1").arg(round)));
+
+            HostEntry host;
+            host.id = QStringLiteral("live-bench");
+            host.name = QStringLiteral("LiveBenchmark");
+            host.sharePath = normalizedTarget;
+            host.username = username;
+            host.password = password;
+
+            QElapsedTimer copyClock;
+            copyClock.start();
+            SyncWorker worker(host, sourceDir, {"dll", "exe", "pdb"}, true, {}, nullptr, {}, {}, CopyEngine::Robocopy, {});
+            if (okLink && remoteLinkBps > 0) worker.setRemoteLinkBitsPerSecond(remoteLinkBps);
+            int finalState = -1;
+            int copyOkCount = 0;
+            int finishedCount = 0;
+            QString finalDetail;
+            QStringList copiedList;
+            QObject::connect(&worker, &SyncWorker::stateChanged, [&](const QString &, int st, int, const QString &, const QString &detail, const QString &) {
+                finalState = st;
+                finalDetail = detail;
+            });
+            QObject::connect(&worker, &SyncWorker::copySucceeded, [&](const QString &, const QDateTime &) { ++copyOkCount; });
+            QObject::connect(&worker, &SyncWorker::finished, [&](const QString &) { ++finishedCount; });
+            QObject::connect(&worker, &SyncWorker::recentFilesChanged, [&](const QString &, const QStringList &files, const QString &) {
+                copiedList = files;
+            });
+            worker.process();
+            const qint64 elapsedMs = copyClock.elapsed();
+
+            QVERIFY2(finishedCount == 1, "SyncWorker did not emit finished");
+            QVERIFY2(finalState == int(SyncWorker::InSync),
+                     qPrintable(QStringLiteral("Round %1 copy failed (state=%2): %3").arg(round).arg(finalState).arg(finalDetail)));
+            QCOMPARE(copyOkCount, 1);
+            QCOMPARE(copiedList.size(), expectedFiles);
+
+            // 拷贝后立即执行一次纯检查复扫，确认零漏拷、零时间戳误判重拷且扫描耗时低。
+            QElapsedTimer recheckClock;
+            recheckClock.start();
+            SyncWorker verifier(host, sourceDir, {"dll", "exe", "pdb"}, false, {}, nullptr, {}, {}, CopyEngine::Robocopy, {});
+            int verifyState = -1;
+            QString verifyDetail;
+            QObject::connect(&verifier, &SyncWorker::stateChanged, [&](const QString &, int st, int, const QString &, const QString &detail, const QString &) {
+                verifyState = st;
+                verifyDetail = detail;
+            });
+            verifier.process();
+            const qint64 recheckMs = recheckClock.elapsed();
+            QVERIFY2(verifyState == int(SyncWorker::InSync),
+                     qPrintable(QStringLiteral("Round %1 post-copy recheck mismatch (state=%2): %3").arg(round).arg(verifyState).arg(verifyDetail)));
+            QVERIFY2(recheckMs < 5000,
+                     qPrintable(QStringLiteral("Round %1 post-copy recheck too slow: %2 ms").arg(round).arg(recheckMs)));
+
+            const double mib = double(totalBytes) / (1024.0 * 1024.0);
+            const double sec = qMax(0.001, double(elapsedMs) / 1000.0);
+            const double mibPerSec = mib / sec;
+            speeds.append(mibPerSec);
+            recheckTimes.append(recheckMs);
+            qInfo().noquote() << QStringLiteral("[LIVE-BENCH] Round %1/%2: %3 files, %4 MiB, copy=%5s, speed=%6 MiB/s, recheck=%7ms")
+                                     .arg(round).arg(actualRounds).arg(expectedFiles)
+                                     .arg(mib, 0, 'f', 1).arg(sec, 0, 'f', 2).arg(mibPerSec, 0, 'f', 2).arg(recheckMs);
+            if (thresholdMiBs > 0.0) {
+                QVERIFY2(mibPerSec >= thresholdMiBs,
+                         qPrintable(QStringLiteral("Round %1 throughput regression: %2 MiB/s < threshold %3 MiB/s")
+                                        .arg(round).arg(mibPerSec, 0, 'f', 2).arg(thresholdMiBs, 0, 'f', 2)));
+            }
+        }
+
+        // 测试结束后还原空目录，避免在目标机台遗留 1 GiB 测试文件。
+        QVERIFY2(cleanTarget(), "Failed to clean target directory after live benchmark");
+
+        double sumSpeed = 0.0;
+        double minSpd = speeds.first();
+        double maxSpd = speeds.first();
+        for (double s : speeds) {
+            sumSpeed += s;
+            minSpd = qMin(minSpd, s);
+            maxSpd = qMax(maxSpd, s);
+        }
+        qint64 maxRecheck = 0;
+        for (qint64 ms : recheckTimes) maxRecheck = qMax(maxRecheck, ms);
+        qInfo().noquote() << QStringLiteral("[LIVE-BENCH] Summary (%1 rounds x %2 MiB): avg=%3 MiB/s, min=%4 MiB/s, max=%5 MiB/s, maxRecheck=%6ms")
+                                 .arg(actualRounds).arg(double(totalBytes) / (1024.0 * 1024.0), 0, 'f', 1)
+                                 .arg(sumSpeed / speeds.size(), 0, 'f', 2).arg(minSpd, 0, 'f', 2).arg(maxSpd, 0, 'f', 2).arg(maxRecheck);
+#else
+        QSKIP("Requires Windows SMB environment");
+#endif
     }
 };
 

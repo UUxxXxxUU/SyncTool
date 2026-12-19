@@ -1,4 +1,4 @@
-﻿#pragma execution_character_set("utf-8")
+#pragma execution_character_set("utf-8")
 #include "mainwindow.h"
 #include "themes.h"
 
@@ -492,6 +492,7 @@ private:
 struct SyncRoundFeedback
 {
     int running = 0;
+    bool deferred = false;
     QStringList copied;
     QStringList failures;
     int upToDate = 0;
@@ -745,7 +746,7 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
 
     statusBar()->showMessage(QString("配置文件：%1").arg(QDir::toNativeSeparators(m_configPath)), 5000);
     QTimer::singleShot(300, this, [this]() {
-        if (!m_backgroundTasksPaused) {
+        if (m_startupCheckPending && !m_backgroundTasksPaused) {
             startOperations(m_config.autoSync);
         }
     });
@@ -830,6 +831,10 @@ bool MainWindow::event(QEvent *event)
         || event->type() == QEvent::WindowStateChange) {
         updateUpdateIndicators();
     }
+    if (event->type() == QEvent::Show || event->type() == QEvent::Resize
+        || event->type() == QEvent::WindowStateChange) {
+        positionFeedbackUnreadBadge();
+    }
     if ((event->type() == QEvent::Hide || (event->type() == QEvent::WindowStateChange && isMinimized()))
         && m_resourceUsageDialog) {
         m_resourceUsageDialog->close();
@@ -851,6 +856,12 @@ bool MainWindow::event(QEvent *event)
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_ui->menubar
+        && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest
+            || event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange
+            || event->type() == QEvent::Show)) {
+        positionFeedbackUnreadBadge();
+    }
     if (watched == m_ui->showPasswordButton
         && (event->type() == QEvent::Leave || event->type() == QEvent::FocusOut
             || event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide
@@ -1151,8 +1162,10 @@ void MainWindow::setupUi()
     m_networkMonitor = std::make_shared<NetworkResourceMonitor>();
     auto *linkTimer = new QTimer(this);
     connect(linkTimer, &QTimer::timeout, this, [this] {
-        if (m_isClosing || !isVisible() || isMinimized() || m_config.hosts.isEmpty()) return;
-        m_networkMonitor->refreshRemoteLinks();
+        if (m_isClosing || m_config.hosts.isEmpty()) return;
+        if ((!isVisible() || isMinimized()) && m_hostsCopying.isEmpty()) return;
+        m_networkMonitor->refreshRemoteLinks(m_hostsCopying.isEmpty()
+            ? NetworkResourceMonitor::Refresh::Periodic : NetworkResourceMonitor::Refresh::Copying);
         refreshHostLinks();
     });
     linkTimer->start(2000);
@@ -1177,10 +1190,22 @@ void MainWindow::setupUi()
     connect(m_ui->checkUpdatesAction, &QAction::triggered, this, &MainWindow::checkForUpdates);
     auto *feedbackAction = m_ui->helpMenu->addAction(QStringLiteral("反馈问题 / 提需求"));
     feedbackAction->setObjectName(QStringLiteral("feedbackCenterAction"));
-    auto *feedback = new FeedbackDialog(this, m_resourceMonitor);
-    connect(feedback, &FeedbackDialog::unreadChanged, feedbackAction, [feedbackAction](int unread) {
-        feedbackAction->setText(unread > 0 ? QStringLiteral("反馈问题 / 提需求（%1）").arg(unread)
-                                          : QStringLiteral("反馈问题 / 提需求"));
+    m_feedback = new FeedbackDialog(this, m_resourceMonitor);
+    auto *feedback = m_feedback;
+    m_feedbackUnreadBadge = new QPushButton(m_ui->menubar);
+    m_feedbackUnreadBadge->setObjectName("feedbackUnreadBadge");
+    m_feedbackUnreadBadge->setToolTip("查看未读反馈");
+    m_feedbackUnreadBadge->setFocusPolicy(Qt::NoFocus);
+    m_feedbackUnreadBadge->setCursor(Qt::PointingHandCursor);
+    m_feedbackUnreadBadge->hide();
+    m_ui->menubar->installEventFilter(this);
+    connect(m_feedbackUnreadBadge, &QPushButton::clicked, feedback, &FeedbackDialog::openUnread);
+    connect(feedback, &FeedbackDialog::unreadChanged, this, [this, feedbackAction](int unread) {
+        m_feedbackUnreadCount = qMax(0, unread);
+        m_copyActivity.setFeedbackUnread(m_feedbackUnreadCount);
+        positionFeedbackUnreadBadge();
+        feedbackAction->setText(m_feedbackUnreadCount > 0 ? QStringLiteral("反馈问题 / 提需求（%1）").arg(m_feedbackUnreadCount)
+                                                          : QStringLiteral("反馈问题 / 提需求"));
     });
     connect(feedback, &FeedbackDialog::checkUpdatesRequested, this, &MainWindow::checkForUpdates);
     connect(feedbackAction, &QAction::triggered, feedback, [feedback] {
@@ -1265,6 +1290,7 @@ void MainWindow::setupUi()
         startOperations(false);
     });
     connect(m_ui->syncButton, &QPushButton::clicked, this, &MainWindow::syncNow);
+    connect(m_ui->strictSyncAction, &QAction::triggered, this, [this] { requestManualSync(true); });
     connect(m_ui->stopButton, &QPushButton::clicked, this, &MainWindow::stopAllOperations);
     connect(m_ui->addHostButton, &QPushButton::clicked, this, [this]() { addOrUpdateHost(false); });
     connect(m_ui->updateHostButton, &QPushButton::clicked, this, [this]() { addOrUpdateHost(true); });
@@ -1572,6 +1598,10 @@ void MainWindow::showPreferences()
     auto *shortcuts = new ShortcutPreferences(*m_shortcuts, m_config.shortcuts, ui.shortcutsTab);
     ui.shortcutsLayout->addWidget(shortcuts);
     ui.shortcutFeedbackCheck->setChecked(m_config.showShortcutFeedback);
+    ui.feedbackNotificationsCheck->setChecked(m_config.feedbackNotifications);
+    ui.feedbackPreviewCheck->setChecked(m_config.feedbackPreview);
+    ui.feedbackPreviewCheck->setEnabled(m_config.feedbackNotifications);
+    connect(ui.feedbackNotificationsCheck, &QCheckBox::toggled, ui.feedbackPreviewCheck, &QWidget::setEnabled);
     ui.autoSyncCheck->setChecked(m_config.autoSync);
     ui.showTaskbarSyncProgressCheck->setChecked(m_config.showTaskbarSyncProgress);
     ui.showStatusBarSyncProgressCheck->setChecked(m_config.showStatusBarSyncProgress);
@@ -1622,6 +1652,8 @@ void MainWindow::showPreferences()
         AppConfig preferences = m_config;
         preferences.shortcuts = shortcuts->bindings();
         preferences.showShortcutFeedback = ui.shortcutFeedbackCheck->isChecked();
+        preferences.feedbackNotifications = ui.feedbackNotificationsCheck->isChecked();
+        preferences.feedbackPreview = ui.feedbackPreviewCheck->isChecked();
         preferences.autoSync = ui.autoSyncCheck->isChecked();
         preferences.showTaskbarSyncProgress = ui.showTaskbarSyncProgressCheck->isChecked();
         preferences.showStatusBarSyncProgress = ui.showStatusBarSyncProgressCheck->isChecked();
@@ -1668,6 +1700,8 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     next.showStatusBarSyncProgress = preferences.showStatusBarSyncProgress;
     next.shortcuts = preferences.shortcuts;
     next.showShortcutFeedback = preferences.showShortcutFeedback;
+    next.feedbackNotifications = preferences.feedbackNotifications;
+    next.feedbackPreview = preferences.feedbackPreview;
     next.startWithSystem = preferences.startWithSystem;
     next.scanIntervalSeconds = qBound(1, preferences.scanIntervalSeconds, 3600);
     next.copyEngine = preferences.copyEngine;
@@ -1692,6 +1726,7 @@ bool MainWindow::applyPreferences(const AppConfig &preferences, QString *errorMe
     const bool shortcutsChanged = next.shortcuts != m_config.shortcuts;
     const bool silentUpdateChanged = m_config.silentUpdate != next.silentUpdate;
     m_config = std::move(next);
+    m_feedback->setNotifications(m_config.feedbackNotifications, m_config.feedbackPreview);
     Diagnostics::record("config.preferences_saved", QString("auto=%1 interval=%2 retention_days=%3")
                         .arg(m_config.autoSync).arg(m_config.scanIntervalSeconds).arg(m_config.logRetentionDays));
     Diagnostics::maintain(m_config.logRetentionDays);
@@ -3192,6 +3227,7 @@ void MainWindow::loadConfiguration()
 
 void MainWindow::applyConfigToUi()
 {
+    m_feedback->setNotifications(m_config.feedbackNotifications, m_config.feedbackPreview);
     applyHostTableColumnWidths();
     updateSettingsSummary();
     updateSyncProgressIndicators();
@@ -3219,7 +3255,7 @@ void MainWindow::applyHostTableColumnWidths()
     if (!m_hostTable) return;
     m_isApplyingColumnWidths = true;
     const int progressDefault = qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40);
-    const int linkWidth = qMax(100, m_hostTable->fontMetrics().horizontalAdvance("100 Mbps") + 24);
+    const int linkWidth = qMax(120, m_hostTable->fontMetrics().horizontalAdvance("缓存 100 Mbps") + 24);
     const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth, 70};
     const int savedCount = m_config.hostTableColumnWidths.size();
     const bool useSaved = (savedCount >= kLinkColumn && savedCount <= kHostTableColumnCount)
@@ -3835,27 +3871,16 @@ void MainWindow::refreshHostLinks()
             item->setForeground(m_linkUnknownColor);
             continue;
         }
-        const auto links = m_networkMonitor->remoteLinks(server);
+        const auto display = m_networkMonitor->displayLink(server);
         QStringList details{server};
-        QString text = "—";
+        details.append(display.details);
         QColor color = m_linkUnknownColor;
-        if (links.isEmpty()) {
-            details << m_networkMonitor->remoteQueryStatus();
-        } else {
-            for (const auto &link : links) details << link.description();
-            if (links.size() == 1) {
-                const auto speed = links.first().bitsPerSecond;
-                text = links.first().speedText();
-                if (speed > 0)
-                    color = speed >= 1000000000 ? m_linkFastColor
-                          : speed >= 100000000 ? m_linkLimitedColor : m_linkSlowColor;
-            } else {
-                text = QString("多链路（%1）").arg(links.size());
-            }
-        }
+        if (display.speed > 0)
+            color = display.speed >= 1000000000 ? m_linkFastColor
+                  : display.speed >= 100000000 ? m_linkLimitedColor : m_linkSlowColor;
         const auto checked = m_networkMonitor->lastLinkCheck();
-        if (checked.isValid()) details << "最近检测：" + checked.toString("yyyy-MM-dd HH:mm:ss");
-        item->setText(text);
+        if (checked.isValid()) details << "SMB 最近检测：" + checked.toString("yyyy-MM-dd HH:mm:ss");
+        item->setText(display.text);
         item->setToolTip(details.join('\n'));
         item->setForeground(color.isValid() ? QBrush(color) : QBrush());
     }
@@ -4076,7 +4101,34 @@ void MainWindow::saveConfiguration()
         {"types", QJsonArray::fromStringList(m_config.selectedFileTypes)}, {"exclusions", QJsonArray::fromStringList(m_config.excludedFilePatterns)}});
 }
 
+void MainWindow::positionFeedbackUnreadBadge()
+{
+    if (!m_feedbackUnreadBadge || !m_ui || !m_ui->menubar || !m_ui->helpMenu) return;
+    if (m_feedbackUnreadCount <= 0) {
+        m_feedbackUnreadBadge->hide();
+        return;
+    }
+    const QRect rect = m_ui->menubar->actionGeometry(m_ui->helpMenu->menuAction());
+    if (!rect.isValid() || rect.width() <= 0) {
+        m_feedbackUnreadBadge->setText(m_feedbackUnreadCount > 99 ? "99+" : QString::number(m_feedbackUnreadCount));
+        m_feedbackUnreadBadge->show();
+        return;
+    }
+    const int width = m_feedbackUnreadCount > 9 ? 32 : 20;
+    const int x = qMin(rect.right() + 2, qMax(0, m_ui->menubar->width() - width - 4));
+    const int y = qMax(0, rect.center().y() - 9);
+    m_feedbackUnreadBadge->setText(m_feedbackUnreadCount > 99 ? "99+" : QString::number(m_feedbackUnreadCount));
+    m_feedbackUnreadBadge->setGeometry(x, y, width, 20);
+    m_feedbackUnreadBadge->show();
+    m_feedbackUnreadBadge->raise();
+}
+
 void MainWindow::syncNow()
+{
+    requestManualSync(false);
+}
+
+void MainWindow::requestManualSync(bool strict)
 {
     if (m_isClosing) {
         return;
@@ -4090,10 +4142,17 @@ void MainWindow::syncNow()
                 : QStringLiteral("手动同步已排队"), QStringLiteral("当前任务结束后执行"), SyncCompletionToast::Information);
         }
         m_pendingShortcut |= fromShortcut;
+        m_pendingStrictSync |= strict;
         m_pendingSyncAfterCurrentRun = true;
-        statusBar()->showMessage("当前正在检查/同步，完成后会自动执行一次同步", 3000);
+        const bool interruptingStrict = !m_strictRunningHostIds.isEmpty();
+        if (interruptingStrict) {
+            for (const auto &flag : m_verificationYieldFlags) flag->store(true);
+        }
+        statusBar()->showMessage(m_pendingStrictSync ? "严格校验并同步已排队"
+            : interruptingStrict ? "快速同步已排队，将中断严格校验，正在复制的文件会继续完成"
+                                 : "当前正在检查/同步，完成后会自动执行一次同步", 3000);
     } else {
-        startOperations(true, false, fromShortcut);
+        startOperations(true, false, fromShortcut, {}, strict);
     }
 }
 
@@ -4106,7 +4165,10 @@ void MainWindow::stopAllOperations()
 
     m_backgroundTasksPaused = true;
     m_pendingSyncAfterCurrentRun = false;
+    m_pendingStrictSync = false;
     m_pendingShortcut = false;
+    m_deferredCopies.clear();
+    m_strictRunningHostIds.clear();
     m_pendingSyncStatusMessage.clear();
     m_config.autoSync = false;
     updateSettingsSummary();
@@ -4287,6 +4349,9 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
     const HostEntry host = m_config.hosts.at(row);
 #ifdef Q_OS_WIN
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
+    auto *recheck = menu.addAction("重新检测链路");
+    const auto *link = m_hostTable->item(row, kLinkColumn);
+    recheck->setEnabled(m_networkMonitor && link && !link->data(Qt::UserRole).toString().isEmpty());
     menu.addSeparator();
     auto *file = menu.addAction("复制最新 Dump 文件");
     auto *path = menu.addAction("复制最新 Dump 完整路径");
@@ -4294,6 +4359,12 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
 #endif
     QAction *selectedAction = menu.exec(m_hostTable->viewport()->mapToGlobal(position));
 #ifdef Q_OS_WIN
+    if (selectedAction == recheck && m_networkMonitor) {
+        m_networkMonitor->refreshRemoteLinks(NetworkResourceMonitor::Refresh::Manual);
+        refreshHostLinks();
+        statusBar()->showMessage("正在重新检测 SMB 链路，检测结果将显示在链路速率列。", 4000);
+        return;
+    }
     if (selectedAction == list) showDumps(host);
     if (selectedAction == file || selectedAction == path) {
         statusBar()->showMessage("正在查找最新 Dump 文件…");
@@ -4416,19 +4487,13 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
     if (nowCopying) {
         if (!wasCopying) {
             m_hostRuntimeStates[hostId].progressPercent = 0;
-            if (m_networkMonitor) {
-                m_networkMonitor->refreshRemoteLinks(true);
-                // 刚开始复制时 SMB 通道可能尚未建立，避免等到下一轮常规刷新。
-                if (m_hostsCopying.isEmpty()) QTimer::singleShot(5500, this, [this] {
-                    if (!m_isClosing && !m_hostsCopying.isEmpty())
-                        m_networkMonitor->refreshRemoteLinks(true);
-                });
-            }
         }
         m_hostsCopying.insert(hostId);
     } else {
         m_hostsCopying.remove(hostId);
     }
+    if (wasCopying != nowCopying && m_networkMonitor)
+        m_networkMonitor->refreshRemoteLinks(NetworkResourceMonitor::Refresh::Transition);
     updateSyncProgressIndicators();
     if (wasCopying != nowCopying && m_config.releaseProfiles.size() > 1) {
         refreshReleaseProfilesUi();
@@ -4648,14 +4713,20 @@ QVector<int> MainWindow::targetRows() const
     return rows;
 }
 
-void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fromShortcut, const QString &onlyProfileId)
+void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fromShortcut,
+                                 const QString &onlyProfileId, bool strict)
 {
     if (m_isClosing || m_backgroundTasksPaused) {
         return;
     }
 
+    // 启动后立即手动同步时，延迟检查不得再次扫描或覆盖刚完成的结果。
+    if (onlyProfileId.isEmpty()) m_startupCheckPending = false;
     collectUiToConfig();
-    for (const auto &host : m_config.hosts) m_dumps->scan(host, !backgroundPoll);
+    // 执行复制时延后到复制完成后再扫描 Dump，避免在复制刚开始时与 SMB 传输争抢同一通道。
+    if (!performCopy) {
+        for (const auto &host : m_config.hosts) m_dumps->scan(host, !backgroundPoll);
+    }
     const bool feedback = fromShortcut && m_config.showShortcutFeedback;
     auto logSkipped = [&](const QString &reason) {
         const QJsonObject result{{"reason", reason}, {"copy", performCopy}};
@@ -4751,6 +4822,16 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                                       profile.syncRules, nullptr, profile.excludedFilePatterns,
                                       m_resourceMonitor, profile.copyEngine, profile.testCopyFileTypes);
         worker->setLocalSnapshot(task.snapshot);
+        worker->setStrictVerification(strict);
+        if (m_networkMonitor) {
+            const QString server = smbServerForPath(host.sharePath);
+            if (!server.isEmpty()) {
+                const auto display = m_networkMonitor->displayLink(server);
+                if ((display.source == LinkDisplay::Active || display.source == LinkDisplay::Cached) && display.speed > 0) {
+                    worker->setRemoteLinkBitsPerSecond(display.speed);
+                }
+            }
+        }
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);
@@ -4763,6 +4844,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         ++round->running;
         struct OperationDisplay {
             bool copying = false;
+            bool verifying = false;
+            bool deferredCopy = false;
             int pendingPercent = -1;
             QString pendingDetail;
             int finalState = SyncWorker::Checking;
@@ -4770,10 +4853,30 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             bool copied = false;
         };
         const auto display = std::make_shared<OperationDisplay>();
+        if (m_deferredCopies.contains(host.id))
+            display->deferredCopy = m_deferredCopies.take(host.id) == revision && performCopy;
         connect(thread, &QThread::started, worker, &SyncWorker::process);
+        connect(worker, &SyncWorker::verificationProgress, this, [this, revision, display](
+                const QString &id, int percent, const QString &detail) {
+            if (m_syncContextRevisions.value(id) != revision || m_stoppingHostIds.contains(id)) return;
+            if (!display->verifying) {
+                display->verifying = true;
+                handleWorkerState(id, SyncWorker::Checking, 0, QStringLiteral("校验中"), detail, detail);
+            }
+            handleWorkerProgress(id, percent, detail);
+        });
+        connect(worker, &SyncWorker::verificationDeferred, this, [this, revision, display, round](
+                const QString &id, bool copied) {
+            round->deferred = true;
+            if (m_syncContextRevisions.value(id) != revision || m_stoppingHostIds.contains(id)) return;
+            // 已复制的批次等下一轮核对成功再更新上次同步时间。
+            if (copied || display->deferredCopy) m_deferredCopies.insert(id, revision);
+            handleWorkerState(id, SyncWorker::Checking, 0, QStringLiteral("已排队"),
+                              QStringLiteral("本次校验已中断，等待手动同步"), QString());
+        });
         connect(worker, &SyncWorker::progressChanged, this, [this, revision, preserveChecking, display](const QString &hostId, int percent, const QString &detail) {
             if (m_syncContextRevisions.value(hostId) != revision) return;
-            if (preserveChecking && !display->copying) { display->pendingPercent = percent; display->pendingDetail = detail; return; }
+            if (preserveChecking && !display->copying && !display->verifying) { display->pendingPercent = percent; display->pendingDetail = detail; return; }
             handleWorkerProgress(hostId, percent, detail);
         });
         connect(worker, &SyncWorker::recentFilesChanged, this, [this](const QString &hostId, const QStringList &files, const QString &title) {
@@ -4788,15 +4891,18 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             if (state == SyncWorker::Syncing) {
                 if (backgroundPoll && !display->copying) statusBar()->showMessage("检测到文件差异，开始自动同步", 3000);
                 display->copying = true;
+                display->verifying = false;
             }
             if (preserveChecking && state == SyncWorker::Checking) return;
             const bool terminal = state != SyncWorker::Checking && state != SyncWorker::Syncing && state != SyncWorker::Stopping;
             if (terminal) {
                 display->finalState = state;
                 display->finalStatus = status;
+                if (state == SyncWorker::InSync && display->deferredCopy && !display->copying)
+                    display->copied = handleWorkerCopySucceeded(hostId, QDateTime::currentDateTimeUtc(), revision);
             }
             const auto previous = m_checkDisplays.constFind(hostId);
-            if (terminal && backgroundPoll && !display->copying && previous != m_checkDisplays.constEnd()
+            if (terminal && backgroundPoll && !display->copying && !display->verifying && previous != m_checkDisplays.constEnd()
                 && previous->revision == revision && previous->signature == signature) return;
             // 先等最终结果决定是否更新，恢复一致时仍须应用被暂存的“无需复制”完成进度。
             if (terminal && display->pendingPercent >= 0) handleWorkerProgress(hostId, display->pendingPercent, display->pendingDetail);
@@ -4827,10 +4933,12 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                 else if (!display->finalStatus.isEmpty())
                     round->failures.append(QStringLiteral("%1（%2）").arg(name, display->finalStatus));
             }
-            if (--round->running == 0 && !m_isClosing && !m_backgroundTasksPaused)
+            if (--round->running == 0 && !m_isClosing && !m_backgroundTasksPaused && !round->deferred)
                 round->showResult(*m_syncCompletionToast, feedback && m_config.showShortcutFeedback);
             m_runningThreads.remove(host.id);
             m_cancellationFlags.remove(host.id);
+            m_verificationYieldFlags.remove(host.id);
+            m_strictRunningHostIds.remove(host.id);
             if (m_stoppingHostIds.remove(host.id)) {
                 HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
                 runtime.hasState = true;
@@ -4861,8 +4969,10 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                     m_pendingSyncStatusMessage.clear();
                     statusBar()->showMessage(pendingMessage, 3000);
                     const bool fromShortcut = m_pendingShortcut;
+                    const bool strictSync = m_pendingStrictSync;
+                    m_pendingStrictSync = false;
                     m_pendingShortcut = false;
-                    startOperations(true, false, fromShortcut);
+                    startOperations(true, false, fromShortcut, {}, strictSync);
                     return;
                 }
 
@@ -4873,6 +4983,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 
         m_runningThreads.insert(host.id, thread);
         m_cancellationFlags.insert(host.id, worker->cancellationFlag());
+        m_verificationYieldFlags.insert(host.id, worker->verificationYieldFlag());
+        if (strict) m_strictRunningHostIds.insert(host.id);
         if (!preserveChecking) {
             HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
             runtime.hasState = true;

@@ -41,6 +41,9 @@ public:
         SyncPlan::Files files;
     };
     void setLocalSnapshot(const std::shared_ptr<LocalSnapshot> &snapshot) { m_snapshot = snapshot; }
+    void setStrictVerification(bool enabled) { m_strictVerification = enabled; }
+    void setRemoteLinkBitsPerSecond(quint64 bitsPerSecond) { m_remoteLinkBitsPerSecond = bitsPerSecond; }
+    static int recommendedRobocopyThreadCount(const QVector<qint64> &fileSizes, quint64 remoteLinkBitsPerSecond = 0);
 
     struct ComparisonSummary
     {
@@ -68,6 +71,7 @@ public:
     static QString managedRcloneDir();
     static QString findRcloneExecutable();
     std::shared_ptr<std::atomic<bool>> cancellationFlag() const;
+    std::shared_ptr<std::atomic<bool>> verificationYieldFlag() const { return m_yieldVerification; }
     static void releaseShareConnections();
     struct DumpFile {
         QString path;
@@ -85,6 +89,8 @@ public slots:
     void cancel();
 
 signals:
+    void verificationProgress(const QString &hostId, int percent, const QString &detail);
+    void verificationDeferred(const QString &hostId, bool copied);
     void copySucceeded(const QString &hostId, const QDateTime &completedUtc);
     void progressChanged(const QString &hostId, int percent, const QString &detail);
     void recentFilesChanged(const QString &hostId, const QStringList &files, const QString &title);
@@ -134,7 +140,10 @@ private:
     QByteArray m_diagnosticConfiguration;
     QByteArray m_comparisonSignature;
     bool m_performCopy = false;
+    bool m_strictVerification = false;
+    quint64 m_remoteLinkBitsPerSecond = 0;
     std::shared_ptr<std::atomic<bool>> m_cancelled;
+    std::shared_ptr<std::atomic<bool>> m_yieldVerification = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
     CopyEngine m_copyEngine;
     QStringList m_testCopyFileTypes;

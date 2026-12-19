@@ -94,7 +94,7 @@ struct ReleaseProfile
 // 应用持久化配置。
 struct AppConfig
 {
-    static constexpr int kCurrentFeatureGuideVersion = 3;
+    static constexpr int kCurrentFeatureGuideVersion = 4;
 
     QString releaseDir;
     QStringList fileTypes;
@@ -113,6 +113,8 @@ struct AppConfig
     QStringList releaseDirHistory;
     QVector<ShortcutBinding> shortcuts;
     bool showShortcutFeedback = true;
+    bool feedbackNotifications = true;
+    bool feedbackPreview = false;
     CopyEngine copyEngine = CopyEngine::Robocopy;
     QStringList testCopyFileTypes;
     QVector<ReleaseProfile> releaseProfiles;
