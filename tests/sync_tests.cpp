@@ -364,7 +364,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.28");
+        QApplication::setApplicationVersion("1.1.29");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -1070,13 +1070,38 @@ private slots:
         connect(table->model(), &QAbstractItemModel::dataChanged, &observer, [&] {
             statuses << table->item(0, 5)->text();
         });
+        auto *toolsMenu = main->findChild<QMenu *>("toolsMenu");
+        auto *troubleshootingMenu = main->findChild<QMenu *>("troubleshootingMenu");
         auto *action = main->findChild<QAction *>("strictSyncAction");
-        QVERIFY(action);
-        action->trigger();
+        QVERIFY(toolsMenu && troubleshootingMenu && action);
+        // 应收纳在「工具 → 排障与维护」低频子菜单内，不占一级常用位置。
+        QVERIFY(!toolsMenu->actions().contains(action));
+        QVERIFY(troubleshootingMenu->actions().contains(action));
+        const auto triggerWithChoice = [&](const QString &buttonText) {
+            bool sawExplain = false;
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                if (auto *lbl = dialog->findChild<QLabel *>(QStringLiteral("strictSyncConfirmLabel")))
+                    sawExplain = lbl->text().contains(QStringLiteral("平时无需使用本功能"));
+                for (auto *btn : dialog->findChildren<QAbstractButton *>()) {
+                    if (btn->text() == buttonText) {
+                        btn->click();
+                        return;
+                    }
+                }
+                dialog->reject();
+            });
+            action->trigger();
+            QVERIFY2(sawExplain && driver.handled() && !driver.timedOut(), "Strict sync explanation dialog did not appear");
+        };
+        // 点「取消」不应启动比对。
+        triggerWithChoice(QStringLiteral("取消"));
+        QVERIFY(workersAreIdle(*main));
+        // 紧接着直接启动一次严格校验并立即测试在途抢占/排队（避免模态框轮询期间极小测试文件已提前结束造成竞态）。
+        main->requestManualSync(true);
         QVERIFY(!workersAreIdle(*main));
         QVERIFY(!main->m_startupCheckPending);
         if (existing == "AAA") main->syncNow();
-        else action->trigger();
+        else main->requestManualSync(true);
         QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
         QVERIFY(statuses.contains(QStringLiteral("校验中")));
         QVERIFY(statuses.contains(QStringLiteral("已排队")));
@@ -1090,7 +1115,7 @@ private slots:
         main->syncNow();
         QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
         QCOMPARE(readFile(target() + "/app.exe"), QByteArray("BBB"));
-        action->trigger();
+        triggerWithChoice(QStringLiteral("开始比对"));
         QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
         QCOMPARE(readFile(target() + "/app.exe"), QByteArray("AAA"));
     }
@@ -5667,8 +5692,8 @@ private slots:
         const QString plainText = browser->toPlainText();
         QVERIFY(plainText.contains(currentVersion));
         QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
-        QVERIFY(plainText.contains(QStringLiteral("严格校验并同步一次")));
-        QVERIFY(plainText.indexOf(QStringLiteral("严格校验并同步一次")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
+        QVERIFY(plainText.contains(QStringLiteral("按内容逐字节比对并修复…")));
+        QVERIFY(plainText.indexOf(QStringLiteral("按内容逐字节比对并修复…")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
         QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
         QVERIFY(plainText.contains(QStringLiteral("目标项目、配置和平台")));
         QVERIFY(plainText.contains(QStringLiteral("【我】【AI 助手】【维护方】")));
@@ -6562,7 +6587,36 @@ private slots:
             QVERIFY(gigabitTiny >= 16 && gigabitTiny <= 24);
         }
 
-        // 6. 虚拟 TUN/代理网卡识别应准确区分 Meta/Wintun/WireGuard 与物理以太网。
+        // 6. 未展开的 QComboBox 应忽略鼠标滚轮，防止划过本地目录/方案/复制引擎下拉框时误切配置。
+        {
+            auto main = window();
+            auto *dirCombo = main->findChild<QComboBox *>(QStringLiteral("releaseDirEdit"));
+            auto *profileCombo = main->findChild<QComboBox *>(QStringLiteral("releaseProfileCombo"));
+            auto *engineCombo = main->findChild<QComboBox *>(QStringLiteral("profileCopyEngineCombo"));
+            QVERIFY(dirCombo && profileCombo && engineCombo);
+            dirCombo->addItem(QStringLiteral("D:/ShouldNotSwitchByWheel/Debug"));
+            const QString origDir = dirCombo->currentText();
+            const int origDirIdx = dirCombo->currentIndex();
+            profileCombo->addItem(QStringLiteral("方案 2"), QStringLiteral("profile-2"));
+            const int origProfileIdx = profileCombo->currentIndex();
+            const int origEngineIdx = engineCombo->currentIndex();
+            const auto sendWheel = [](QWidget *target) {
+                QWheelEvent wheel(QPointF(10, 10), target->mapToGlobal(QPoint(10, 10)),
+                                  QPoint(0, 0), QPoint(0, -120), -120, Qt::Vertical,
+                                  Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(target, &wheel);
+            };
+            sendWheel(dirCombo);
+            if (dirCombo->lineEdit()) sendWheel(dirCombo->lineEdit());
+            sendWheel(profileCombo);
+            sendWheel(engineCombo);
+            QCOMPARE(dirCombo->currentIndex(), origDirIdx);
+            QCOMPARE(dirCombo->currentText(), origDir);
+            QCOMPARE(profileCombo->currentIndex(), origProfileIdx);
+            QCOMPARE(engineCombo->currentIndex(), origEngineIdx);
+        }
+
+        // 7. 虚拟 TUN/代理网卡识别应准确区分 Meta/Wintun/WireGuard 与物理以太网。
         {
             QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Meta"), QStringLiteral("Meta Tunnel"), 53));
             QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Clash"), QStringLiteral("Wintun Userspace Tunnel"), 0));

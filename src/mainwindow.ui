@@ -658,9 +658,14 @@
       </widget>
       <widget class="QMenu" name="toolsMenu">
         <property name="title"><string>工具(&amp;T)</string></property>
-        <addaction name="strictSyncAction" />
         <addaction name="remoteDebuggerAction" />
         <addaction name="diagnosticsAction" />
+        <addaction name="separator" />
+        <widget class="QMenu" name="troubleshootingMenu">
+          <property name="title"><string>排障与维护</string></property>
+          <addaction name="strictSyncAction" />
+        </widget>
+        <addaction name="troubleshootingMenu" />
       </widget>
       <addaction name="settingsMenu" />
       <addaction name="toolsMenu" />
@@ -741,8 +746,9 @@
       <property name="text"><string>检查更新...</string></property>
     </action>
     <action name="strictSyncAction">
-      <property name="text"><string>严格校验并同步一次</string></property>
-      <property name="statusTip"><string>读取两端文件内容，用本地文件覆盖远端差异。仅本次生效，大目录可能耗时较长。</string></property>
+      <property name="text"><string>按内容逐字节比对并修复…</string></property>
+      <property name="toolTip"><string>极端排障用：常规同步已按精确时间戳核对，本功能仅在怀疑远端文件内容静默损坏时逐字节比对并覆盖，大目录耗时较长。</string></property>
+      <property name="statusTip"><string>极端排障用：逐字节读取两端文件内容并覆盖差异，仅本次生效，大目录可能耗时较长。</string></property>
     </action>
     <action name="remoteDebuggerAction"><property name="text"><string>远程调试器…</string></property></action>
     <action name="diagnosticsAction"><property name="text"><string>打开诊断目录</string></property></action>

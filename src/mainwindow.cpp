@@ -1290,7 +1290,47 @@ void MainWindow::setupUi()
         startOperations(false);
     });
     connect(m_ui->syncButton, &QPushButton::clicked, this, &MainWindow::syncNow);
-    connect(m_ui->strictSyncAction, &QAction::triggered, this, [this] { requestManualSync(true); });
+    m_ui->toolsMenu->setToolTipsVisible(true);
+    m_ui->troubleshootingMenu->setToolTipsVisible(true);
+    connect(m_ui->strictSyncAction, &QAction::triggered, this, [this] {
+        RoundedDialog dialog(this);
+        dialog.setObjectName(QStringLiteral("strictSyncConfirmDialog"));
+        dialog.setWindowTitle(QStringLiteral("按内容逐字节比对并修复"));
+        dialog.setModal(true);
+        dialog.setMinimumWidth(460);
+
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(18, 16, 18, 16);
+        layout->setSpacing(12);
+
+        auto *infoLabel = new QLabel(
+            QStringLiteral(
+                "常规自动同步与手动同步已按「文件大小 + 精确修改时间」比对，日常编译更新足够可靠且仅需毫秒级，平时无需使用本功能。\n\n"
+                "本功能仅用于极端排障场景（例如怀疑远端磁盘静默损坏、异常断电导致文件内容不一致，或文件修改时间被人为篡改）：\n"
+                "• 将通过网络逐字节读取本地与远端文件内容并强制覆盖差异文件；\n"
+                "• 仅本次生效，大目录（GB 级）逐字节回读可能耗时数分钟。\n\n"
+                "确认要立即执行一次按内容逐字节比对并修复吗？"),
+            &dialog);
+        infoLabel->setObjectName(QStringLiteral("strictSyncConfirmLabel"));
+        infoLabel->setWordWrap(true);
+        layout->addWidget(infoLabel);
+
+        auto *buttonRow = new QHBoxLayout();
+        buttonRow->addStretch();
+        auto *startButton = new QPushButton(QStringLiteral("开始比对"), &dialog);
+        auto *cancelButton = new QPushButton(QStringLiteral("取消"), &dialog);
+        cancelButton->setDefault(true);
+        buttonRow->addWidget(startButton);
+        buttonRow->addWidget(cancelButton);
+        layout->addLayout(buttonRow);
+
+        connect(startButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+        connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+        if (dialog.exec() == QDialog::Accepted) {
+            requestManualSync(true);
+        }
+    });
     connect(m_ui->stopButton, &QPushButton::clicked, this, &MainWindow::stopAllOperations);
     connect(m_ui->addHostButton, &QPushButton::clicked, this, [this]() { addOrUpdateHost(false); });
     connect(m_ui->updateHostButton, &QPushButton::clicked, this, [this]() { addOrUpdateHost(true); });

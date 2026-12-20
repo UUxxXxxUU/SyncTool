@@ -2,6 +2,7 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QComboBox>
 #include <QEvent>
 #include <QFile>
 #include <QFont>
@@ -65,6 +66,14 @@ protected:
                 configureRoundedPopup(menu, false);
             } else if (isComboBoxPopupContainer(watched)) {
                 configureRoundedPopup(qobject_cast<QWidget *>(watched), true);
+            }
+        } else if (event && event->type() == QEvent::Wheel) {
+            // 禁止未展开的 QComboBox 吃掉鼠标滚轮直接切换条目，防止鼠标划过目录/方案下拉框时误切配置触发错误同步。
+            if (auto *combo = qobject_cast<QComboBox *>(watched)) {
+                if (!combo->view() || !combo->view()->isVisible()) {
+                    event->ignore();
+                    return true;
+                }
             }
         }
         return QObject::eventFilter(watched, event);

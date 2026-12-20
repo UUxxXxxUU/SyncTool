@@ -1,33 +1,18 @@
 {
-  "version": "1.1.28",
-  "notes": "修复同大小文件漏拷并新增「严格校验并同步一次」；全面优化目录扫描、SMB 并发与大文件调度并支持断网自动重连续传；过滤代理虚拟网卡干扰，优化反馈中心后台提醒。",
+  "version": "1.1.29",
+  "notes": "全局屏蔽未展开下拉框的鼠标滚轮误触，避免划过本地目录或方案下拉框时误切配置触发错误同步；优化「按内容逐字节比对并修复」的菜单收纳与执行前用途说明。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.28",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.29",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.28/RemoteReleaseSync-1.1.28-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.29/RemoteReleaseSync-1.1.29-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "同步准确性与严格校验",
+      "title": "防误触与交互优化",
       "items": [
-        "升级常规比对为精确时间戳（兼容 NTFS 亚毫秒精度与 FAT/exFAT 容差），彻底修复同大小文件在 2 秒容差内漏拷的问题。",
-        "在菜单新增「严格校验并同步一次」，按需逐字节读取本地与远端文件内容并覆盖同大小差异文件，支持中途让渡与进度展示。"
-      ]
-    },
-    {
-      "title": "同步性能与稳定性加固",
-      "items": [
-        "采用原生目录枚举与同轮本地快照共享，并复用已有 SMB 共享会话，同步前后扫描耗时大幅压缩至百毫秒级。",
-        "优化 robocopy 同步优先并发策略、同目录大文件优先调度（LPT），并禁用 SMB 网络路径无缓冲 /J 避免大 .pdb 异常降速。",
-        "新增 SMB 网络中断（错误 64）自动重连并仅续传剩余文件机制，同步子进程纳入系统作业对象管理，避免异常退出遗留后台进程。"
-      ]
-    },
-    {
-      "title": "链路诊断与反馈中心体验",
-      "items": [
-        "网络速率监控与网卡选择自动过滤 Clash/Mihomo/Meta/Wintun/WireGuard 等虚拟代理网卡，避免百兆/千兆速率判断失真。",
-        "主表格「链路速率」列移除易误导的「历史 / 本地」回退文案，仅展示真实远端活动速率与近期缓存，详细候选信息保留在悬停提示中。",
-        "反馈中心新增后台未读红点与不抢焦点的静默通知提醒，后台定时刷新时保留当前选中的会话与滚动位置。"
+        "全局拦截所有未展开下拉框（本地 Release 目录、同步方案、复制引擎等）的鼠标滚轮事件，仅在手动展开下拉列表后允许滚轮选择，防止滚轮划过时误切目录导致错误目录覆盖同步。",
+        "将低频排障功能从「工具」一级首位收纳入「工具 → 排障与维护 → 按内容逐字节比对并修复…」，使常用工具菜单更清爽。",
+        "点击执行逐字节比对前新增用途与耗时说明确认框，明确常规同步已采用精确时间戳核对，该功能仅在怀疑远端文件内容静默损坏时按需使用。"
       ]
     }
   ]
