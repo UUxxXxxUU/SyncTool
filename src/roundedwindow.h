@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -360,6 +361,18 @@ public:
                                    StandardButtons buttons = StandardButtons(Yes | No), StandardButton defaultButton = NoButton)
     {
         return run(Question, parent, title, text, buttons, defaultButton);
+    }
+
+protected:
+    void closeEvent(QCloseEvent *event) override
+    {
+        RoundedWindow<QMessageBox>::closeEvent(event);
+        if (event && !event->isAccepted() && windowFlags().testFlag(Qt::WindowCloseButtonHint)) {
+            // Qt 的 QMessageBox 在存在多个自定义按钮且未指定 RejectRole/escapeButton 时会忽略关闭事件；
+            // 这里统一兜底为安全取消退出，确保标题栏关闭按钮始终生效且不误触发 ActionRole 按钮。
+            event->accept();
+            reject();
+        }
     }
 
 private:

@@ -338,6 +338,14 @@ private:
     QHash<QString, quint64> m_deferredCopies;
     QSet<QString> m_stoppingHostIds;
     QSet<QString> m_hostsCopying;
+    QSet<QString> m_notifiedProxyConflictServers;
+    struct HostCopySpeedState {
+        double activeBytesPerSecond = -1.0;
+        qint64 activeElapsedMs = 0;
+        double lastBytesPerSecond = -1.0;
+        QDateTime lastUpdated;
+    };
+    QHash<QString, HostCopySpeedState> m_hostCopySpeeds;
     QHash<QString, quint64> m_syncContextRevisions;
 
     SyncActivityIndicator m_copyActivity;

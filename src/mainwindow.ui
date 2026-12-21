@@ -627,7 +627,7 @@
                   </column>
                   <column>
                     <property name="text">
-                      <string>链路速率</string>
+                      <string>拷贝速率</string>
                     </property>
                   </column>
                   <column>

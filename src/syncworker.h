@@ -64,6 +64,7 @@ public:
                std::shared_ptr<ProcessResourceMonitor> resourceMonitor = {}, CopyEngine copyEngine = CopyEngine::Robocopy,
                QStringList testCopyFileTypes = {});
     void emitProgress(int percent, const QString &detail);
+    void emitCopySpeed(double bytesPerSecond, qint64 elapsedMs);
     void emitRecentFiles(const QStringList &files, const QString &title);
     void recordDiagnostic(const char *name, const QJsonObject &fields, bool warning = false);
     void flushDiagnostics(bool force = true);
@@ -93,6 +94,7 @@ signals:
     void verificationDeferred(const QString &hostId, bool copied);
     void copySucceeded(const QString &hostId, const QDateTime &completedUtc);
     void progressChanged(const QString &hostId, int percent, const QString &detail);
+    void copySpeedUpdated(const QString &hostId, double bytesPerSecond, qint64 elapsedMs);
     void recentFilesChanged(const QString &hostId, const QStringList &files, const QString &title);
     void stateChanged(const QString &hostId,
                       int state,

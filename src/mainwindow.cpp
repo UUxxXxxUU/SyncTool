@@ -1163,9 +1163,8 @@ void MainWindow::setupUi()
     auto *linkTimer = new QTimer(this);
     connect(linkTimer, &QTimer::timeout, this, [this] {
         if (m_isClosing || m_config.hosts.isEmpty()) return;
-        if ((!isVisible() || isMinimized()) && m_hostsCopying.isEmpty()) return;
-        m_networkMonitor->refreshRemoteLinks(m_hostsCopying.isEmpty()
-            ? NetworkResourceMonitor::Refresh::Periodic : NetworkResourceMonitor::Refresh::Copying);
+        if (m_hostsCopying.isEmpty()) return;
+        m_networkMonitor->refreshLocalState(false);
         refreshHostLinks();
     });
     linkTimer->start(2000);
@@ -2425,8 +2424,10 @@ void MainWindow::showUpdateHistoryLink(const QString &message)
     box.setWindowTitle("检查更新");
     box.setIcon(QMessageBox::Information);
     box.setText(message);
-    box.addButton("确定", QMessageBox::AcceptRole);
+    QPushButton *okButton = box.addButton("确定", QMessageBox::AcceptRole);
     QPushButton *historyButton = box.addButton("历史版本下载", QMessageBox::ActionRole);
+    box.setDefaultButton(okButton);
+    box.setEscapeButton(okButton);
     box.exec();
     if (!m_isClosing && box.clickedButton() == historyButton) {
         openUpdateUrl(QUrl(QString::fromLatin1(kReleaseListUrl)));
@@ -3901,28 +3902,83 @@ void MainWindow::showDumps(const HostEntry &host)
 
 void MainWindow::refreshHostLinks()
 {
-    if (!m_networkMonitor || !m_hostTable) return;
+    if (!m_hostTable) return;
     const QSignalBlocker block(m_hostTable);
+    QSet<QString> activeConflictServers;
+    QString firstNewConflictHost;
     for (int row = 0; row < m_hostTable->rowCount(); ++row) {
         auto *item = m_hostTable->item(row, kLinkColumn);
         if (!item) continue;
         const QString server = item->data(Qt::UserRole).toString();
-        if (server.isEmpty()) {
-            item->setForeground(m_linkUnknownColor);
-            continue;
-        }
-        const auto display = m_networkMonitor->displayLink(server);
-        QStringList details{server};
-        details.append(display.details);
+        const QString hostId = row < m_config.hosts.size() ? m_config.hosts.at(row).id : QString();
+        const QString hostName = row < m_config.hosts.size() && !m_config.hosts.at(row).name.trimmed().isEmpty()
+            ? m_config.hosts.at(row).name.trimmed() : server;
+        const bool copying = !hostId.isEmpty() && m_hostsCopying.contains(hostId);
+        const HostCopySpeedState speedState = m_hostCopySpeeds.value(hostId);
+
+        // 冲突 B 仅在拷贝持续 >= 10 秒且均速确实卡死在 < 0.5 MiB/s 时才参与门控，正常高速拷贝绝不误报。
+        const bool copyStalled = copying && speedState.activeElapsedMs >= 10000
+            && (speedState.activeBytesPerSecond < 0.0 || speedState.activeBytesPerSecond < 512.0 * 1024.0);
+        const ProxyConflictInfo conflict = (copying && m_networkMonitor && !server.isEmpty())
+            ? m_networkMonitor->checkProxyConflict(server, copyStalled)
+            : ProxyConflictInfo{};
+
+        QString text = QStringLiteral("—");
         QColor color = m_linkUnknownColor;
-        if (display.speed > 0)
-            color = display.speed >= 1000000000 ? m_linkFastColor
-                  : display.speed >= 100000000 ? m_linkLimitedColor : m_linkSlowColor;
-        const auto checked = m_networkMonitor->lastLinkCheck();
-        if (checked.isValid()) details << "SMB 最近检测：" + checked.toString("yyyy-MM-dd HH:mm:ss");
-        item->setText(display.text);
-        item->setToolTip(details.join('\n'));
-        item->setForeground(color.isValid() ? QBrush(color) : QBrush());
+        QStringList tipLines;
+
+        if (conflict.detected) {
+            text = QStringLiteral("代理冲突");
+            color = m_linkSlowColor;
+            if (!server.isEmpty()) tipLines << server;
+            if (copying && speedState.activeBytesPerSecond >= 0.0)
+                tipLines << QStringLiteral("当前拷贝均速：%1").arg(formatNetworkRate(speedState.activeBytesPerSecond));
+            tipLines << conflict.summary;
+            tipLines.append(conflict.hints);
+            activeConflictServers.insert(server);
+            if (copying && !m_notifiedProxyConflictServers.contains(server) && firstNewConflictHost.isEmpty()) {
+                m_notifiedProxyConflictServers.insert(server);
+                firstNewConflictHost = hostName;
+            }
+        } else if (copying) {
+            if (speedState.activeBytesPerSecond >= 0.0) {
+                text = formatNetworkRate(speedState.activeBytesPerSecond);
+                color = speedState.activeBytesPerSecond >= 10.0 * 1024.0 * 1024.0 ? m_linkFastColor
+                      : speedState.activeBytesPerSecond >= 2.0 * 1024.0 * 1024.0 ? m_linkLimitedColor
+                      : m_linkSlowColor;
+                tipLines << QStringLiteral("当前拷贝均速：%1").arg(text);
+                if (!server.isEmpty()) tipLines << QStringLiteral("目标服务器：%1").arg(server);
+                tipLines << QStringLiteral("可在左下角「资源占用」查看 30 分钟实时网卡收发曲线。");
+            } else {
+                text = QStringLiteral("计算中…");
+                tipLines << QStringLiteral("正在启动同步，稍后显示实时拷贝速率。");
+            }
+        } else {
+            if (speedState.lastBytesPerSecond >= 0.0 && speedState.lastUpdated.isValid()) {
+                tipLines << QStringLiteral("上轮拷贝均速：%1（%2）")
+                    .arg(formatNetworkRate(speedState.lastBytesPerSecond),
+                         speedState.lastUpdated.toString(QStringLiteral("HH:mm:ss")));
+            }
+            tipLines << QStringLiteral("当前未在拷贝，开始同步后将实时显示拷贝速率。");
+        }
+
+        const QString tip = tipLines.join(QLatin1Char('\n'));
+        const QBrush brush = color.isValid() ? QBrush(color) : QBrush();
+        if (item->text() != text) item->setText(text);
+        if (item->toolTip() != tip) item->setToolTip(tip);
+        if (item->foreground() != brush) item->setForeground(brush);
+    }
+    for (auto it = m_notifiedProxyConflictServers.begin(); it != m_notifiedProxyConflictServers.end();) {
+        if (!activeConflictServers.contains(*it))
+            it = m_notifiedProxyConflictServers.erase(it);
+        else
+            ++it;
+    }
+    if (!firstNewConflictHost.isEmpty() && statusBar()) {
+        statusBar()->showMessage(
+            QStringLiteral("检测到 %1 存在代理虚拟网卡冲突，请将鼠标悬停在「拷贝速率」列查看排查方法。")
+                .arg(firstNewConflictHost),
+            12000);
     }
 }
 
@@ -4389,9 +4445,6 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
     const HostEntry host = m_config.hosts.at(row);
 #ifdef Q_OS_WIN
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
-    auto *recheck = menu.addAction("重新检测链路");
-    const auto *link = m_hostTable->item(row, kLinkColumn);
-    recheck->setEnabled(m_networkMonitor && link && !link->data(Qt::UserRole).toString().isEmpty());
     menu.addSeparator();
     auto *file = menu.addAction("复制最新 Dump 文件");
     auto *path = menu.addAction("复制最新 Dump 完整路径");
@@ -4399,12 +4452,6 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
 #endif
     QAction *selectedAction = menu.exec(m_hostTable->viewport()->mapToGlobal(position));
 #ifdef Q_OS_WIN
-    if (selectedAction == recheck && m_networkMonitor) {
-        m_networkMonitor->refreshRemoteLinks(NetworkResourceMonitor::Refresh::Manual);
-        refreshHostLinks();
-        statusBar()->showMessage("正在重新检测 SMB 链路，检测结果将显示在链路速率列。", 4000);
-        return;
-    }
     if (selectedAction == list) showDumps(host);
     if (selectedAction == file || selectedAction == path) {
         statusBar()->showMessage("正在查找最新 Dump 文件…");
@@ -4527,13 +4574,24 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
     if (nowCopying) {
         if (!wasCopying) {
             m_hostRuntimeStates[hostId].progressPercent = 0;
+            auto &speed = m_hostCopySpeeds[hostId];
+            speed.activeBytesPerSecond = -1.0;
+            speed.activeElapsedMs = 0;
         }
         m_hostsCopying.insert(hostId);
     } else {
+        if (wasCopying) {
+            auto &speed = m_hostCopySpeeds[hostId];
+            speed.activeBytesPerSecond = -1.0;
+            speed.activeElapsedMs = 0;
+        }
         m_hostsCopying.remove(hostId);
     }
-    if (wasCopying != nowCopying && m_networkMonitor)
-        m_networkMonitor->refreshRemoteLinks(NetworkResourceMonitor::Refresh::Transition);
+    if (wasCopying != nowCopying) {
+        if (nowCopying && m_networkMonitor)
+            m_networkMonitor->refreshLocalState(true);
+        refreshHostLinks();
+    }
     updateSyncProgressIndicators();
     if (wasCopying != nowCopying && m_config.releaseProfiles.size() > 1) {
         refreshReleaseProfilesUi();
@@ -4863,15 +4921,6 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                                       m_resourceMonitor, profile.copyEngine, profile.testCopyFileTypes);
         worker->setLocalSnapshot(task.snapshot);
         worker->setStrictVerification(strict);
-        if (m_networkMonitor) {
-            const QString server = smbServerForPath(host.sharePath);
-            if (!server.isEmpty()) {
-                const auto display = m_networkMonitor->displayLink(server);
-                if ((display.source == LinkDisplay::Active || display.source == LinkDisplay::Cached) && display.speed > 0) {
-                    worker->setRemoteLinkBitsPerSecond(display.speed);
-                }
-            }
-        }
         worker->setProperty("diagnosticsSourceClass", sender() ? sender()->metaObject()->className() : "startup_or_direct");
         worker->setProperty("diagnosticsSourceObject", sender() ? sender()->objectName() : QString());
         worker->setProperty("diagnosticsBackground", backgroundPoll);
@@ -4913,6 +4962,17 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             if (copied || display->deferredCopy) m_deferredCopies.insert(id, revision);
             handleWorkerState(id, SyncWorker::Checking, 0, QStringLiteral("已排队"),
                               QStringLiteral("本次校验已中断，等待手动同步"), QString());
+        });
+        connect(worker, &SyncWorker::copySpeedUpdated, this, [this, revision](const QString &hostId, double bytesPerSecond, qint64 elapsedMs) {
+            if (m_syncContextRevisions.value(hostId) != revision || m_stoppingHostIds.contains(hostId)) return;
+            auto &speed = m_hostCopySpeeds[hostId];
+            speed.activeBytesPerSecond = bytesPerSecond;
+            speed.activeElapsedMs = elapsedMs;
+            if (bytesPerSecond >= 0.0) {
+                speed.lastBytesPerSecond = bytesPerSecond;
+                speed.lastUpdated = QDateTime::currentDateTime();
+            }
+            refreshHostLinks();
         });
         connect(worker, &SyncWorker::progressChanged, this, [this, revision, preserveChecking, display](const QString &hostId, int percent, const QString &detail) {
             if (m_syncContextRevisions.value(hostId) != revision) return;

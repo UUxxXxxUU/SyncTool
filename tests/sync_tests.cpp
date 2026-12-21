@@ -10,6 +10,7 @@
 #include "dumpdialog.h"
 #include "networkresources.h"
 #include "processresources.h"
+#include "resourceusagedialog.h"
 #include "remotedebugger.h"
 #include "shortcutmanager.h"
 #include "networkhostdialog.h"
@@ -2020,310 +2021,6 @@ private slots:
         }
     }
 
-    void remoteLinkRenderedColors()
-    {
-#ifdef Q_OS_WIN
-        auto main = window();
-        main->m_backgroundTasksPaused = true;
-        main->m_config.hosts[0].sharePath = QStringLiteral("\\\\machine\\share\\Release");
-        main->refreshHostTable();
-        main->show();
-        QApplication::processEvents();
-        auto *table = main->m_hostTable;
-        auto *cell = table->item(0, 8);
-        QVERIFY(cell);
-        table->scrollToItem(cell);
-        const QRect rect = table->visualItemRect(cell);
-        QVERIFY(table->viewport()->rect().contains(rect));
-        auto containsColor = [&](QColor expected) {
-            const auto image = table->viewport()->grab(rect).toImage();
-            // 字体抗锯齿会混入背景色，只检查接近目标色的文字内部像素。
-            for (int y = 0; y < image.height(); ++y) {
-                for (int x = 0; x < image.width(); ++x) {
-                    const QColor pixel = image.pixelColor(x, y);
-                    if (qAbs(pixel.red() - expected.red()) < 16 &&
-                        qAbs(pixel.green() - expected.green()) < 16 &&
-                        qAbs(pixel.blue() - expected.blue()) < 16) return true;
-                }
-            }
-            return false;
-        };
-        const QByteArray channel = R"([{"ServerName":"machine","ServerIpAddress":"192.168.2.255","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":)";
-        struct Sample { int speed; const char *color; };
-        const Sample samples[] = {{0, "#53677e"}, {100000000, "#a44b00"}, {1000000000, "#117546"},
-                                  {10000000, "#b12424"}};
-        for (const auto &sample : samples) {
-            main->m_networkMonitor->readSmbQuery(sample.speed ? channel + QByteArray::number(sample.speed) + "}]" : QByteArray("[]"));
-            main->refreshHostLinks();
-            table->clearSelection();
-            QEvent leave(QEvent::Leave);
-            QApplication::sendEvent(table->viewport(), &leave);
-            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("普通 " + cell->text()));
-            QMouseEvent hover(QEvent::MouseMove, QPointF(rect.center()), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(table->viewport(), &hover);
-            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("悬停 " + cell->text()));
-            table->selectRow(0);
-            QVERIFY(cell->isSelected());
-            QVERIFY2(containsColor(QColor(sample.color)), qPrintable("选中 " + cell->text()));
-            QVERIFY(containsColor(QColor("#d7e9fc")));
-        }
-#endif
-    }
-
-    void remoteSmbLinkDiagnostics()
-    {
-#ifdef Q_OS_WIN
-        NetworkResourceMonitor monitor;
-        monitor.m_servers = QStringList{"machine"};
-        monitor.setDisplayServers({{"machine", "测试机台"}});
-        const QByteArray channel = R"({"ServerName":"MACHINE","ServerIpAddress":"192.168.2.255","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerInterfaceIndex":19,"ServerLinkSpeed":100000000})";
-        monitor.readSmbQuery("[" + channel + "]");
-        const auto links = monitor.remoteLinks("machine.");
-        QCOMPARE(links.size(), 1);
-        QCOMPARE(links.first().speedText(), QString("100 Mbps"));
-        QCOMPARE(links.first().serverInterfaceIndex, quint32(19));
-        QCOMPARE(monitor.remoteLinks("192.168.2.255").size(), 1);
-        QVERIFY(monitor.remoteLinks("other").isEmpty());
-        const auto diagnose = [&monitor](double rate) {
-            NetworkResourceSample sample;
-            sample.interfaces.append({"以太网", 1000000000, 1000000000, 12});
-            sample.sendBytesPerSecond = rate;
-            monitor.appendDiagnostics(sample);
-            return sample;
-        };
-        const auto sample = diagnose(11.73 * 1024 * 1024);
-        QCOMPARE(qRound(sample.estimatedUtilization * 10), 984);
-        const auto text = sample.remoteDetails.join('\n');
-        QVERIFY(text.contains("测试机台"));
-        QVERIFY(text.contains("11.92 MiB/s"));
-        QVERIFY(text.contains("疑似接近链路带宽上限"));
-        QVERIFY(diagnose(13000000).estimatedUtilization < 0);
-        monitor.m_servers.append("other");
-        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
-        monitor.m_servers.removeLast();
-        const QByteArray second = R"({"ServerName":"machine","ServerIpAddress":"192.168.0.110","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000})";
-        monitor.readSmbQuery("[" + channel + "," + second + "]");
-        QCOMPARE(monitor.remoteLinks("machine").size(), 2);
-        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
-        monitor.readSmbQuery("[" + second + "]");
-        QCOMPARE(monitor.remoteLinks("machine").first().speedText(), QString("1 Gbps"));
-        monitor.m_lastLinkCheck = QDateTime::currentDateTime().addSecs(-60);
-        QVERIFY(monitor.remoteLinks("machine").isEmpty());
-        monitor.readSmbQuery(R"([{"ServerName":"machine","CurrentChannels":1,"ClientInterfaceIndex":12}])");
-        QVERIFY(diagnose(10000000).estimatedUtilization < 0);
-        monitor.readSmbQuery("invalid");
-        QVERIFY(monitor.remoteLinks("machine").isEmpty());
-        monitor.finishSmbQuery(5, {});
-        QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
-
-        auto main = window();
-        main->m_config.hosts[0].sharePath = QStringLiteral("\\\\machine\\share\\Release");
-        main->refreshHostTable();
-        main->m_networkMonitor->readSmbQuery("[" + channel + "]");
-        main->refreshHostLinks();
-        auto *cell = main->m_hostTable->item(0, 8);
-        QVERIFY(cell);
-        QCOMPARE(cell->text(), QString("100 Mbps"));
-        QVERIFY(cell->toolTip().contains("192.168.2.255"));
-        QVERIFY(cell->toolTip().contains("最近检测"));
-        main->m_networkMonitor->readSmbQuery("[]");
-        main->refreshHostLinks();
-        QCOMPARE(cell->text(), QString("缓存 100 Mbps"));
-        QVERIFY(cell->toolTip().contains("远端活动链路缓存"));
-        main->m_networkMonitor->m_linkCache["machine"].checked = QDateTime::currentDateTime().addSecs(-601);
-        main->refreshHostLinks();
-        QCOMPARE(cell->text(), QString("—"));
-        QVERIFY(!cell->toolTip().contains("192.168.2.255"));
-#else
-        QSKIP("Requires Windows SMB data");
-#endif
-    }
-
-    void smbFallbackKeepsLocalAndRemoteSeparate()
-    {
-#ifdef Q_OS_WIN
-        NetworkResourceMonitor monitor;
-        const auto name = QString("machine");
-        const QHostAddress ip("192.0.2.9");
-        monitor.m_servers = QStringList{name};
-        monitor.m_addresses[name].insert(ip);
-        monitor.m_localSockets[ip].insert(12);
-        monitor.m_localLinks.insert(12, {"以太网", 1000000000, 1000000000, 12});
-        monitor.m_localChecked = QDateTime::currentDateTime();
-        const auto check = [&](LinkDisplay::Source source, const QString &text) {
-            const auto display = monitor.displayLink(name);
-            QCOMPARE(int(display.source), int(source));
-            QCOMPARE(display.text, text);
-            NetworkResourceSample sample;
-            sample.interfaces.append(monitor.m_localLinks.value(12));
-            sample.sendBytesPerSecond = 10000000;
-            monitor.appendDiagnostics(sample);
-            if (source != LinkDisplay::Active) {
-                QVERIFY(sample.estimatedUtilization < 0);
-                QVERIFY(monitor.remoteLinks(name).isEmpty());
-            }
-        };
-        const QByteArray active = R"({"ServerName":"machine","ClientInterfaceIndex":12,"CurrentChannels":1,"ServerLinkSpeed":100000000})";
-        const QByteArray inactive = R"({"ServerName":"machine","ClientInterfaceIndex":12,"CurrentChannels":0,"ServerLinkSpeed":1000000000})";
-        monitor.readSmbQuery("[]");
-        // 未确认远端活动链路前，主列仅显示“—”，本机网卡速率仅保留在悬浮详情中。
-        check(LinkDisplay::Unknown, "—");
-        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
-        // Windows 返回的非活动 SMB 候选链路不再写入主列（避免“历史 1 Gbps”误导），仅保留在悬浮详情中。
-        monitor.readSmbQuery("[" + inactive + "," + inactive + "]");
-        check(LinkDisplay::Unknown, "—");
-        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("非活动 SMB 候选链路")));
-        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("1 Gbps")));
-        // 观测到 100 Mbps 活动链路后，空闲时应保持 100 Mbps 缓存，不再跳回同机未使用的 1 Gbps 候选网口。
-        monitor.readSmbQuery("[" + inactive + "," + active + "]");
-        check(LinkDisplay::Active, "100 Mbps");
-        monitor.readSmbQuery("[" + inactive + "," + inactive + "]");
-        check(LinkDisplay::Cached, "缓存 100 Mbps");
-        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("1 Gbps")));
-        monitor.readSmbQuery("[]");
-        check(LinkDisplay::Cached, "缓存 100 Mbps");
-        QCOMPARE(monitor.displayLink("other").text, QString("—"));
-        monitor.m_linkCache[name].checked = QDateTime::currentDateTime().addSecs(-601);
-        check(LinkDisplay::Unknown, "—");
-        QVERIFY(monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
-        monitor.m_localSockets[ip].insert(13);
-        check(LinkDisplay::Unknown, "—");
-        QVERIFY(!monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
-        monitor.m_localSockets[ip].remove(13);
-        monitor.m_localChecked = QDateTime::currentDateTime().addSecs(-60);
-        check(LinkDisplay::Unknown, "—");
-        QVERIFY(!monitor.displayLink(name).details.join('\n').contains(QStringLiteral("本机 SMB 发送网卡")));
-#endif
-    }
-
-    void smbRetryAndRecovery()
-    {
-#ifdef Q_OS_WIN
-        NetworkResourceMonitor monitor;
-        monitor.setDisplayServers({{"192.0.2.42", "测试"}});
-        monitor.finishSmbQuery(5, {});
-        QVERIFY(monitor.remoteQueryStatus().contains("权限不足"));
-        QVERIFY(monitor.m_transitionTimer.isActive());
-        QCOMPARE(monitor.m_transitionTimer.interval(), 60000);
-        monitor.refreshRemoteLinks(NetworkResourceMonitor::Refresh::Transition);
-        QCOMPARE(monitor.m_smbQuery.state(), QProcess::NotRunning);
-        monitor.m_timedOut = true;
-        monitor.finishSmbQuery(5, {});
-        QVERIFY(monitor.remoteQueryStatus().contains("超时"));
-        monitor.m_timedOut = false;
-        monitor.finishSmbQuery(1, {});
-        QVERIFY(monitor.remoteQueryStatus().contains("查询失败"));
-        monitor.finishSmbQuery(0, "[]");
-        QVERIFY(monitor.remoteQueryStatus().contains("未确认活动"));
-        monitor.finishSmbQuery(5, {});
-        // 模拟退避已结束，执行与定时器一致的真实只读本机查询。
-        monitor.m_smbQueryClock.invalidate();
-        QSignalSpy started(&monitor.m_smbQuery, &QProcess::started);
-        QVERIFY(QMetaObject::invokeMethod(&monitor.m_transitionTimer, "timeout"));
-        QTRY_COMPARE(started.count(), 1);
-        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
-        monitor.finishSmbQuery(0, R"([{"ServerName":"192.0.2.42","ClientInterfaceIndex":12,"CurrentChannels":1,"ServerLinkSpeed":100000000}])");
-        QCOMPARE(monitor.displayLink("192.0.2.42").text, QString("100 Mbps"));
-        QVERIFY(!monitor.remoteQueryStatus().contains("权限不足"));
-        monitor.finishSmbQuery(5, {});
-        monitor.refreshRemoteLinks(NetworkResourceMonitor::Refresh::Manual);
-        QTRY_COMPARE(started.count(), 2);
-        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
-#endif
-    }
-
-    void resourceNetworkReadsNegotiatedRateFromWindows()
-    {
-#ifdef Q_OS_WIN
-        bool hasIndex = false;
-        const int index = qEnvironmentVariableIntValue("SYNC_QA_LINK_INDEX", &hasIndex);
-        if (!hasIndex || index <= 0) QSKIP("Requires a test network interface index");
-        bool hasExpected = false;
-        const quint64 expected = qgetenv("SYNC_QA_LINK_BITS").toULongLong(&hasExpected);
-        QVERIFY(hasExpected && expected > 0);
-
-        const QSet<quint32> interfaceIndexes{quint32(index)};
-        NetworkResourceMonitor direct;
-        const auto directLink = direct.sample({}, 0, interfaceIndexes);
-        QCOMPARE(directLink.interfaces.size(), 1);
-        QCOMPARE(directLink.interfaces.first().receiveBitsPerSecond, expected);
-        QCOMPARE(directLink.receiveBytesPerSecond, -1.0);
-        QVERIFY(direct.sample({}, 1000, interfaceIndexes).receiveBytesPerSecond >= 0.0);
-        QCOMPARE(direct.m_smbQuery.state(), QProcess::NotRunning);
-        QVERIFY(direct.sample({}, 2000).interfaces.isEmpty());
-
-        NetworkResourceMonitor monitor;
-        monitor.m_servers.append(QStringLiteral("example.invalid"));
-        monitor.finishSmbQuery(5, {});
-        // 查询结束会使网卡映射失效，在模拟拒绝后再指定本次已确认的实际接口。
-        monitor.m_interfaces.insert(quint32(index));
-        monitor.m_nextRefreshMs = 1000;
-        const auto sample = monitor.sample(monitor.m_servers, 0, interfaceIndexes);
-        QCOMPARE(sample.interfaces.size(), 1);
-        QCOMPARE(sample.interfaces.first().receiveBitsPerSecond, expected);
-        QCOMPARE(sample.interfaces.first().sendBitsPerSecond, expected);
-        QCOMPARE(sample.referenceBytesPerSecond(), double(expected) / 8);
-#else
-        QSKIP("Requires Windows interface data");
-#endif
-    }
-
-    void smbManualRetryFromHostMenu()
-    {
-#ifdef Q_OS_WIN
-        auto main = window();
-        main->m_backgroundTasksPaused = true;
-        main->m_config.hosts[0].sharePath = QStringLiteral("//192.0.2.42/share/Release");
-        main->refreshHostTable();
-        main->show();
-        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
-        auto &monitor = *main->m_networkMonitor;
-        monitor.finishSmbQuery(5, {});
-        auto *table = main->m_hostTable;
-        const auto point = table->visualItemRect(table->item(0, 1)).center();
-        QSignalSpy started(&monitor.m_smbQuery, &QProcess::started);
-        bool clicked = false;
-        bool timedOut = false;
-        QElapsedTimer menuClock;
-        menuClock.start();
-        QTimer menuPoll;
-        menuPoll.setInterval(20);
-        connect(&menuPoll, &QTimer::timeout, main.get(), [&] {
-            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            if (!menu) {
-                if (menuClock.elapsed() >= 5000) {
-                    menuPoll.stop();
-                    timedOut = true;
-                }
-                return;
-            }
-            menuPoll.stop();
-            for (auto *action : menu->actions()) {
-                if (action->text() == "重新检测链路" && action->isEnabled()) {
-                    clicked = true;
-                    menu->setActiveAction(action);
-                    QTest::keyClick(menu, Qt::Key_Return);
-                    return;
-                }
-            }
-            menu->close();
-        });
-        menuPoll.start();
-        main->showHostTableContextMenu(point);
-        menuPoll.stop();
-        QVERIFY2(clicked && !timedOut, "Host table context menu did not open or timed out");
-        QTRY_COMPARE(started.count(), 1);
-        QTRY_COMPARE_WITH_TIMEOUT(monitor.m_smbQuery.state(), QProcess::NotRunning, 6500);
-        monitor.readSmbQuery(R"([{"ServerName":"192.0.2.42","ClientInterfaceIndex":12,"CurrentChannels":0,"ServerLinkSpeed":1000000000}])");
-        main->refreshHostLinks();
-        QCOMPARE(table->item(0, 8)->text(), QString("—"));
-        QVERIFY(table->item(0, 8)->toolTip().contains("非活动"));
-        QVERIFY(table->item(0, 8)->toolTip().contains("1 Gbps"));
-        const auto dir = qEnvironmentVariable("SYNC_QA_SCREENSHOTS");
-        if (!dir.isEmpty()) QVERIFY(table->grab().save(dir + "/history.png"));
-#endif
-    }
-
     void resourceNetworkMatchesTheSameTargetAfterNameRefresh()
     {
 #ifdef Q_OS_WIN
@@ -2408,8 +2105,8 @@ private slots:
         auto *timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
         QVERIFY(network && graph && timer);
         QVERIFY(dialog->findChild<QWidget *>("resourceNetworkGraph"));
-        QVERIFY(dialog->findChild<QLabel *>("resourceRemoteSummary"));
-        QVERIFY(dialog->findChild<QProgressBar *>("resourceLinkUsage"));
+        QVERIFY(!dialog->findChild<QWidget *>("resourceRemoteTable"));
+        QVERIFY(!dialog->findChild<QLabel *>("resourceRemoteSummary"));
         QCOMPARE(network->text(), QStringLiteral("当前无网卡监测任务"));
         QVERIFY(dialog->findChild<QWidget *>("resourceHttpGraph"));
         QSignalSpy samples(timer, &QTimer::timeout);
@@ -5419,7 +5116,7 @@ private slots:
         QCOMPARE(header->visualIndex(9), 2);
         QCOMPARE(table->horizontalHeaderItem(9)->text(), QString("Dump"));
         QCOMPARE(header->visualIndex(8), 5);
-        QCOMPARE(table->horizontalHeaderItem(8)->text(), QString("链路速率"));
+        QCOMPARE(table->horizontalHeaderItem(8)->text(), QString("拷贝速率"));
         const QVector<int> original{64, 150, 260, 110, 175, 108, 240, 185};
         main->m_config.hostTableColumnWidths = original;
         main->applyHostTableColumnWidths();
@@ -5668,7 +5365,7 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
-        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 4);
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 5);
 
         AppConfig config;
         config.releaseDir = source();
@@ -5693,13 +5390,16 @@ private slots:
         QVERIFY(plainText.contains(currentVersion));
         QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
         QVERIFY(plainText.contains(QStringLiteral("按内容逐字节比对并修复…")));
+        QVERIFY(plainText.contains(QStringLiteral("代理冲突")));
+        QVERIFY(plainText.contains(QStringLiteral("时间窗口")));
         QVERIFY(plainText.indexOf(QStringLiteral("按内容逐字节比对并修复…")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
         QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
         QVERIFY(plainText.contains(QStringLiteral("目标项目、配置和平台")));
         QVERIFY(plainText.contains(QStringLiteral("【我】【AI 助手】【维护方】")));
         QVERIFY(plainText.contains(QStringLiteral("双击附件")));
         QVERIFY(plainText.contains("在任务栏和系统托盘图标上显示同步百分比"));
-        QVERIFY(plainText.contains("资源占用 → 远端链路诊断"));
+        QVERIFY(plainText.contains(QStringLiteral("拷贝速率")));
+        QVERIFY(!plainText.contains(QStringLiteral("远端链路诊断")));
         QVERIFY(plainText.contains("复制最新 Dump 完整路径"));
         QVERIFY(plainText.contains("设置 → 外观与主题"));
         QVERIFY(plainText.contains("theme.qss"));
@@ -6510,22 +6210,10 @@ private slots:
         QCOMPARE(subMsDiff.state, int(SyncWorker::Mismatch));
 #endif
 
-        // 2. NetworkResourceMonitor 链路缓存应支持通过已解析 IP 别名命中。
-#ifdef Q_OS_WIN
-        {
-            NetworkResourceMonitor monitor;
-            const QString hostName = QStringLiteral("alias-host");
-            const QHostAddress ip(QStringLiteral("192.0.2.88"));
-            monitor.m_servers = QStringList{hostName};
-            monitor.m_addresses[hostName].insert(ip);
-            monitor.readSmbQuery(R"([{"ServerName":"192.0.2.88","ServerIpAddress":"192.0.2.88","CurrentChannels":1,"ClientInterfaceIndex":12,"ServerLinkSpeed":1000000000}])");
-            QCOMPARE(monitor.displayLink(hostName).source, LinkDisplay::Active);
-            monitor.readSmbQuery("[]");
-            const auto cached = monitor.displayLink(hostName);
-            QCOMPARE(cached.source, LinkDisplay::Cached);
-            QCOMPARE(cached.text, QStringLiteral("缓存 1 Gbps"));
-        }
-#endif
+        // 2. NetworkResourceMonitor 应正确识别并过滤常见代理虚拟 TUN 网卡。
+        QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Mihomo"), QStringLiteral("Meta Tunnel"), 53));
+        QVERIFY(NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("Clash"), QStringLiteral("Wintun Userspace Tunnel"), 0));
+        QVERIFY(!NetworkResourceMonitor::isVirtualTunnelAdapter(QStringLiteral("以太网"), QStringLiteral("Intel(R) Ethernet Connection"), 6));
 
         // 3. FeedbackDialog 后台刷新列表时应保留当前选中的工单，不突然清空选择。
         {
@@ -6882,6 +6570,220 @@ private slots:
 #else
         QSKIP("Requires Windows SMB environment");
 #endif
+    }
+
+    void copySpeedColumnAndGatedProxyConflictDetection()
+    {
+#ifdef Q_OS_WIN
+        // 1. 测试 NetworkResourceMonitor 零误报代理冲突门控 + APIPA/Fake-IP 过滤
+        NetworkResourceMonitor monitor;
+        const QDateTime now = QDateTime::currentDateTime();
+        monitor.m_localChecked = now;
+        monitor.m_localVirtualAdapters.insert(25, {25, QStringLiteral("Mihomo"), true});
+        monitor.m_localLinks.insert(12, {QStringLiteral("以太网"), 1000000000ULL, 1000000000ULL, 12});
+
+        // 冲突 A：TCP 445 直接命中虚拟代理网卡（无论是否卡顿都必须检出）
+        monitor.m_localSockets.insert(QHostAddress(QStringLiteral("192.168.2.200")), QSet<quint32>{25});
+        monitor.m_displayAddresses.insert(QStringLiteral("host-a"), QSet<QHostAddress>{QHostAddress(QStringLiteral("192.168.2.200"))});
+        const auto conflictA = monitor.checkProxyConflict(QStringLiteral("host-a"), false);
+        QVERIFY(conflictA.detected);
+        QVERIFY(conflictA.summary.contains(QStringLiteral("Mihomo")));
+
+        // 冲突 B 零误报：fe80:: + Mihomo 开启 IPv6，但在正常高速拷贝（copyStalled == false）时绝不误报！
+        const QHostAddress fe80(QStringLiteral("fe80::bba8:80e6:61e1:8f30"));
+        const QHostAddress apipa(QStringLiteral("169.254.142.48"));
+        const QHostAddress fakeIp(QStringLiteral("198.18.0.99"));
+        const QHostAddress lanIpv4(QStringLiteral("192.168.2.255"));
+        monitor.m_localSockets.insert(fe80, QSet<quint32>{12});
+        monitor.m_displayAddresses.insert(QStringLiteral("desktop-apipa"), QSet<QHostAddress>{fe80, apipa, fakeIp});
+        const auto noFalsePositive = monitor.checkProxyConflict(QStringLiteral("desktop-apipa"), false);
+        QVERIFY(!noFalsePositive.detected);
+
+        // 仅当 copyStalled == true 时才触发冲突 B，且绝不推荐 169.254.x.x 或 198.18.x.x
+        const auto stalledApipa = monitor.checkProxyConflict(QStringLiteral("desktop-apipa"), true);
+        QVERIFY(stalledApipa.detected);
+        QVERIFY(stalledApipa.summary.contains(QStringLiteral("fe80::")));
+        const QString apipaHints = stalledApipa.hints.join(QLatin1Char('\n'));
+        QVERIFY(!apipaHints.contains(QStringLiteral("169.254.142.48")));
+        QVERIFY(!apipaHints.contains(QStringLiteral("198.18.0.99")));
+
+        // 若 DNS 解析出真实可用局域网 IPv4，则在卡顿告警中附带该 IPv4 绕过建议
+        monitor.m_displayAddresses.insert(QStringLiteral("desktop-lan"), QSet<QHostAddress>{fe80, lanIpv4});
+        const auto stalledLan = monitor.checkProxyConflict(QStringLiteral("desktop-lan"), true);
+        QVERIFY(stalledLan.detected);
+        QVERIFY(stalledLan.hints.join(QLatin1Char('\n')).contains(QStringLiteral("192.168.2.255")));
+
+        // 关闭虚拟网卡 IPv6 后，即使 copyStalled == true 也不报代理冲突
+        monitor.m_localVirtualAdapters[25].hasIpv6 = false;
+        QVERIFY(!monitor.checkProxyConflict(QStringLiteral("desktop-lan"), true).detected);
+
+        // 2. 测试主表「拷贝速率」列实时显示、空闲保留上轮均速提示，以及正常高速拷贝绝不报代理冲突
+        auto main = window();
+        HostEntry host;
+        host.id = QStringLiteral("host-copy-speed");
+        host.name = QStringLiteral("测试机台");
+        host.sharePath = QStringLiteral("\\\\desktop-u6he6a0\\share\\Release");
+        host.enabled = true;
+        main->m_config.hosts = {host};
+        main->refreshHostTable();
+
+        auto *table = main->findChild<QTableWidget *>(QStringLiteral("hostTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->horizontalHeaderItem(8)->text(), QStringLiteral("拷贝速率"));
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("—"));
+
+        // 注入 Mihomo IPv6 + fe80:: 场景，验证正常 10.8 MiB/s 拷贝时显示真实速率而非误报代理冲突
+        main->m_networkMonitor->m_localChecked = QDateTime::currentDateTime();
+        main->m_networkMonitor->m_localVirtualAdapters.insert(25, {25, QStringLiteral("Mihomo"), true});
+        main->m_networkMonitor->m_localSockets.insert(fe80, QSet<quint32>{12});
+        main->m_networkMonitor->m_displayAddresses.insert(QStringLiteral("desktop-u6he6a0"), QSet<QHostAddress>{fe80, apipa});
+
+        main->updateCopyActivityForHostState(host.id, SyncWorker::Syncing);
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("计算中…"));
+
+        main->m_hostCopySpeeds[host.id].activeBytesPerSecond = 10.8 * 1024.0 * 1024.0;
+        main->m_hostCopySpeeds[host.id].activeElapsedMs = 15000;
+        main->m_hostCopySpeeds[host.id].lastBytesPerSecond = 10.8 * 1024.0 * 1024.0;
+        main->m_hostCopySpeeds[host.id].lastUpdated = QDateTime::currentDateTime();
+        main->refreshHostLinks();
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("10.80 MiB/s"));
+
+        // 模拟真实卡死（运行 >= 10s 且均速 0.07 MiB/s < 0.5 MiB/s），此时触发代理冲突告警
+        main->m_hostCopySpeeds[host.id].activeBytesPerSecond = 70.0 * 1024.0;
+        main->m_hostCopySpeeds[host.id].activeElapsedMs = 15000;
+        main->refreshHostLinks();
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("代理冲突"));
+        QVERIFY(!table->item(0, 8)->toolTip().contains(QStringLiteral("169.254.142.48")));
+
+        // 同步结束后恢复「—」，悬停保留上轮拷贝均速
+        main->updateCopyActivityForHostState(host.id, SyncWorker::InSync);
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("—"));
+        QVERIFY(table->item(0, 8)->toolTip().contains(QStringLiteral("上轮拷贝均速")));
+#else
+        QSKIP("Requires Windows SMB diagnostics");
+#endif
+    }
+
+    void resourceDialogTimelineScrollWithoutRemoteSmbPanel()
+    {
+#ifdef Q_OS_WIN
+        auto processMonitor = std::make_shared<ProcessResourceMonitor>();
+        auto networkMonitor = std::make_shared<NetworkResourceMonitor>();
+
+        QPointer<QDialog> dialog(createResourceUsageDialog(processMonitor, nullptr, networkMonitor));
+        QVERIFY(dialog != nullptr);
+        dialog->show();
+        QCoreApplication::processEvents();
+
+        auto *timer = dialog->findChild<QTimer *>("resourceSamplingTimer");
+        QVERIFY(timer != nullptr);
+        timer->stop();
+
+        // 已移除底部「远端链路诊断（SMB）」模块
+        QVERIFY(!dialog->findChild<QWidget *>("resourceRemoteTable"));
+        QVERIFY(!dialog->findChild<QLabel *>("resourceRemoteSummary"));
+        QVERIFY(!dialog->findChild<QProgressBar *>("resourceLinkUsage"));
+
+        // 保留 30 分钟时间轴滚动回看能力
+        auto *scrollBar = dialog->findChild<QScrollBar *>("resourceTimelineScrollBar");
+        auto *latestBtn = dialog->findChild<QPushButton *>("resourceTimelineLatestButton");
+        auto *rangeLabel = dialog->findChild<QLabel *>("resourceTimelineRangeLabel");
+        auto *span60 = dialog->findChild<QToolButton *>("resourceTimelineSpan60");
+        auto *span300 = dialog->findChild<QToolButton *>("resourceTimelineSpan300");
+        auto *spanAll = dialog->findChild<QToolButton *>("resourceTimelineSpanAll");
+        QVERIFY(scrollBar && latestBtn && rangeLabel && span60 && span300 && spanAll);
+        QVERIFY(!scrollBar->isEnabled());
+        QVERIFY(!latestBtn->isEnabled());
+
+        const QTime baseClock(12, 0, 0);
+        for (int sec = 1; sec <= 180; ++sec) {
+            QVERIFY(appendResourceDialogSampleForTest(dialog.data(), qint64(sec) * 1000,
+                                                      11.0 * 1024.0 * 1024.0, baseClock.addSecs(sec)));
+        }
+        QVERIFY(scrollBar->isEnabled());
+        QVERIFY(scrollBar->maximum() >= 115000);
+        QCOMPARE(scrollBar->value(), scrollBar->maximum());
+        QVERIFY(!latestBtn->isEnabled());
+
+        scrollBar->setValue(0);
+        QVERIFY(latestBtn->isEnabled());
+        QVERIFY(rangeLabel->text().contains(QStringLiteral("回看")));
+        QVERIFY(appendResourceDialogSampleForTest(dialog.data(), 181000, 10.5 * 1024.0 * 1024.0, baseClock.addSecs(181)));
+        QCOMPARE(scrollBar->value(), 0);
+        QVERIFY(latestBtn->isEnabled());
+
+        span300->click();
+        QVERIFY(!scrollBar->isEnabled());
+        spanAll->click();
+        QVERIFY(!scrollBar->isEnabled());
+
+        span60->click();
+        QVERIFY(scrollBar->isEnabled());
+        scrollBar->setValue(0);
+        QVERIFY(latestBtn->isEnabled());
+        latestBtn->click();
+        QVERIFY(!latestBtn->isEnabled());
+        QCOMPARE(scrollBar->value(), scrollBar->maximum());
+        QVERIFY(rangeLabel->text().contains(QStringLiteral("实时")));
+
+        dialog->close();
+        QTRY_VERIFY(dialog.isNull());
+#else
+        QSKIP("Requires the Windows resource panel");
+#endif
+    }
+
+    void updateHistoryAndCustomRoundedMessageBoxCloseButton()
+    {
+        // 1. 验证与「检查更新」已是最新版本一致的按钮组合（AcceptRole + ActionRole + setEscapeButton）
+        {
+            RoundedMessageBox box;
+            box.setWindowTitle(QStringLiteral("检查更新"));
+            box.setIcon(QMessageBox::Information);
+            box.setText(QStringLiteral("当前已是最新版本（1.1.29）。"));
+            QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
+            QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
+            box.setDefaultButton(okButton);
+            box.setEscapeButton(okButton);
+
+            auto *closeBtn = box.findChild<QToolButton *>("roundedCloseButton");
+            QVERIFY(closeBtn != nullptr);
+            QCloseEvent closeEv;
+            QApplication::sendEvent(&box, &closeEv);
+            QVERIFY(closeEv.isAccepted());
+            QVERIFY(box.clickedButton() != historyButton);
+        }
+
+        // 2. 验证全局兜底：即使未显式调用 setEscapeButton，多自定义按钮 RoundedMessageBox 的关闭事件也不再被忽略
+        {
+            RoundedMessageBox box;
+            box.setWindowTitle(QStringLiteral("自定义按钮关闭兜底"));
+            box.setText(QStringLiteral("测试无 RejectRole 按钮时点击右上角关闭。"));
+            box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
+            QPushButton *actionButton = box.addButton(QStringLiteral("其他操作"), QMessageBox::ActionRole);
+
+            QCloseEvent closeEv;
+            QApplication::sendEvent(&box, &closeEv);
+            QVERIFY(closeEv.isAccepted());
+            QVERIFY(box.clickedButton() != actionButton);
+        }
+
+        // 在真实 Windows 平台下额外验证点击标题栏「×」按钮可退出模态 exec() 且不触发「历史版本下载」
+        if (QGuiApplication::platformName() == QLatin1String("windows")) {
+            RoundedMessageBox box;
+            box.setWindowTitle(QStringLiteral("检查更新"));
+            box.setIcon(QMessageBox::Information);
+            box.setText(QStringLiteral("当前已是最新版本（1.1.29）。"));
+            QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
+            QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
+            box.setDefaultButton(okButton);
+            box.setEscapeButton(okButton);
+            auto *closeBtn = box.findChild<QToolButton *>("roundedCloseButton");
+            QVERIFY(closeBtn != nullptr);
+            QTimer::singleShot(40, closeBtn, &QToolButton::click);
+            box.exec();
+            QVERIFY(box.clickedButton() != historyButton);
+        }
     }
 };
 

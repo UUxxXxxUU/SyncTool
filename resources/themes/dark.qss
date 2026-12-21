@@ -19,6 +19,10 @@ QToolButton#showPasswordButton:hover, QSpinBox::up-button:hover, QSpinBox::down-
     background-color: #465367;
 }
 QLabel#resourceGraphHoverValue { color: #24354b; }
+QWidget#resourceTimelineBar { background: #262d3a; border: 1px solid #3f4b5e; border-radius: 8px; }
+QToolButton[timelineSpan="true"] { padding: 3px 9px; border: 1px solid #48566c; border-radius: 6px; background: #2d3544; color: #dbe4f0; }
+QToolButton[timelineSpan="true"]:hover { border-color: #6b88b5; background: #364155; }
+QToolButton[timelineSpan="true"]:checked { border-color: #5ca0ff; background: #254772; color: #ffffff; font-weight: bold; }
 QScrollBar { background: #262830; border: none; }
 QScrollBar:vertical { width: 13px; }
 QScrollBar:horizontal { height: 13px; }

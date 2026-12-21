@@ -664,6 +664,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
     }
     QElapsedTimer elapsed;
     elapsed.start();
+    qint64 nextSpeedEmitMs = 0;
     const int batchLimit = verify ? 1 : qMin(batches.size(), useFastCopy ? 2 : 4);
     const auto smallBatch = [&](const Batch &batch) {
         return batchLimit > 1 && batch.files.size() <= (useFastCopy ? 8 : 128) && batch.bytes <= 16 * 1024 * 1024;
@@ -891,11 +892,21 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         const int first = active.front()->index;
         const QString scope = QDir(localBase).relativeFilePath(batches.at(first).sourceDir);
         const qint64 transferred = completedBytes + inFlightBytes;
+        const qint64 elapsedMs = elapsed.elapsed();
+        const double speedBps = (transferred > 0 && elapsedMs >= 1000)
+            ? (double(transferred) * 1000.0 / double(elapsedMs)) : -1.0;
         const int percent = totalBytes > 0 ? int(transferred * 99 / totalBytes)
             : (next - int(active.size())) * 99 / batches.size();
-        worker->emitProgress(qBound(0, percent, 99), QString("同步 %1（第 %2/%3 组），已复制 %4 / %5，已运行 %6 秒")
+        QString detail = QString("同步 %1（第 %2/%3 组），已复制 %4 / %5，已运行 %6 秒")
             .arg(nativePath(scope)).arg(first + 1).arg(batches.size())
-            .arg(formatBytes(transferred), formatBytes(totalBytes)).arg(elapsed.elapsed() / 1000));
+            .arg(formatBytes(transferred), formatBytes(totalBytes)).arg(elapsedMs / 1000);
+        if (speedBps >= 0.0)
+            detail += QStringLiteral("，约 %1").arg(formatNetworkRate(speedBps));
+        if (elapsedMs >= nextSpeedEmitMs) {
+            nextSpeedEmitMs = elapsedMs + 500;
+            worker->emitCopySpeed(speedBps, elapsedMs);
+        }
+        worker->emitProgress(qBound(0, percent, 99), detail);
         if (!finished && !worker->isCancelled()) {
             checkpoint.start(100);
             batchEvent.exec(QEventLoop::ExcludeUserInputEvents);
@@ -1052,12 +1063,19 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
             if (nowMs < nextProgressMs)
                 return;
             nextProgressMs = nowMs + 1000;
+            const qint64 transferred = completedBytes + written;
+            const double speedBps = (transferred > 0 && nowMs >= 1000)
+                ? (double(transferred) * 1000.0 / double(nowMs)) : -1.0;
             const int percent = totalBytes > 0
-                ? int((completedBytes + written) * 99 / totalBytes)
+                ? int(transferred * 99 / totalBytes)
                 : i * 99 / batches.size();
-            worker->emitProgress(qBound(0, percent, 99), QStringLiteral("rclone（第 %1/%2 组），已复制 %3 / %4，已运行 %5 秒")
-                .arg(i + 1).arg(batches.size()).arg(formatBytes(completedBytes + written), formatBytes(totalBytes))
-                .arg(nowMs / 1000));
+            QString detail = QStringLiteral("rclone（第 %1/%2 组），已复制 %3 / %4，已运行 %5 秒")
+                .arg(i + 1).arg(batches.size()).arg(formatBytes(transferred), formatBytes(totalBytes))
+                .arg(nowMs / 1000);
+            if (speedBps >= 0.0)
+                detail += QStringLiteral("，约 %1").arg(formatNetworkRate(speedBps));
+            worker->emitCopySpeed(speedBps, nowMs);
+            worker->emitProgress(qBound(0, percent, 99), detail);
         };
         const auto readOutput = [&](bool finished) {
             output += process.readAllStandardOutput();
@@ -1412,6 +1430,11 @@ void SyncWorker::emitProgress(int percent, const QString &detail)
         m_loggedProgress = percent;
     }
     emit progressChanged(m_host.id, percent, detail);
+}
+
+void SyncWorker::emitCopySpeed(double bytesPerSecond, qint64 elapsedMs)
+{
+    emit copySpeedUpdated(m_host.id, bytesPerSecond, elapsedMs);
 }
 
 void SyncWorker::emitRecentFiles(const QStringList &files, const QString &title)
