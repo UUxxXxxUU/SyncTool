@@ -2,6 +2,8 @@
 import base64
 import json
 import os
+import shutil
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -55,9 +57,11 @@ def make_solution(folder, name):
 
 
 def invoke(script, request):
+    bootstrap = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))"
     args = [PS, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand",
-            base64.b64encode(script.encode("utf-16le")).decode()]
-    result = subprocess.run(args, input=base64.b64encode(json.dumps(request).encode()) + b"\n",
+            base64.b64encode(bootstrap.encode("utf-16le")).decode()]
+    data = base64.b64encode(script.encode()) + b"\n" + base64.b64encode(json.dumps(request).encode()) + b"\n"
+    result = subprocess.run(args, input=data,
                             capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=45)
     if not result.stdout:
         raise RuntimeError(result.stderr.decode(errors="replace")[:800])
@@ -118,6 +122,64 @@ def check_disk(solution, expected):
     assert actual == expected, actual
 
 
+def check_attach(item):
+    request = dict(instance=item["instance"], solution=item["solution"], action="list")
+    # 实际调用远程接口，保留一个未监听的本机端口，避免连接真实机台。
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        request["server"] = f"127.0.0.1:{port.getsockname()[1]}"
+        failed = invoke(SCRIPT, request)
+        assert "读取远程进程失败" in failed.get("error", "") and "msvsmon" in failed["error"].lower(), failed
+        print("Remote endpoint:", failed, flush=True)
+
+    # 只在测试脚本副本中切到默认本机传输，真实调用 Debugger2 和 Process2。
+    remote = "{3B476D38-A401-11D2-AAD4-00C04F990171}"
+    assert SCRIPT.count(remote) == 1
+    local = SCRIPT.replace(remote, "{708C1ECA-FF48-11D2-904F-00C04FA302A1}")
+    local = local.replace("@($port, [string]$request.server)", "@($port, '')")
+    target = Path(item["solution"]).parent / "AppA.exe"
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/ping.exe", target)
+    def start():
+        return subprocess.Popen([target, "-n", "90", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+
+    child = start()
+    try:
+        listing = invoke(local, request)
+        assert listing.get("target") == target.name, listing.get("error", listing.get("target"))
+        hits = [row for row in listing["rows"] if row["recommended"]]
+        assert len(hits) == 1 and hits[0]["number"] == child.pid, hits
+        request.update(action="attach", number=child.pid, path=hits[0]["path"], quick=True)
+        duplicate = start()
+        try:
+            blocked = invoke(local, request)
+            assert "目标进程或启动项目已变化" in blocked.get("error", ""), blocked
+        finally:
+            duplicate.terminate()
+            duplicate.wait(timeout=10)
+        result = invoke(local, request)
+        assert result.get("attached"), result
+        verify = SCRIPT.split("    $instances =")[0] + """
+    $ide = [VsRot]::Find($request.instance)[$request.instance]
+    if ($ide.Solution.FullName -ne $request.solution) { throw 'Unexpected solution' }
+    $dbg = $ide.Debugger
+    $found = @($dbg.DebuggedProcesses | Where-Object { $_.ProcessID -eq $request.number })
+    if ($found.Count -ne 1) { throw 'Wrong PID' }
+    [void]$dbg.DetachAll()
+    $response = @{ detached = $true }
+} catch { $response = @{ error = $_.Exception.Message } }
+[Console]::WriteLine((ConvertTo-Json -InputObject $response -Compress))
+"""
+        detached = invoke(verify, request)
+        assert detached.get("detached"), detached
+        assert child.poll() is None
+        print("PASS: real transport lookup, duplicate guard, native attach and detach", child.pid, flush=True)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=10)
+
+
 def main():
     ide, tests = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="VS QA ") as temp:
@@ -129,6 +191,7 @@ def main():
             item, project = wait_for(processes[0], a)
             wait_for(processes[1], b)
             assert project["startup"] and set(CONFIGS) == {o["name"] for o in project["options"]}
+            check_attach(item)
             request = dict(instance=item["instance"], solution=str(b), path=project["path"],
                            id=project["id"], config=CONFIGS[0])
             assert "error" in invoke(SCRIPT, request)

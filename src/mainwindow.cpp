@@ -4445,6 +4445,8 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
     const HostEntry host = m_config.hosts.at(row);
 #ifdef Q_OS_WIN
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
+    QAction *attachAction = menu.addAction("附加到远程进程…");
+    QAction *quickAttach = menu.addAction("快速附加");
     menu.addSeparator();
     auto *file = menu.addAction("复制最新 Dump 文件");
     auto *path = menu.addAction("复制最新 Dump 完整路径");
@@ -4476,6 +4478,12 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
         copyHostNameFromRow(row);
     }
 #ifdef Q_OS_WIN
+    if (selectedAction == attachAction || selectedAction == quickAttach) {
+        VsAttachDialog dialog(this, host.name, hostNameFromSharePath(host.sharePath),
+                              m_releaseDirEdit->currentText(), selectedAction == quickAttach);
+        if (dialog.exec() == QDialog::Accepted)
+            statusBar()->showMessage("已向 VS 发送远程附加请求", 4000);
+    }
     if (selectedAction == debugAction) {
         VsDebugDialog dialog(this, host.name, host.sharePath, hostNameFromSharePath(host.sharePath),
                              m_releaseDirEdit->currentText());

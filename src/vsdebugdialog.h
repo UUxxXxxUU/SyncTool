@@ -14,6 +14,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QTimer>
+#include <QElapsedTimer>
 #include <QSignalBlocker>
 #include <QStylePainter>
 #include <QStyleOptionComboBox>
@@ -21,6 +25,7 @@
 class VsDebugDialog final : public RoundedDialog
 {
     friend class SyncTests;
+    friend class VsAttachDialog;
 public:
     VsDebugDialog(QWidget *parent, const QString &host, const QString &share,
                   const QString &server, const QString &local, bool discover = true)
@@ -205,6 +210,12 @@ private:
 
     void loadSolutions(const QJsonArray &items)
     {
+        populateSolutions(solutions, items, localDir);
+        loadProjects();
+    }
+
+    static void populateSolutions(QComboBox &solutions, const QJsonArray &items, const QString &localDir)
+    {
         const QSignalBlocker block(&solutions);
         solutions.clear();
         int best = -1, score = 0;
@@ -236,7 +247,6 @@ private:
             }
         }
         solutions.setCurrentIndex(items.size() == 1 ? 0 : best);
-        loadProjects();
     }
 
     void loadProjects()
@@ -351,13 +361,36 @@ private:
         apply.setEnabled(false);
     }
 
+    static bool startWorker(QProcess &worker, QByteArray &data, bool persistent)
+    {
+        QFile script(":/vs-debug.ps1");
+        if (!script.open(QIODevice::ReadOnly)) return false;
+        // 脚本和请求通过标准输入分行传入，避免超过 Windows 命令行长度限制。
+        data.prepend(script.readAll().toBase64() + '\n');
+        // Qt 5.12 传入 FILE_FLAG_OVERLAPPED 句柄，Console.ReadLine 在等待下一个请求时可能挂起。
+        QString command = "$ProgressPreference='SilentlyContinue';"
+                          "Add-Type -Name Pipe -Namespace Vs -MemberDefinition '"
+                          "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\")] public static extern IntPtr GetStdHandle(int n);';"
+                          "$h=[Microsoft.Win32.SafeHandles.SafeFileHandle]::new([Vs.Pipe]::GetStdHandle(-10),$false);"
+                          "$f=[IO.FileStream]::new($h,[IO.FileAccess]::Read,4096,$true);"
+                          "$reader=[IO.StreamReader]::new($f,[Text.Encoding]::ASCII);"
+                          "$s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reader.ReadLine())));";
+        command += persistent ? "while ($null -ne ($line=$reader.ReadLine())) { & $s $line }"
+                              : "& $s ($reader.ReadLine())";
+        const QByteArray encoded(reinterpret_cast<const char *>(command.utf16()), command.size() * 2);
+#ifdef Q_OS_WIN
+        worker.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+            args->flags |= CREATE_NO_WINDOW;
+        });
+#endif
+        worker.start(qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe",
+                     {"-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", QString::fromLatin1(encoded.toBase64())});
+        return true;
+    }
+
     void run(bool save)
     {
         if (process.state() != QProcess::NotRunning || (save && !apply.isEnabled())) return;
-        QFile script(":/vs-debug.ps1");
-        if (!script.open(QIODevice::ReadOnly)) return finish("无法读取 VS 自动化脚本。");
-        const auto source = QString::fromUtf8(script.readAll());
-        const QByteArray encoded(reinterpret_cast<const char *>(source.utf16()), source.size() * 2);
         QJsonObject request;
         if (save) {
             request = projects.currentData().toJsonObject();
@@ -375,15 +408,8 @@ private:
         writing = save;
         setBusy(true);
         setStatus(save ? "正在保存并核对调试属性…" : "正在读取已打开的 VS 解决方案…", "vsBusy");
-#ifdef Q_OS_WIN
-        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
-            args->flags |= CREATE_NO_WINDOW;
-        });
-#endif
         timeout.start(30000);
-        const auto exe = qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe";
-        process.start(exe, {"-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand",
-                            QString::fromLatin1(encoded.toBase64())});
+        if (!startWorker(process, payload, false)) finish("无法读取 VS 自动化脚本。");
     }
 
     QString localDir, issues;
@@ -413,4 +439,277 @@ private:
     QTimer timeout;
     QByteArray payload;
     bool writing = false;
+};
+
+class VsAttachDialog final : public RoundedDialog
+{
+    friend class SyncTests;
+public:
+    VsAttachDialog(QWidget *parent, const QString &host, const QString &server,
+                   const QString &local, bool quick, bool discover = true)
+        : RoundedDialog(parent), machine(server), directory(VsDebugDialog::normalize(local)), automatic(quick)
+    {
+        setWindowTitle("附加到远程进程");
+        resize(730, 480);
+        auto *layout = new QVBoxLayout(this);
+        auto *form = new QFormLayout;
+        layout->addLayout(form);
+        form->addRow("远程主机", VsDebugDialog::readOnly(host + "  ·  " + machine));
+        form->addRow("解决方案", &solutions);
+        form->addRow("调试方式", new QLabel("本机代码 (Native)  ·  不带身份验证，仅用于可信隔离网络"));
+        auto *bar = new QHBoxLayout;
+        search.setPlaceholderText("搜索进程名称、路径或 PID");
+        bar->addWidget(&search);
+        bar->addWidget(&refresh);
+        bar->addWidget(&reload);
+        bar->addWidget(&stop);
+        layout->addLayout(bar);
+        table.setColumnCount(3);
+        table.setHorizontalHeaderLabels({"进程名称", "PID", "VS 返回的路径或名称"});
+        table.setColumnWidth(0, 235);
+        table.setColumnWidth(1, 85);
+        table.horizontalHeader()->setStretchLastSection(true);
+        table.verticalHeader()->hide();
+        table.setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table.setSelectionBehavior(QAbstractItemView::SelectRows);
+        table.setSelectionMode(QAbstractItemView::SingleSelection);
+        layout->addWidget(&table);
+        status.setWordWrap(true);
+        status.setTextFormat(Qt::PlainText);
+        layout->addWidget(&status);
+        auto *buttons = new QDialogButtonBox;
+        buttons->addButton(&attach, QDialogButtonBox::AcceptRole);
+        buttons->addButton(QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &VsAttachDialog::reject);
+        connect(&reload, &QPushButton::clicked, this, [this] { run("discover"); });
+        connect(&stop, &QPushButton::clicked, this, [this] {
+            if (action != "discover" && action != "list") return;
+            cancelled = true;
+            process.kill();
+        });
+        connect(&refresh, &QPushButton::clicked, this, [this] { run("list"); });
+        connect(&solutions, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int i) {
+                    if (i < 0) return;
+                    table.setRowCount(0);
+                    search.clear();
+                    run("list");
+                });
+        connect(&search, &QLineEdit::textChanged, this, [this] { filter(); });
+        connect(&table, &QTableWidget::itemSelectionChanged, this, [this] { updateButtons(); });
+        connect(&attach, &QPushButton::clicked, this, [this] { run("attach"); });
+        connect(&table, &QTableWidget::cellDoubleClicked, this, [this] { run("attach"); });
+        connect(&process, &QProcess::started, this, [this] { process.write(payload); });
+        connect(&ticker, &QTimer::timeout, this, [this] {
+            status.setText(progress + QString("  %1 秒").arg(elapsed.elapsed() / 1000.0, 0, 'f', 1));
+        });
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, [this] {
+            if (action == "attach") progress = "等待 VS 确认，请检查 VS 中的对话框。";
+            else process.kill();
+        });
+        connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finish("无法启动 Windows PowerShell。");
+        });
+        connect(&process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this] {
+            process.readAllStandardOutput();
+            if (action.isEmpty()) return;
+            if (cancelled) return finish("已取消刷新。");
+            finish(action == "attach" ? "附加结果未知，请检查 VS。" : "读取失败或超时，请检查 VS 和远程调试器。");
+        });
+        connect(&process, &QProcess::readyReadStandardOutput, this, [this] {
+            // 每次只允许一个请求。输出可能拆成多个管道数据块，收到换行才解析。
+            response += process.readAllStandardOutput();
+            if (!response.endsWith('\n') || action.isEmpty() || cancelled) return;
+            const auto result = QJsonDocument::fromJson(response).object();
+            if (result.isEmpty()) return finish("无法解析 VS 返回的数据。");
+            if (result.contains("error")) return finish(result.value("error").toString());
+            const auto completed = action;
+            action.clear();
+            timeout.stop();
+            ticker.stop();
+            if (completed == "discover") {
+                const auto previous = solutions.currentData().toJsonObject();
+                const QSignalBlocker block(&solutions);
+                VsDebugDialog::populateSolutions(solutions, result.value("solutions").toArray(), directory);
+                bool retained = false;
+                for (int i = 0; i < solutions.count(); ++i) {
+                    const auto entry = solutions.itemData(i).toJsonObject();
+                    if (entry.value("instance") == previous.value("instance")
+                        && entry.value("solution") == previous.value("solution")) {
+                        solutions.setCurrentIndex(i);
+                        retained = true;
+                        break;
+                    }
+                }
+                if (!retained) {
+                    table.setRowCount(0);
+                    validList = false;
+                    search.clear();
+                }
+                if (!result.value("issues").toString().isEmpty()) automatic = false;
+                if (initial && solutions.currentIndex() >= 0) run("list");
+                else if (solutions.currentIndex() >= 0) finish("已更新 VS 实例。点击「刷新进程」重新查询机台。");
+                else finish(solutions.count() ? "请选择解决方案。" : "未找到可用 C++ 工程，请检查 VS 权限并刷新。");
+            } else if (completed == "list") {
+                showProcesses(result.value("rows").toArray(), result.value("target").toString());
+            } else if (result.value("attached").toBool()) accept();
+            else finish("未确认附加结果，请检查 VS。");
+        });
+        updateButtons();
+        if (discover) {
+            initial = true;
+            run("discover");
+        }
+    }
+
+    ~VsAttachDialog() override
+    {
+        disconnect(&process, nullptr, this, nullptr);
+        process.closeWriteChannel();
+        if (process.state() != QProcess::NotRunning && !process.waitForFinished(100)) {
+            process.kill();
+            process.waitForFinished(1000);
+        }
+    }
+
+    void reject() override
+    {
+        if (action == "attach") return;
+        if (process.state() != QProcess::NotRunning) {
+            disconnect(&process, nullptr, this, nullptr);
+            process.kill();
+            process.waitForFinished(1000);
+        }
+        RoundedDialog::reject();
+    }
+
+private:
+    void updateButtons()
+    {
+        const bool idle = action.isEmpty();
+        solutions.setEnabled(idle);
+        reload.setEnabled(idle);
+        stop.setVisible(action == "list" || action == "discover");
+        refresh.setEnabled(idle && solutions.currentIndex() >= 0);
+        table.setEnabled(idle);
+        search.setEnabled(idle);
+        const int row = table.currentRow();
+        attach.setEnabled(idle && validList && solutions.currentIndex() >= 0 && row >= 0 && !table.isRowHidden(row)
+                          && table.item(row, 0) && table.item(row, 0)->isSelected());
+    }
+
+    void filter()
+    {
+        const QString needle = search.text().trimmed();
+        for (int i = 0; i < table.rowCount(); ++i) {
+            const auto row = table.item(i, 0)->data(Qt::UserRole).toJsonObject();
+            table.setRowHidden(i, !row.value("path").toString().contains(needle, Qt::CaseInsensitive)
+                               && !QString::number(row.value("number").toInt()).contains(needle));
+        }
+        updateButtons();
+    }
+
+    void showProcesses(const QJsonArray &rows, const QString &target)
+    {
+        validList = true;
+        table.setUpdatesEnabled(false);
+        table.setRowCount(0);
+        int matches = 0;
+        for (bool preferred : {true, false}) {
+            for (const auto &value : rows) {
+                const auto row = value.toObject();
+                if (row.value("recommended").toBool() != preferred) continue;
+                const int i = table.rowCount();
+                table.insertRow(i);
+                auto *name = new QTableWidgetItem(row.value("name").toString());
+                name->setData(Qt::UserRole, row);
+                if (preferred) {
+                    ++matches;
+                    name->setText("★ " + name->text());
+                    auto font = name->font();
+                    font.setBold(true);
+                    name->setFont(font);
+                }
+                table.setItem(i, 0, name);
+                table.setItem(i, 1, new QTableWidgetItem(QString::number(row.value("number").toInt())));
+                const auto path = row.value("path").toString();
+                auto *item = new QTableWidgetItem(path);
+                item->setToolTip(path);
+                table.setItem(i, 2, item);
+            }
+        }
+        filter();
+        table.setUpdatesEnabled(true);
+        if (matches == 1 && !table.isRowHidden(0)) table.selectRow(0);
+        updateButtons();
+        if (automatic && matches == 1 && attach.isEnabled()) return run("attach");
+        finish(rows.isEmpty() ? "没有可附加的进程。"
+               : target.isEmpty() ? "未识别启动项目的 EXE，请手动选择进程。"
+               : QString("启动目标 %1，匹配 %2 个进程。%3").arg(target).arg(matches)
+                 .arg(matches > 1 ? "请核对 PID 和路径后选择。" : "双击进程即可附加。"));
+    }
+
+    void finish(const QString &message)
+    {
+        automatic = false;
+        initial = false;
+        action.clear();
+        timeout.stop();
+        ticker.stop();
+        status.setText(message + (!validList && table.rowCount() ? "  列表为上次结果，请重新刷新进程。" : QString()));
+        updateButtons();
+    }
+
+    void run(const QString &operation)
+    {
+        if (!action.isEmpty()) return;
+        if (operation == "attach" && !attach.isEnabled()) return;
+        QJsonObject request{{"action", operation}};
+        action = operation;
+        response.clear();
+        cancelled = false;
+        if (operation != "discover") {
+            validList = false;
+            const auto entry = solutions.currentData().toJsonObject();
+            request.insert("instance", entry.value("instance"));
+            request.insert("solution", entry.value("solution"));
+            request.insert("server", machine);
+        }
+        if (operation == "attach") {
+            const auto row = table.item(table.currentRow(), 0)->data(Qt::UserRole).toJsonObject();
+            request.insert("number", row.value("number"));
+            request.insert("path", row.value("path"));
+            request.insert("quick", automatic);
+        }
+        payload = QJsonDocument(request).toJson(QJsonDocument::Compact).toBase64() + '\n';
+        updateButtons();
+        progress = operation == "discover" ? "正在读取 VS 解决方案…"
+                   : operation == "list" ? "正在连接机台并获取进程…" : "正在核对并附加进程…";
+        status.setText(progress);
+        elapsed.start();
+        ticker.start(200);
+        timeout.start(30000);
+        if (process.state() == QProcess::Running) process.write(payload);
+        else if (!VsDebugDialog::startWorker(process, payload, true)) finish("无法读取 VS 自动化脚本。");
+    }
+
+    QString machine, directory, action;
+    QByteArray response;
+    QString progress;
+    bool initial = false, cancelled = false, validList = false;
+    QElapsedTimer elapsed;
+    QTimer ticker;
+    QPushButton stop{"取消刷新"};
+    bool automatic;
+    QComboBox solutions;
+    QTableWidget table;
+    QLineEdit search;
+    QLabel status;
+    QPushButton reload{"刷新 VS"}, refresh{"刷新进程"}, attach{"附加"};
+    QProcess process;
+    QTimer timeout;
+    QByteArray payload;
 };

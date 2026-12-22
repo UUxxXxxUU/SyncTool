@@ -371,6 +371,88 @@ private slots:
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
     }
 
+    void vsAttachSelection()
+    {
+        VsAttachDialog dialog(nullptr, "机台", "qa-host", "D:/Release", false, false);
+        const QSignalBlocker block(&dialog.solutions);
+        dialog.solutions.addItem("QA.sln");
+        QJsonObject app{{"name", "App.exe"}, {"path", "D:/App.exe"}, {"number", 123}, {"recommended", true}};
+        const QJsonObject other{{"name", "Other.exe"}, {"path", "Other.exe"}, {"number", 456}};
+        dialog.showProcesses({other, app}, "App.exe");
+        QCOMPARE(dialog.table.currentRow(), 0);
+        QVERIFY(dialog.attach.isEnabled());
+        dialog.search.setText("456");
+        QVERIFY(dialog.table.isRowHidden(0));
+        QVERIFY(!dialog.attach.isEnabled());
+        dialog.search.clear();
+        auto second = app;
+        second.insert("number", 789);
+        dialog.automatic = true;
+        dialog.showProcesses({app, second}, "App.exe");
+        QVERIFY(!dialog.automatic);
+        QVERIFY(!dialog.attach.isEnabled());
+        QVERIFY(dialog.action.isEmpty());
+        dialog.showProcesses({other}, "App.exe");
+        QVERIFY(!dialog.attach.isEnabled());
+    }
+
+    void vsAttachRefreshLive()
+    {
+        const auto instance = qEnvironmentVariable("VS_QA_INSTANCE");
+        const auto server = qEnvironmentVariable("VS_QA_ATTACH_HOST");
+        const auto local = qEnvironmentVariable("VS_QA_ATTACH_DIR");
+        if (instance.isEmpty() || server.isEmpty() || local.isEmpty()) QSKIP("Needs an explicit VS and test host");
+        VsAttachDialog dialog(nullptr, "QA", server, local, false, false);
+        dialog.show();
+        auto waitForIdle = [this, &dialog](int timeout) {
+            QEventLoop loop;
+            QTimer poll;
+            QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+                if (dialog.action.isEmpty()) loop.quit();
+            });
+            poll.start(10);
+            QTimer::singleShot(timeout, &loop, &QEventLoop::quit);
+            if (!dialog.action.isEmpty()) loop.exec();
+            return dialog.action.isEmpty();
+        };
+        qint64 worker = 0;
+        QElapsedTimer timer;
+        for (int i = 0; i < 5; ++i) {
+            timer.start();
+            dialog.reload.click();
+            QVERIFY(waitForIdle(15000));
+            qInfo() << "VS refresh ms" << timer.elapsed() << dialog.status.text();
+            QCOMPARE(dialog.solutions.currentData().toJsonObject().value("instance").toString(), instance);
+            QVERIFY(dialog.status.text().contains("已更新 VS"));
+            if (!i) worker = dialog.process.processId();
+            QVERIFY(worker > 0);
+            QCOMPARE(dialog.process.processId(), worker);
+        }
+        timer.start();
+        dialog.refresh.click();
+        QVERIFY(waitForIdle(35000));
+        qInfo() << "Process refresh ms" << timer.elapsed() << dialog.status.text();
+        QVERIFY(dialog.validList || dialog.status.text().contains("读取远程进程失败"));
+        QCOMPARE(dialog.process.processId(), worker);
+        dialog.showProcesses({QJsonObject{{"name","QA.exe"},{"number",123},{"path","QA.exe"},{"recommended",true}}}, "QA.exe");
+        dialog.refresh.click();
+        QCOMPARE(dialog.table.rowCount(), 1);
+        QVERIFY(!dialog.attach.isEnabled());
+        QCoreApplication::processEvents();
+        timer.start();
+        dialog.stop.click();
+        QVERIFY(waitForIdle(3000));
+        qInfo() << "Cancel ms" << timer.elapsed();
+        QVERIFY(dialog.status.text().contains("已取消"));
+        QVERIFY(!dialog.attach.isEnabled());
+        dialog.reload.click();
+        QVERIFY(waitForIdle(15000));
+        QVERIFY(dialog.process.processId() > 0);
+        QVERIFY(dialog.status.text().contains("已更新 VS"));
+        QVERIFY(!dialog.attach.isEnabled());
+        dialog.reject();
+    }
+
     void vsDebugSelection()
     {
         VsDebugDialog dialog(nullptr, "测试", "\\\\qa-host\\共享 目录\\Release\\", "qa-host",
@@ -5394,6 +5476,8 @@ private slots:
         QVERIFY(plainText.contains(QStringLiteral("时间窗口")));
         QVERIFY(plainText.indexOf(QStringLiteral("按内容逐字节比对并修复…")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
         QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
+        QVERIFY(plainText.contains(QStringLiteral("附加到远程进程…")));
+        QVERIFY(plainText.contains(QStringLiteral("快速附加")));
         QVERIFY(plainText.contains(QStringLiteral("目标项目、配置和平台")));
         QVERIFY(plainText.contains(QStringLiteral("【我】【AI 助手】【维护方】")));
         QVERIFY(plainText.contains(QStringLiteral("双击附件")));
