@@ -13,6 +13,7 @@
 #include <memory>
 
 class ProcessResourceMonitor;
+class FeedbackDesk;
 
 class QCheckBox;
 class QComboBox;
@@ -46,9 +47,11 @@ public:
     static QString formatProgressTimeline(const QJsonArray &progress);
     void setNotifications(bool enabled, bool preview);
     void openUnread();
+    void openDesk(const QString &id = {});
 
 signals:
     void unreadChanged(int total);
+    void deskNotice(const QString &id);
     void checkUpdatesRequested();
 
 protected:
@@ -105,6 +108,8 @@ private:
     QHash<QString, QJsonObject> m_reportCache;
     QHash<QString, qint64> m_reportUpdated;
     QSet<QString> m_unread;
+    FeedbackDesk *m_desk = nullptr;
+    int m_deskUnread = 0;
     QStringList m_toCheck;
     quint64 m_generation = 0;
     bool m_polling = false;

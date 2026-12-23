@@ -24,6 +24,7 @@
 #include "ui_recentcopypreview.h"
 #include "ui_updatedialog.h"
 #include <QDialogButtonBox>
+#include <QDateTimeEdit>
 
 #include <algorithm>
 #include <memory>
@@ -736,6 +737,7 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
 
     auto *lastSyncTimer = new QTimer(this);
     connect(lastSyncTimer, &QTimer::timeout, this, &MainWindow::refreshLastSyncTimes);
+    connect(lastSyncTimer, &QTimer::timeout, this, [this] { expireElapsedHostModes(); });
     connect(lastSyncTimer, &QTimer::timeout, this, &MainWindow::updateUptime);
     lastSyncTimer->start(1000);
     updateUptime();
@@ -768,6 +770,17 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
     connect(m_exitAction, &QAction::triggered, this, &MainWindow::realExit);
 
     m_trayIcon->setContextMenu(m_trayMenu);
+    connect(m_feedback, &FeedbackDialog::deskNotice, this, [this](const QString &id) {
+        m_trayIcon->setProperty("deskReport", id);
+        m_trayIcon->showMessage("反馈管理中心", QString("工单 %1 有新的用户消息").arg(id), QSystemTrayIcon::Information, 10000);
+        QTimer::singleShot(15000, this, [this, id] {
+            if (m_trayIcon->property("deskReport").toString() == id) m_trayIcon->setProperty("deskReport", QVariant());
+        });
+    });
+    connect(m_trayIcon, &QSystemTrayIcon::messageClicked, this, [this] {
+        const auto id = m_trayIcon->property("deskReport").toString();
+        if (!id.isEmpty()) m_feedback->openDesk(id);
+    });
     connect(m_trayIcon, &QSystemTrayIcon::activated, this, &MainWindow::trayIconActivated);
 
     m_trayIcon->show();
@@ -1069,6 +1082,78 @@ void MainWindow::finishExit()
     QApplication::quit();
 }
 
+namespace {
+const QStringList hostModes{"停用", "单次", "今天", "七天", "每天", "自定义天数…", "指定时间…"};
+
+QString modeTip(const HostEntry &host)
+{
+    if (!host.enabled) return "停用，不参与同步";
+    if (host.syncMode == HostSyncMode::Once) return "完成一轮同步后停用，仅刷新状态不消耗次数";
+    if (!host.syncExpireUtc.isValid()) return "每天持续参与同步";
+    const qint64 minutes = qMax<qint64>(0, QDateTime::currentDateTimeUtc().secsTo(host.syncExpireUtc) + 59) / 60;
+    return QString("到期时间：%1，剩余约 %2 小时 %3 分钟")
+        .arg(host.syncExpireUtc.toLocalTime().toString("yyyy-MM-dd HH:mm:ss")).arg(minutes / 60).arg(minutes % 60);
+}
+
+void paintHostMode(QTableWidgetItem *item, const HostEntry &host)
+{
+    if (!item) return;
+    const HostSyncMode mode = host.enabled ? host.syncMode : HostSyncMode::Disabled;
+    item->setText(mode == HostSyncMode::CustomDays ? QString("%1 天").arg(host.customSyncDays)
+        : mode == HostSyncMode::UntilTime ? QString("定时") : hostModes.value(int(mode)));
+    item->setTextAlignment(Qt::AlignCenter);
+    item->setToolTip(modeTip(host));
+    const auto palette = QApplication::palette();
+    item->setForeground(palette.brush(host.enabled ? QPalette::Active : QPalette::Disabled,
+                                     host.enabled ? QPalette::Link : QPalette::Text));
+}
+
+bool chooseHostMode(QWidget *parent, HostSyncMode mode, HostEntry &choice)
+{
+    const auto now = QDateTime::currentDateTime();
+    QDateTime until;
+    int days = 0;
+    if (mode == HostSyncMode::Today) until = QDateTime(now.date().addDays(1), QTime(0, 0));
+    if (mode == HostSyncMode::SevenDays) until = now.addDays(7);
+    if (mode == HostSyncMode::CustomDays || mode == HostSyncMode::UntilTime) {
+        RoundedDialog dialog(parent);
+        dialog.setWindowTitle(mode == HostSyncMode::CustomDays ? "参与同步的天数" : "到期时间（本地时间）");
+        dialog.setMinimumWidth(300);
+        auto *layout = new QVBoxLayout(&dialog);
+        QSpinBox *count = nullptr;
+        QDateTimeEdit *end = nullptr;
+        if (mode == HostSyncMode::CustomDays) {
+            count = new QSpinBox(&dialog);
+            count->setRange(1, 365);
+            count->setValue(choice.customSyncDays > 0 ? choice.customSyncDays : 7);
+            count->setSuffix(" 天");
+            layout->addWidget(count);
+        } else {
+            end = new QDateTimeEdit(choice.syncExpireUtc > now ? choice.syncExpireUtc.toLocalTime() : now.addDays(1), &dialog);
+            end->setDisplayFormat("yyyy-MM-dd HH:mm:ss");
+            layout->addWidget(end);
+        }
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText("确定");
+        buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+        layout->addWidget(buttons);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            if (end && end->dateTime() <= QDateTime::currentDateTime()) {
+                RoundedMessageBox::warning(&dialog, "到期时间", "请选择晚于当前时间的日期和时间。");
+                return;
+            }
+            dialog.accept();
+        });
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return false;
+        days = count ? count->value() : 0;
+        until = end ? end->dateTime() : QDateTime::currentDateTime().addDays(days);
+    }
+    choice.setSyncMode(mode, until, days);
+    return true;
+}
+}
+
 void MainWindow::setupUi()
 {
     m_ui->setupUi(this);
@@ -1107,7 +1192,15 @@ void MainWindow::setupUi()
     m_releaseDirEdit = m_ui->releaseDirEdit;
     m_typeList = m_ui->typeList;
     m_newTypeEdit = m_ui->newTypeEdit;
-    m_hostEnabledCheck = m_ui->hostEnabledCheck;
+    auto *modes = m_ui->hostSyncModeCombo;
+    modes->addItems(hostModes);
+    displayEditorMode(HostEntry{});
+    connect(modes, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        if (index < 0 || index >= hostModes.size()) return;
+        HostEntry choice = m_editorMode;
+        if (chooseHostMode(this, static_cast<HostSyncMode>(index), choice)) displayEditorMode(choice);
+        else displayEditorMode(m_editorMode);
+    });
     m_hostNameEdit = m_ui->hostNameEdit;
     m_hostPathEdit = m_ui->hostPathEdit;
     m_hostUserEdit = m_ui->hostUserEdit;
@@ -1122,7 +1215,6 @@ void MainWindow::setupUi()
     const int checkableRowHeight = qMax(32, m_hostTable->fontMetrics().height() + 16);
     m_hostTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
     m_ui->ruleTable->verticalHeader()->setDefaultSectionSize(checkableRowHeight);
-    m_hostTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_hostTable));
     m_hostTable->setItemDelegateForColumn(kLinkColumn, new LinkSpeedDelegate(m_hostTable));
     m_ui->ruleTable->setItemDelegateForColumn(0, new CheckableItemDelegate(m_ui->ruleTable));
     m_typeList->setItemDelegate(new CheckableItemDelegate(m_typeList));
@@ -1371,7 +1463,6 @@ void MainWindow::setupUi()
         });
     }
 
-    connect(m_hostTable, &QTableWidget::itemChanged, this, &MainWindow::handleHostTableItemChanged);
     connect(m_hostTable, &QTableWidget::cellClicked, this, &MainWindow::handleHostTableCellClicked);
     connect(m_hostTable, &QTableWidget::cellDoubleClicked, this, &MainWindow::handleHostTableCellDoubleClicked);
     connect(m_hostTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::showHostTableContextMenu);
@@ -3297,13 +3388,14 @@ void MainWindow::applyHostTableColumnWidths()
     m_isApplyingColumnWidths = true;
     const int progressDefault = qMax(140, m_hostTable->fontMetrics().horizontalAdvance("100%") + 40);
     const int linkWidth = qMax(120, m_hostTable->fontMetrics().horizontalAdvance("缓存 100 Mbps") + 24);
-    const QVector<int> defaults{48, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth, 70};
+    const QVector<int> defaults{108, 100, 190, 76, progressDefault, 84, 182, 140, linkWidth, 70};
     const int savedCount = m_config.hostTableColumnWidths.size();
     const bool useSaved = (savedCount >= kLinkColumn && savedCount <= kHostTableColumnCount)
         && std::all_of(m_config.hostTableColumnWidths.cbegin(), m_config.hostTableColumnWidths.cend(),
                        [](int width) { return width >= kHostTableMinColumnWidth; });
     for (int col = 0; col < kHostTableColumnCount; ++col) {
-        m_hostTable->setColumnWidth(col, useSaved && col < savedCount ? m_config.hostTableColumnWidths.at(col) : defaults.at(col));
+        const int width = useSaved && col < savedCount ? m_config.hostTableColumnWidths.at(col) : defaults.at(col);
+        m_hostTable->setColumnWidth(col, col == 0 ? qMax(width, defaults.first()) : width);
     }
     m_isApplyingColumnWidths = false;
 }
@@ -3364,7 +3456,7 @@ bool MainWindow::findRemoteConflict(const AppConfig &config, QString *conflictMe
     for (const ReleaseProfile &profile : config.releaseProfiles) {
         if (!profile.enabled) continue;
         for (const HostEntry &host : profile.hosts) {
-            if (!host.enabled || host.sharePath.trimmed().isEmpty()) continue;
+            if (!host.isSyncActive() || host.sharePath.trimmed().isEmpty()) continue;
             const QString hostLabel = hostDisplayText(host);
             const QString rootRemote = SyncPlan::resolvePath(host.sharePath, QStringLiteral("."));
             if (!rootRemote.isEmpty()) {
@@ -3412,7 +3504,7 @@ void MainWindow::refreshReleaseProfilesUi()
         int enabledHosts = 0;
         bool copying = false;
         for (const HostEntry &host : profile.hosts) {
-            if (host.enabled) ++enabledHosts;
+            if (host.isSyncActive()) ++enabledHosts;
             if (m_hostsCopying.contains(host.id)) copying = true;
         }
         const QString mark = profile.enabled ? QStringLiteral("☑ ") : QStringLiteral("☐ ");
@@ -3524,7 +3616,7 @@ void MainWindow::createReleaseProfile()
             seenSharePaths.insert(key);
             HostEntry clone = existing;
             clone.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            clone.enabled = false;
+            clone.setSyncMode(HostSyncMode::Disabled);
             clone.lastSyncUtc = QDateTime();
             profile.hosts.append(clone);
         }
@@ -3542,7 +3634,7 @@ void MainWindow::createReleaseProfile()
     saveConfiguration();
     const QString message = profile.hosts.isEmpty()
         ? QStringLiteral("已创建并切换到新方案：%1").arg(profile.name)
-        : QStringLiteral("已创建并切换到新方案：%1（已复用 %2 台主机，默认未勾选）")
+        : QStringLiteral("已创建并切换到新方案：%1（已复用 %2 台主机，默认停用）")
               .arg(profile.name).arg(profile.hosts.size());
     statusBar()->showMessage(message, 4000);
 }
@@ -3661,7 +3753,7 @@ void MainWindow::importHostsFromOtherProfiles()
     dialog.setWindowTitle(QStringLiteral("从其他方案导入远程主机"));
     dialog.resize(620, 380);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *hint = new QLabel(QStringLiteral("勾选要复制到当前方案「%1」的远程主机（仅表示导入，导入后默认保持未勾选状态，确认共享路径无误后再勾选参与同步）：").arg(activeProfileName()), &dialog);
+    auto *hint = new QLabel(QStringLiteral("勾选要导入当前方案「%1」的远程主机。导入后默认停用，请确认路径后设置更新模式。").arg(activeProfileName()), &dialog);
     hint->setWordWrap(true);
     layout->addWidget(hint);
 
@@ -3694,7 +3786,7 @@ void MainWindow::importHostsFromOtherProfiles()
         HostEntry clone = candidates.at(idx).host;
         clone.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         clone.lastSyncUtc = QDateTime();
-        clone.enabled = false;
+        clone.setSyncMode(HostSyncMode::Disabled);
         m_config.hosts.append(clone);
         ++importedCount;
     }
@@ -3704,7 +3796,7 @@ void MainWindow::importHostsFromOtherProfiles()
     refreshHostTable();
     refreshReleaseProfilesUi();
     saveConfiguration();
-    statusBar()->showMessage(QStringLiteral("已导入 %1 台远程主机（默认未勾选，确认路径后再勾选参与同步）").arg(importedCount), 4000);
+    statusBar()->showMessage(QStringLiteral("已导入 %1 台远程主机（默认停用，确认路径后请设置更新模式）").arg(importedCount), 4000);
 }
 
 void MainWindow::collectUiToConfig()
@@ -3783,8 +3875,8 @@ void MainWindow::refreshHostTable()
         const HostEntry &host = m_config.hosts.at(row);
 
         auto *enabledItem = new QTableWidgetItem();
-        enabledItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-        enabledItem->setCheckState(host.enabled ? Qt::Checked : Qt::Unchecked);
+        enabledItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        paintHostMode(enabledItem, host);
         enabledItem->setData(Qt::UserRole, host.id);
         m_hostTable->setItem(row, 0, enabledItem);
 
@@ -3996,6 +4088,11 @@ void MainWindow::refreshLastSyncTimes()
         }
 
         const HostEntry &host = m_config.hosts.at(row);
+        if (host.syncExpireUtc.isValid()) {
+            if (auto *mode = m_hostTable->item(row, 0)) mode->setToolTip(modeTip(host));
+            if (m_editorMode.id == host.id && m_editorMode.syncExpireUtc == host.syncExpireUtc)
+                m_ui->hostSyncModeCombo->setToolTip("更新模式：" + modeTip(host));
+        }
         QString text = "暂无同步记录";
         QString tooltip = "暂无实际复制成功的记录";
         if (host.lastSyncUtc.isValid()) {
@@ -4043,7 +4140,7 @@ void MainWindow::addOrUpdateHost(bool updateExisting)
     Diagnostics::rememberSecret(m_hostPasswordEdit->text());
     Diagnostics::event("host.save_requested", {{"update", updateExisting}, {"row", m_hostTable->currentRow()},
         {"name", m_hostNameEdit->text()}, {"share", m_hostPathEdit->text()}, {"user", m_hostUserEdit->text()},
-        {"credential_configured", !m_hostPasswordEdit->text().isEmpty()}, {"enabled", m_hostEnabledCheck->isChecked()}});
+        {"credential_configured", !m_hostPasswordEdit->text().isEmpty()}, {"enabled", m_editorMode.enabled}});
     const QString sharePath = normalizePathForUi(m_hostPathEdit->text());
     if (sharePath.isEmpty()) {
         RoundedMessageBox::warning(this, "提示", "请填写共享目录路径。");
@@ -4055,7 +4152,11 @@ void MainWindow::addOrUpdateHost(bool updateExisting)
     host.sharePath = sharePath;
     host.username = m_hostUserEdit->text().trimmed();
     host.password = m_hostPasswordEdit->text();
-    host.enabled = m_hostEnabledCheck->isChecked();
+    host.setSyncMode(m_editorMode.syncMode, m_editorMode.syncExpireUtc, m_editorMode.customSyncDays);
+    if (host.isExpired(QDateTime::currentDateTimeUtc())) {
+        RoundedMessageBox::warning(this, "更新模式", "所选时间已到期，请重新选择更新模式。");
+        return;
+    }
 
     const int row = m_hostTable->currentRow();
     if (updateExisting) {
@@ -4145,7 +4246,7 @@ void MainWindow::removeSelectedHost()
 void MainWindow::clearHostEditor()
 {
     setPasswordVisible(false);
-    m_hostEnabledCheck->setChecked(true);
+    displayEditorMode(HostEntry{});
     m_hostNameEdit->clear();
     m_hostPathEdit->clear();
     m_hostUserEdit->clear();
@@ -4164,7 +4265,7 @@ void MainWindow::loadSelectedHostToEditor()
 
     const HostEntry &host = m_config.hosts.at(row);
     Diagnostics::event("host.selected", {{"host", host.id}, {"row", row}, {"name", host.name}, {"share", host.sharePath}});
-    m_hostEnabledCheck->setChecked(host.enabled);
+    displayEditorMode(host);
     m_hostNameEdit->setText(host.name);
     m_hostPathEdit->setText(normalizePathForUi(host.sharePath));
     m_hostUserEdit->setText(host.username);
@@ -4330,46 +4431,101 @@ void MainWindow::handleTypeItemChanged(QListWidgetItem *item)
     requestAutoSync("同步类型已更新，开始自动同步");
 }
 
-void MainWindow::handleHostTableItemChanged(QTableWidgetItem *item)
+void MainWindow::displayEditorMode(const HostEntry &host)
 {
-    if (m_isClosing || m_isRefreshingTable || item == nullptr || item->column() != 0) {
+    m_editorMode.id = host.id;
+    m_editorMode.setSyncMode(host.enabled ? host.syncMode : HostSyncMode::Disabled, host.syncExpireUtc, host.customSyncDays);
+    auto *combo = m_ui->hostSyncModeCombo;
+    combo->setCurrentIndex(int(m_editorMode.syncMode));
+    combo->setToolTip("更新模式：" + modeTip(m_editorMode));
+}
+
+void MainWindow::populateHostModes(QMenu *menu, int row)
+{
+    const auto host = m_config.hosts.at(row);
+    const QStringList labels{"停用", "单次（完成一轮同步后停用）", "今天（到次日零点）",
+                             "七天", "每天（持续）", "自定义天数…", "指定到期时间…"};
+    for (int i = 0; i < labels.size(); ++i) {
+        const auto mode = static_cast<HostSyncMode>(i);
+        if (mode == HostSyncMode::CustomDays) menu->addSeparator();
+        auto *action = menu->addAction(labels.at(i));
+        action->setCheckable(true);
+        action->setChecked(mode == (host.enabled ? host.syncMode : HostSyncMode::Disabled));
+        connect(action, &QAction::triggered, this, [this, mode, id = host.id] {
+            const int current = hostRowForId(id);
+            if (current < 0) return;
+            HostEntry choice = m_config.hosts.at(current);
+            if (chooseHostMode(this, mode, choice)) applyHostMode(hostRowForId(id), choice);
+        });
+    }
+}
+
+void MainWindow::applyHostMode(int row, const HostEntry &choice)
+{
+    if (m_isClosing || row < 0 || row >= m_config.hosts.size()) return;
+    collectUiToConfig();
+    AppConfig candidate = m_config;
+    auto &host = candidate.hosts[row];
+    host.setSyncMode(choice.syncMode, choice.syncExpireUtc, choice.customSyncDays);
+    if (host.isExpired(QDateTime::currentDateTimeUtc())) return;
+    candidate.syncActiveProfileFromTopLevel();
+    QString conflict;
+    if (host.enabled && findRemoteConflict(candidate, &conflict)) {
+        RoundedMessageBox::warning(this, "远端目录冲突", conflict);
         return;
     }
+    m_config.hosts[row] = host;
+    m_config.syncActiveProfileFromTopLevel();
+    paintHostMode(m_hostTable->item(row, 0), host);
+    if (m_hostTable->currentRow() == row) displayEditorMode(host);
+    if (!host.enabled) requestWorkerToStop(host.id);
+    saveConfiguration();
+    if (host.enabled) requestAutoSync(QString("已启用主机 [%1]，开始自动同步").arg(hostDisplayText(host)));
+}
 
-    const int row = item->row();
-    if (row < 0 || row >= m_config.hosts.size()) {
-        return;
-    }
-
-    const bool wantEnabled = item->checkState() == Qt::Checked;
-    if (wantEnabled) {
-        collectUiToConfig();
-        AppConfig candidate = m_config;
-        candidate.hosts[row].enabled = true;
-        candidate.syncActiveProfileFromTopLevel();
-        QString conflict;
-        if (findRemoteConflict(candidate, &conflict)) {
-            m_isRefreshingTable = true;
-            item->setCheckState(Qt::Unchecked);
-            m_isRefreshingTable = false;
-            RoundedMessageBox::warning(this, QStringLiteral("远端目录冲突"), conflict);
-            return;
+void MainWindow::expireElapsedHostModes(const QString &completedOnce)
+{
+    if (m_isClosing) return;
+    const auto now = QDateTime::currentDateTimeUtc();
+    QStringList changed;
+    for (int p = 0; p < m_config.releaseProfiles.size(); ++p) {
+        const auto hosts = m_config.releaseProfiles.at(p).hosts;
+        for (int row = 0; row < hosts.size(); ++row) {
+            const auto &h = hosts.at(row);
+            const bool consumed = !completedOnce.isEmpty() && h.id == completedOnce && h.syncMode == HostSyncMode::Once;
+            if (!h.enabled || (!consumed && !h.isExpired(now))) continue;
+            // 修改可能触发 QVector 隐式共享分离，先复制标识，再回写活动方案。
+            HostEntry stopped = h;
+            stopped.setSyncMode(HostSyncMode::Disabled);
+            m_config.releaseProfiles[p].hosts[row] = stopped;
+            if (p == m_config.activeProfileIndex()) {
+                const int visible = hostRowForId(stopped.id);
+                if (visible >= 0) {
+                    m_config.hosts[visible] = stopped;
+                    paintHostMode(m_hostTable->item(visible, 0), stopped);
+                    if (m_editorMode.id == stopped.id && m_editorMode.syncMode == h.syncMode
+                        && m_editorMode.syncExpireUtc == h.syncExpireUtc)
+                        displayEditorMode(stopped);
+                }
+            }
+            changed.append(hostDisplayText(stopped));
+            Diagnostics::event("host.sync_mode_expired", {{"host", stopped.id}, {"once", consumed}});
         }
     }
-
-    m_config.hosts[row].enabled = wantEnabled;
-    m_config.syncActiveProfileFromTopLevel();
-    if (!m_config.hosts[row].enabled) {
-        requestWorkerToStop(m_config.hosts.at(row).id);
-    }
-    saveConfiguration();
-    if (m_config.hosts[row].enabled) {
-        requestAutoSync(QString("已勾选主机 [%1]，开始自动同步").arg(hostDisplayText(m_config.hosts[row])));
+    if (!changed.isEmpty()) {
+        saveConfiguration();
+        statusBar()->showMessage(QString("更新期限或次数已用完，已停用：%1").arg(changed.join("、")), 5000);
     }
 }
 
 void MainWindow::handleHostTableCellClicked(int row, int column)
 {
+    if (!m_isClosing && column == 0 && row >= 0 && row < m_config.hosts.size()) {
+        QMenu menu(this);
+        populateHostModes(&menu, row);
+        menu.exec(QCursor::pos());
+        return;
+    }
     if (!m_isClosing && column == kDumpColumn && row >= 0 && row < m_config.hosts.size()) {
         showDumps(m_config.hosts.at(row));
         return;
@@ -4442,6 +4598,7 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
 
     QMenu menu(this);
     QAction *copyHostNameAction = menu.addAction("复制主机名");
+    populateHostModes(menu.addMenu("更新模式"), row);
     const HostEntry host = m_config.hosts.at(row);
 #ifdef Q_OS_WIN
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
@@ -4811,7 +4968,7 @@ QVector<int> MainWindow::targetRows() const
 {
     QVector<int> rows;
     for (int row = 0; row < m_config.hosts.size(); ++row) {
-        if (m_config.hosts.at(row).enabled) {
+        if (m_config.hosts.at(row).isSyncActive()) {
             rows.push_back(row);
         }
     }
@@ -4829,6 +4986,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
     // 启动后立即手动同步时，延迟检查不得再次扫描或覆盖刚完成的结果。
     if (onlyProfileId.isEmpty()) m_startupCheckPending = false;
     collectUiToConfig();
+    expireElapsedHostModes();
     // 执行复制时延后到复制完成后再扫描 Dump，避免在复制刚开始时与 SMB 传输争抢同一通道。
     if (!performCopy) {
         for (const auto &host : m_config.hosts) m_dumps->scan(host, !backgroundPoll);
@@ -4868,7 +5026,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 
         QVector<HostEntry> enabledHosts;
         for (const HostEntry &host : profile.hosts) {
-            if (host.enabled) enabledHosts.append(host);
+            if (host.isSyncActive()) enabledHosts.append(host);
         }
         enabledHostsCount += enabledHosts.size();
         if (enabledHosts.isEmpty()) continue;
@@ -4897,8 +5055,8 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
     if (enabledHostsCount == 0) {
         logSkipped("no_target_hosts");
         if (performCopy) {
-            statusBar()->showMessage("没有可同步的主机被勾选。", 3000);
-            if (feedback) m_syncCompletionToast->present("无法同步", "请先勾选目标主机", SyncCompletionToast::Warning);
+            statusBar()->showMessage("没有已启用的主机。", 3000);
+            if (feedback) m_syncCompletionToast->present("无法同步", "请先启用目标主机", SyncCompletionToast::Warning);
         }
         return;
     }
@@ -5023,7 +5181,10 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         connect(worker, &SyncWorker::finished, this, &MainWindow::handleWorkerFinished);
         connect(worker, &SyncWorker::finished, worker, &QObject::deleteLater);
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-        connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback, backgroundPoll]() {
+        connect(thread, &QThread::finished, this, [this, host, profileName, multipleEnabledProfiles, revision, display, round, feedback, backgroundPoll, performCopy]() {
+            if (performCopy && host.syncMode == HostSyncMode::Once && !m_isClosing && !round->deferred
+                && !m_stoppingHostIds.contains(host.id) && m_syncContextRevisions.value(host.id) == revision)
+                expireElapsedHostModes(host.id);
             const bool wasCopying = m_hostsCopying.remove(host.id);
             if (display->copied && !m_isClosing && m_syncContextRevisions.value(host.id) == revision)
                 m_dumps->scan(host, true);

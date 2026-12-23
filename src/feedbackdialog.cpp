@@ -1,4 +1,5 @@
 #include "feedbackdialog.h"
+#include "feedbackdesk.h"
 #include "diagnostics.h"
 #include "processresources.h"
 
@@ -336,6 +337,32 @@ QByteArray prepareUploadImage(const QByteArray &rawBytes, const QString &name, Q
 }
 }
 
+QString FeedbackDesk::statusName(const QString &code)
+{
+    return code == "needs_input" ? QStringLiteral("待用户补充") : statusText(code);
+}
+
+QByteArray FeedbackDesk::savedSession()
+{
+    return credential(QStringLiteral("RemoteReleaseSync/Feedback/Desk/v1"));
+}
+
+bool FeedbackDesk::storeSession(const QByteArray &value)
+{
+    const QString name = QStringLiteral("RemoteReleaseSync/Feedback/Desk/v1");
+#ifdef Q_OS_WIN
+    if (value.isEmpty())
+        return CredDeleteW(reinterpret_cast<LPCWSTR>(name.utf16()), CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
+#endif
+    return saveCredential(name, value);
+}
+
+void FeedbackDialog::openDesk(const QString &id)
+{
+    if (parentWidget() && (!parentWidget()->isVisible() || parentWidget()->isMinimized())) parentWidget()->showNormal();
+    m_desk->openDesk(id);
+}
+
 QString FeedbackDialog::defaultServiceUrl()
 {
     return QString::fromLatin1(kDefaultFeedbackService);
@@ -431,6 +458,16 @@ FeedbackDialog::FeedbackDialog(QWidget *parent, const std::shared_ptr<ProcessRes
 
     auto *reportBar = new QHBoxLayout;
     reportBar->addWidget(new QLabel(QStringLiteral("我的反馈"), this), 1);
+    auto *admin = new QPushButton(QStringLiteral("管理员登录"), this);
+    admin->setObjectName("feedbackAdminButton");
+    reportBar->addWidget(admin);
+    m_desk = new FeedbackDesk(this, [this, admin](bool logged, int count, const QString &notice) {
+        admin->setText(!logged ? "管理员登录" : count ? QString("全部反馈（%1）").arg(count) : "全部反馈");
+        m_deskUnread = count;
+        emit unreadChanged(m_unread.size() + count);
+        if (m_notifications && !notice.isEmpty()) emit deskNotice(notice);
+    });
+    connect(admin, &QPushButton::clicked, this, [this] { openDesk(); });
     auto *advancedToggle = new QPushButton(QStringLiteral("高级连接"), this);
     advancedToggle->setObjectName(QStringLiteral("feedbackAdvancedToggle"));
     advancedToggle->setCheckable(true);
@@ -797,7 +834,7 @@ void FeedbackDialog::resetFeedbackSession()
     m_ownResolution.clear();
     m_displayedReport.clear();
     if (m_popup) m_popup->hide();
-    emit unreadChanged(0);
+    emit unreadChanged(m_deskUnread);
     stopAttachmentLoads(true);
     m_report.clear();
     m_reportStatus.clear();
@@ -1044,7 +1081,7 @@ void FeedbackDialog::updateBadges()
                 label->setText(QString("%1 条反馈有新动态").arg(m_popupReports.size()));
         }
     }
-    emit unreadChanged(m_unread.size());
+    emit unreadChanged(m_unread.size() + m_deskUnread);
 }
 
 void FeedbackDialog::setNotifications(bool enabled, bool preview)
@@ -1132,6 +1169,7 @@ void FeedbackDialog::presentNotice()
 
 void FeedbackDialog::openUnread()
 {
+    if (m_deskUnread) { openDesk(); return; }
     for (int i = 0; i < m_reports->topLevelItemCount(); ++i) {
         const auto id = m_reports->topLevelItem(i)->data(0, Qt::UserRole).toString();
         if (m_unread.contains(id)) { openReport(id); return; }

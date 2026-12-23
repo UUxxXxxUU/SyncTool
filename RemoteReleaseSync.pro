@@ -15,6 +15,7 @@ SOURCES += \
     src/mainwindow.cpp \
     src/themes.cpp \
     src/feedbackdialog.cpp \
+    src/feedbackdesk.cpp \
     src/shortcutmanager.cpp \
     src/synccompletiontoast.cpp \
     src/syncplan.cpp \
@@ -37,6 +38,7 @@ HEADERS += \
     src/mainwindow.h \
     src/themes.h \
     src/feedbackdialog.h \
+    src/feedbackdesk.h \
     src/shortcutmanager.h \
     src/synccompletiontoast.h \
     src/syncplan.h \
@@ -60,3 +62,4 @@ FORMS += \
 
 win32:RC_FILE = resources/app.rc
 win32:LIBS += -lMpr -lShell32 -lUser32 -lGdi32 -lOle32 -lVersion -lWintrust -lCrypt32 -lIphlpapi -lWs2_32 -lAdvapi32 -lPsapi
+win32-g++:LIBS += -lbcrypt

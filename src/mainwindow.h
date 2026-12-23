@@ -100,7 +100,10 @@ private slots:
     void addFileType();
     void removeSelectedFileType();
     void handleTypeItemChanged(QListWidgetItem *item);
-    void handleHostTableItemChanged(QTableWidgetItem *item);
+    void populateHostModes(QMenu *menu, int row);
+    void applyHostMode(int row, const HostEntry &mode);
+    void displayEditorMode(const HostEntry &host);
+    void expireElapsedHostModes(const QString &completedOnce = {});
     void handleHostTableCellClicked(int row, int column);
     void handleHostTableCellDoubleClicked(int row, int column);
     void showHostTableContextMenu(const QPoint &position);
@@ -314,7 +317,7 @@ private:
     QPointer<QLabel> m_updateDialogStatus;
     QPointer<QPushButton> m_updateDialogInstallButton;
 
-    QCheckBox *m_hostEnabledCheck = nullptr;
+    HostEntry m_editorMode;
     QLineEdit *m_hostNameEdit = nullptr;
     QLineEdit *m_hostPathEdit = nullptr;
     QLineEdit *m_hostUserEdit = nullptr;

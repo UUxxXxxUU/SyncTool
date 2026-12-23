@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <QVector>
 
+enum class HostSyncMode { Disabled, Once, Today, SevenDays, Always, CustomDays, UntilTime };
+
 // 远程主机配置项。
 struct HostEntry
 {
@@ -16,6 +18,30 @@ struct HostEntry
     QString password;
     bool enabled = true;
     QDateTime lastSyncUtc;
+    HostSyncMode syncMode = HostSyncMode::Always;
+    QDateTime syncExpireUtc;
+    int customSyncDays = 0;
+
+    void setSyncMode(HostSyncMode mode, QDateTime expiry = {}, int days = 0)
+    {
+        syncMode = mode;
+        enabled = mode != HostSyncMode::Disabled;
+        customSyncDays = mode == HostSyncMode::CustomDays ? days : 0;
+        syncExpireUtc = enabled && mode != HostSyncMode::Always && mode != HostSyncMode::Once
+            ? expiry.toUTC() : QDateTime();
+    }
+
+    bool isExpired(const QDateTime &now) const
+    {
+        if (syncMode == HostSyncMode::CustomDays && (customSyncDays < 1 || customSyncDays > 365)) return true;
+        return syncMode != HostSyncMode::Disabled && syncMode != HostSyncMode::Always
+            && syncMode != HostSyncMode::Once && (!syncExpireUtc.isValid() || syncExpireUtc <= now);
+    }
+
+    bool isSyncActive(const QDateTime &now = QDateTime::currentDateTimeUtc()) const
+    {
+        return enabled && syncMode != HostSyncMode::Disabled && !isExpired(now);
+    }
 
     bool operator==(const HostEntry &other) const
     {
@@ -25,6 +51,8 @@ struct HostEntry
             && username == other.username
             && password == other.password
             && enabled == other.enabled
+            && (!enabled || (syncMode == other.syncMode && syncExpireUtc == other.syncExpireUtc
+                             && customSyncDays == other.customSyncDays))
             && lastSyncUtc == other.lastSyncUtc;
     }
     bool operator!=(const HostEntry &other) const { return !(*this == other); }

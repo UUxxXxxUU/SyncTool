@@ -5,6 +5,7 @@
 #include "diagnostics.h"
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
+#include "feedbackdesk.h"
 #include "mainwindow.h"
 #include "vsdebugdialog.h"
 #include "dumpdialog.h"
@@ -568,6 +569,100 @@ private slots:
         QTest::mouseClick(&dialog.apply, Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(!dialog.isVisible() || dialog.refresh.isEnabled(), 45000);
         QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.status.text()));
+    }
+
+    void feedbackDeskIntegration()
+    {
+        const QUrl url(qEnvironmentVariable("SYNC_QA_DESK_URL"));
+        if (url.scheme() != "https" || url.host() != "127.0.0.1" || url.port() < 1)
+            QSKIP("Requires the local D1 integration fixture");
+        struct RestoreDeskTls {
+            QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+            ~RestoreDeskTls() { QSslConfiguration::setDefaultConfiguration(config); }
+        } restore;
+        const auto certificates = QSslCertificate::fromPath(qEnvironmentVariable("SYNC_FEEDBACK_QA_CA"));
+        QVERIFY(!certificates.isEmpty());
+        auto tls = restore.config;
+        tls.setCaCertificates(certificates);
+        QSslConfiguration::setDefaultConfiguration(tls);
+        const auto secret = qEnvironmentVariable("SYNC_QA_DESK_PASS");
+        QVERIFY(!secret.isEmpty());
+        FeedbackSettingsScope settings;
+        FeedbackDialog owner;
+        owner.m_network.setProxy(QNetworkProxy::NoProxy);
+        auto *desk = owner.m_desk;
+        QVERIFY(desk);
+        QCOMPARE(desk->root, QUrl(FeedbackDialog::defaultServiceUrl()));
+        desk->root = url;
+        desk->network.setProxy(QNetworkProxy::NoProxy);
+        desk->openDesk();
+        QVERIFY(QTest::qWaitForWindowExposed(desk));
+        QCOMPARE(desk->password->echoMode(), QLineEdit::Password);
+        desk->account->setText("qa-local");
+        desk->password->setText(secret.left(3));
+        desk->signIn();
+        QVERIFY(!desk->busy);
+        QVERIFY(desk->notice->text().contains("4 至 256"));
+        desk->password->setText("wrong");
+        desk->signIn();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy, 10000);
+        QVERIFY(desk->token.isEmpty());
+        QVERIFY(desk->password->text().isEmpty());
+        desk->password->setText(secret);
+        desk->findChild<QPushButton *>("deskLogin")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QVERIFY2(!desk->token.isEmpty(), qPrintable(desk->notice->text()));
+        QCOMPARE(desk->reports->topLevelItemCount(), 30);
+        QCOMPARE(owner.m_deskUnread, 32);
+        desk->next->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QCOMPARE(desk->reports->topLevelItemCount(), 2);
+        desk->search->setText("F-0001");
+        desk->page = 0;
+        desk->refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QCOMPARE(desk->reports->topLevelItemCount(), 1);
+        desk->load("F-0001");
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QCOMPARE(owner.m_deskUnread, 31);
+        QVERIFY(desk->thread->toPlainText().contains("管理员回复"));
+        QCOMPARE(desk->files->count(), 1);
+        QVERIFY(desk->github->isEnabled());
+        ModalDialogDriver driver([](QDialog *dialog) {
+            QCOMPARE(dialog->windowTitle(), QString("反馈附件"));
+            dialog->accept();
+        });
+        desk->preview("att_abc");
+        QTRY_VERIFY_WITH_TIMEOUT(driver.handled(), 8000);
+        desk->close();
+        QSignalSpy alerts(&owner, &FeedbackDialog::deskNotice);
+        QNetworkRequest userRequest(url.resolved(QUrl("/v1/reports/F-0001/messages")));
+        userRequest.setRawHeader("Authorization", "Bearer " + qgetenv("SYNC_QA_DESK_DEVICE"));
+        userRequest.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        const QJsonObject followUp{{"request", QUuid::createUuid().toString()}, {"body", "关闭窗口期间收到补充"}};
+        auto *response = owner.m_network.post(userRequest, QJsonDocument(followUp).toJson());
+        QTRY_VERIFY_WITH_TIMEOUT(response->isFinished(), 8000);
+        QCOMPARE(response->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+        response->deleteLater();
+        desk->summary();
+        QTRY_COMPARE_WITH_TIMEOUT(alerts.count(), 1, 8000);
+        QCOMPARE(owner.m_deskUnread, 32);
+        QCOMPARE(alerts.first().at(0).toString(), QString("F-0001"));
+        owner.openDesk(alerts.first().at(0).toString());
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QVERIFY(desk->thread->toPlainText().contains("关闭窗口期间收到补充"));
+        QCOMPARE(owner.m_deskUnread, 31);
+        desk->status->setCurrentIndex(desk->status->findData("needs_input"));
+        desk->replyText->setPlainText("本机集成测试回复");
+        desk->send->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QVERIFY(desk->thread->toPlainText().contains("本机集成测试回复"));
+        desk->findChild<QPushButton *>("deskLogout")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy, 10000);
+        QVERIFY(desk->token.isEmpty());
+        QVERIFY(desk->thread->toPlainText().isEmpty());
+        QCOMPARE(desk->reports->topLevelItemCount(), 0);
+        QCOMPARE(owner.m_deskUnread, 0);
     }
 
     void feedbackBackgroundNotifications()
@@ -1723,6 +1818,103 @@ private slots:
         QCOMPARE(readFile(file), QByteArray("old"));
 #endif
     }
+    void hostModeLegacyAndInvalid()
+    {
+        QVERIFY(writeFile(configPath(), R"({"hosts":[
+            {"sharePath":"a","enabled":true},
+            {"sharePath":"b","enabled":false},
+            {"sharePath":"c","syncMode":"untilTime","syncExpireUtc":"2000-01-01T00:00:00.000Z"},
+            {"sharePath":"d","syncMode":"customDays","customSyncDays":4},
+            {"sharePath":"e","syncMode":"unknown"}]})"));
+        const auto hosts = ConfigManager::load(configPath()).hosts;
+        QCOMPARE(hosts.size(), 5);
+        QVERIFY(hosts.first().syncMode == HostSyncMode::Always);
+        for (int i = 1; i < hosts.size(); ++i) {
+            QVERIFY(!hosts.at(i).enabled);
+            QVERIFY(hosts.at(i).syncMode == HostSyncMode::Disabled);
+        }
+    }
+
+    void hostModeExpiryAndPersistence()
+    {
+        auto main = window();
+        const auto now = QDateTime::currentDateTimeUtc();
+        HostEntry mode;
+        mode.setSyncMode(HostSyncMode::CustomDays, now.addDays(3), 3);
+        main->applyHostMode(0, mode);
+        const auto saved = ConfigManager::load(configPath()).hosts.first();
+        QCOMPARE(saved.syncExpireUtc, now.addDays(3));
+        QCOMPARE(saved.customSyncDays, 3);
+        QVERIFY(saved.isSyncActive(now));
+        QVERIFY(!saved.isSyncActive(now.addDays(3)));
+        main->m_hostTable->selectRow(0);
+        main->loadSelectedHostToEditor();
+        main->addOrUpdateHost(true);
+        QCOMPARE(main->m_config.hosts.first().syncExpireUtc, saved.syncExpireUtc);
+        main->m_config.hosts[0].syncExpireUtc = now.addSecs(-1);
+        main->m_config.syncActiveProfileFromTopLevel();
+        ReleaseProfile other = main->m_config.releaseProfiles.first();
+        other.id = "second";
+        other.hosts[0].id = "qa2";
+        main->m_config.releaseProfiles.append(other);
+        main->expireElapsedHostModes();
+        QVERIFY(!main->m_config.hosts.first().enabled);
+        QVERIFY(!main->m_config.releaseProfiles.last().hosts.first().enabled);
+        QCOMPARE(main->m_hostTable->item(0, 0)->text(), QString("停用"));
+        QVERIFY(!ConfigManager::load(configPath()).hosts.first().enabled);
+    }
+
+    void hostModeOnceCopyAndCheck()
+    {
+        auto main = window();
+        QVERIFY(writeFile(source() + "/once.exe", "once"));
+        HostEntry once;
+        once.setSyncMode(HostSyncMode::Once);
+        main->applyHostMode(0, once);
+        main->startOperations(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QVERIFY(main->m_config.hosts.first().enabled);
+        QVERIFY(!QFileInfo::exists(target() + "/once.exe"));
+        main->startOperations(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QCOMPARE(readFile(target() + "/once.exe"), QByteArray("once"));
+        QVERIFY(!ConfigManager::load(configPath()).hosts.first().enabled);
+        main->applyHostMode(0, once);
+        main->startOperations(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QVERIFY(!main->m_config.hosts.first().enabled);
+        main->applyHostMode(0, once);
+        main->startOperations(true);
+        main->applyHostMode(0, HostEntry{});
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QVERIFY(main->m_config.hosts.first().enabled);
+    }
+
+    void hostModeExpiryDuringCopyAndCancellation()
+    {
+        auto main = window();
+        QVERIFY(writeFile(source() + "/running.exe", "copy"));
+        HostEntry mode;
+        mode.setSyncMode(HostSyncMode::UntilTime, QDateTime::currentDateTimeUtc().addDays(1));
+        main->applyHostMode(0, mode);
+        main->startOperations(true);
+        QVERIFY(main->hasRunningWorkers());
+        main->m_config.hosts[0].syncExpireUtc = QDateTime::currentDateTimeUtc().addSecs(-1);
+        main->m_config.syncActiveProfileFromTopLevel();
+        main->expireElapsedHostModes();
+        QVERIFY(main->m_stoppingHostIds.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QCOMPARE(readFile(target() + "/running.exe"), QByteArray("copy"));
+        QVERIFY(main->targetRows().isEmpty());
+        mode.setSyncMode(HostSyncMode::Once);
+        main->applyHostMode(0, mode);
+        main->startOperations(true);
+        QVERIFY(main->hasRunningWorkers());
+        main->stopAllOperations();
+        QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
+        QVERIFY(main->m_config.hosts.first().syncMode == HostSyncMode::Once);
+    }
+
     void checkableItemsSupportCellClicksAndKeyboard()
     {
         auto main = window({{"./image", {"png"}}});
@@ -1741,21 +1933,12 @@ private slots:
             return QPoint(rect.right() - 2, rect.center().y());
         };
 
-        const QRect hostCell = hosts->visualItemRect(hosts->item(0, 0));
-        QStyleOptionViewItem option;
-        option.initFrom(hosts);
-        option.rect = hostCell;
-        option.features = QStyleOptionViewItem::HasCheckIndicator;
-        option.checkState = Qt::Checked;
-        const QRect hostIndicator = hosts->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,
-                                                                  &option, hosts);
-        QCOMPARE(hostIndicator.size(), QSize(20, 20));
-        QVERIFY(hostCell.contains(hostIndicator.center()));
-        QVERIFY(!hostIndicator.contains(cellInterior(hostCell)));
-        QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, hostIndicator.center());
-        QCOMPARE(hosts->item(0, 0)->checkState(), Qt::Unchecked);
-        QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, cellInterior(hostCell));
-        QCOMPARE(hosts->item(0, 0)->checkState(), Qt::Checked);
+        QMenu modes;
+        main->populateHostModes(&modes, 0);
+        modes.actions().first()->trigger();
+        QCOMPARE(hosts->item(0, 0)->text(), QString("停用"));
+        modes.actions().at(int(HostSyncMode::Always))->trigger();
+        QCOMPARE(hosts->item(0, 0)->text(), QString("每天"));
 
         auto *typesPage = tabs->findChild<QWidget *>("basicTab");
         QVERIFY(typesPage);
@@ -2732,8 +2915,8 @@ private slots:
         QCOMPARE(saved.hosts.size(), 2);
         QVERIFY(saved.hosts.at(0).enabled);
         QVERIFY(!saved.hosts.at(1).enabled);
-        QCOMPARE(main->m_hostTable->item(0, 0)->checkState(), Qt::Checked);
-        QCOMPARE(main->m_hostTable->item(1, 0)->checkState(), Qt::Unchecked);
+        QCOMPARE(main->m_hostTable->item(0, 0)->text(), QString("每天"));
+        QCOMPARE(main->m_hostTable->item(1, 0)->text(), QString("停用"));
     }
 
     void shortcutCommandsResolveInBindingOrderAndRespectWindowScope()
@@ -2808,11 +2991,13 @@ private slots:
         QCOMPARE(notices.at(3).at(0).toString(), QString("同步完成"));
         QCOMPARE(notices.last().at(0).toString(), QString("文件已是最新，无需同步"));
         QCOMPARE(readFile(target() + "/file11.exe"), QByteArray("feedback"));
-        auto *host = main->findChild<QTableWidget *>("hostTable")->item(0, 0);
-        host->setCheckState(Qt::Unchecked);
+        HostEntry mode;
+        mode.setSyncMode(HostSyncMode::Disabled);
+        main->applyHostMode(0, mode);
         press();
-        QCOMPARE(notices.last().at(1).toString(), QString("请先勾选目标主机"));
-        host->setCheckState(Qt::Checked);
+        QCOMPARE(notices.last().at(1).toString(), QString("请先启用目标主机"));
+        mode.setSyncMode(HostSyncMode::Always);
+        main->applyHostMode(0, mode);
         const auto setFeedback = [&](bool enabled) {
             ModalDialogDriver driver([enabled](QDialog *dialog) {
                 auto *check = dialog->findChild<QCheckBox *>("shortcutFeedbackCheck");
@@ -5088,7 +5273,7 @@ private slots:
         timer.start(20);
         QTest::mouseClick(hosts->viewport(), Qt::LeftButton, Qt::NoModifier, hosts->visualItemRect(hosts->item(0, 9)).center());
         QVERIFY(clicked);
-        QVERIFY(hosts->item(0, 0)->checkState() == Qt::Checked);
+        QCOMPARE(hosts->item(0, 0)->text(), QString("每天"));
     }
 
     void dumpUncClipboard()
@@ -5203,8 +5388,9 @@ private slots:
         main->m_config.hostTableColumnWidths = original;
         main->applyHostTableColumnWidths();
         for (int col = 0; col < original.size(); ++col)
-            QCOMPARE(table->columnWidth(col), original.at(col));
+            QCOMPARE(table->columnWidth(col), col ? original.at(col) : 108);
         QVector<int> resized = original;
+        resized[0] = 125;
         resized.append(120);
         main->m_config.hostTableColumnWidths = resized;
         main->applyHostTableColumnWidths();
@@ -5423,8 +5609,8 @@ private slots:
         QVERIFY(main->m_config.hosts.at(0).id != hostA.id);
         QVERIFY(main->m_config.hosts.at(1).id != hostB.id);
         QCOMPARE(hostTable->rowCount(), 2);
-        QCOMPARE(hostTable->item(0, 0)->checkState(), Qt::Unchecked);
-        QCOMPARE(hostTable->item(1, 0)->checkState(), Qt::Unchecked);
+        QCOMPARE(hostTable->item(0, 0)->text(), QString("停用"));
+        QCOMPARE(hostTable->item(1, 0)->text(), QString("停用"));
 
         // Importing hosts from other profiles keeps imported hosts unchecked (checkbox only selects which to import).
         const int beforeImportCount = main->m_config.hosts.size();
@@ -5442,7 +5628,7 @@ private slots:
         }
         QCOMPARE(main->m_config.hosts.size(), beforeImportCount + 1);
         QVERIFY(!main->m_config.hosts.last().enabled);
-        QCOMPARE(hostTable->item(beforeImportCount, 0)->checkState(), Qt::Unchecked);
+        QCOMPARE(hostTable->item(beforeImportCount, 0)->text(), QString("停用"));
     }
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
@@ -5754,7 +5940,7 @@ private slots:
         auto *passwordLabel = main->findChild<QLabel *>("passwordLabel");
         auto *hostPasswordEdit = main->findChild<QLineEdit *>("hostPasswordEdit");
         auto *showPasswordButton = main->findChild<QToolButton *>("showPasswordButton");
-        auto *hostEnabledCheck = main->findChild<QCheckBox *>("hostEnabledCheck");
+        auto *hostSyncModeCombo = main->findChild<QComboBox *>("hostSyncModeCombo");
         auto *addButton = main->findChild<QPushButton *>("addHostButton");
         auto *updateButton = main->findChild<QPushButton *>("updateHostButton");
         auto *removeButton = main->findChild<QPushButton *>("removeHostButton");
@@ -5763,7 +5949,7 @@ private slots:
         auto *settingsScroll = main->findChild<QScrollArea *>("settingsScroll");
         QVERIFY(hostGroup && pathLabel && hostPathEdit && scanButton && helpButton
                 && nameLabel && hostNameEdit && userLabel && hostUserEdit
-                && passwordLabel && hostPasswordEdit && showPasswordButton && hostEnabledCheck
+                && passwordLabel && hostPasswordEdit && showPasswordButton && hostSyncModeCombo
                 && addButton && updateButton && removeButton && clearButton && importButton
                 && settingsScroll);
 
@@ -5810,7 +5996,7 @@ private slots:
             const QRect userEditRect = rectInGroup(hostUserEdit);
             const QRect passwordLabelRect = rectInGroup(passwordLabel);
             const QRect passwordEditRect = rectInGroup(hostPasswordEdit);
-            const QRect enabledRect = rectInGroup(hostEnabledCheck);
+            const QRect enabledRect = rectInGroup(hostSyncModeCombo);
             const QRect addRect = rectInGroup(addButton);
 
             qInfo() << stage << "window" << main->size()
@@ -5820,7 +6006,7 @@ private slots:
                     << "hScrollMax" << settingsScroll->horizontalScrollBar()->maximum();
 
             verifyRow(stage, QStringLiteral("row0"), {pathLabel, hostPathEdit, scanButton, helpButton, nameLabel, hostNameEdit});
-            verifyRow(stage, QStringLiteral("row1"), {userLabel, hostUserEdit, passwordLabel, hostPasswordEdit, showPasswordButton, hostEnabledCheck});
+            verifyRow(stage, QStringLiteral("row1"), {userLabel, hostUserEdit, passwordLabel, hostPasswordEdit, showPasswordButton, hostSyncModeCombo});
             verifyRow(stage, QStringLiteral("row2"), {addButton, updateButton, removeButton, clearButton, importButton});
 
             QVERIFY(userEditRect.top() > pathEditRect.bottom());

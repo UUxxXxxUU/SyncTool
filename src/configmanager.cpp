@@ -18,6 +18,7 @@
 
 namespace
 {
+const QStringList hostModeKeys{"disabled", "once", "today", "sevenDays", "always", "customDays", "untilTime"};
 QString ensureUniqueId(const QString &value, QSet<QString> &usedIds)
 {
     QString id = value.trimmed();
@@ -152,7 +153,12 @@ ReleaseProfile loadProfileObject(const QJsonObject &root, int index, QSet<QStrin
         host.username = item.value("username").toString().trimmed();
         host.password = item.value("password").toString();
         Diagnostics::rememberSecret(host.password);
-        host.enabled = item.value("enabled").toBool(true);
+        const int mode = hostModeKeys.indexOf(item.contains("syncMode") ? item.value("syncMode").toString() : "always");
+        host.setSyncMode(item.value("enabled").toBool(true) && mode >= 0
+                             ? static_cast<HostSyncMode>(mode) : HostSyncMode::Disabled,
+                         QDateTime::fromString(item.value("syncExpireUtc").toString(), Qt::ISODateWithMs),
+                         item.value("customSyncDays").toInt());
+        if (!host.isSyncActive()) host.setSyncMode(HostSyncMode::Disabled);
         host.lastSyncUtc = QDateTime::fromString(item.value("lastSyncUtc").toString(), Qt::ISODateWithMs).toUTC();
         if (!host.sharePath.isEmpty()) {
             profile.hosts.push_back(host);
@@ -220,7 +226,12 @@ bool writeProfileFields(const ReleaseProfile &profile, QJsonObject *target, QStr
         item.insert("sharePath", host.sharePath.trimmed());
         item.insert("username", host.username.trimmed());
         item.insert("password", host.password);
-        item.insert("enabled", host.enabled);
+        const bool active = host.isSyncActive();
+        item.insert("enabled", active);
+        item.insert("syncMode", hostModeKeys.value(active ? int(host.syncMode) : 0, "disabled"));
+        if (active && host.syncExpireUtc.isValid())
+            item.insert("syncExpireUtc", host.syncExpireUtc.toUTC().toString(Qt::ISODateWithMs));
+        if (active && host.customSyncDays) item.insert("customSyncDays", host.customSyncDays);
         if (host.lastSyncUtc.isValid()) {
             item.insert("lastSyncUtc", host.lastSyncUtc.toUTC().toString(Qt::ISODateWithMs));
         }

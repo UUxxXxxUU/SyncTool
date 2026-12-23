@@ -486,8 +486,8 @@
                             </layout>
                           </item>
                           <item row="1" column="4">
-                            <widget class="QCheckBox" name="hostEnabledCheck">
-                              <property name="text"><string>参与同步</string></property>
+                            <widget class="QComboBox" name="hostSyncModeCombo">
+                              <property name="accessibleName"><string>更新模式</string></property>
                             </widget>
                           </item>
                         </layout>
@@ -587,7 +587,7 @@
                   </attribute>
                   <column>
                     <property name="text">
-                      <string>启用</string>
+                      <string>更新模式</string>
                     </property>
                   </column>
                   <column>
@@ -798,7 +798,7 @@
     <tabstop>hostUserEdit</tabstop>
     <tabstop>hostPasswordEdit</tabstop>
     <tabstop>showPasswordButton</tabstop>
-    <tabstop>hostEnabledCheck</tabstop>
+    <tabstop>hostSyncModeCombo</tabstop>
     <tabstop>hostTable</tabstop>
   </tabstops>
   <resources />
