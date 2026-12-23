@@ -1,16 +1,17 @@
 {
-  "version": "1.1.31",
-  "notes": "修复停用主机阻止保存附加同步规则的问题，重新启用时检查共享目录边界。",
+  "version": "1.1.32",
+  "notes": "反馈管理中心支持切换工单保留回复草稿，加快重复查看。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.31",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.32",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.31/RemoteReleaseSync-1.1.31-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.32/RemoteReleaseSync-1.1.32-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "附加同步规则",
+      "title": "反馈管理中心",
       "items": [
-        "在「附加同步规则」中保存或编辑规则时，停用或已到期的主机不再阻止保存。重新启用主机、方案或规则时，若路径超出共享目录，会提示冲突主机和规则。"
+        "切换工单时保留本次登录的回复草稿，未保存的状态选择会还原。点击「撤销修改」可清空当前草稿并还原状态。",
+        "再次打开工单先显示上次内容，后台核对最新消息。点击「刷新」可主动重新获取详情。"
       ]
     }
   ]

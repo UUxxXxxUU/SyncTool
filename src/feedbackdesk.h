@@ -2,6 +2,8 @@
 
 #include "roundedwindow.h"
 #include <QJsonObject>
+#include <QCache>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QPointer>
 #include <functional>
@@ -36,13 +38,17 @@ private:
     void switchPage(bool logged);
     void summary();
     void refresh();
-    void load(const QString &id);
+    void load(QString id, bool force = false);
+    void render(const QJsonObject &data);
+    void markRead(const QString &id, int seen);
+    void updateDirty();
+    enum Mode { Blocking, Summary, Async };
     void clearReport();
     void update();
     void preview(const QString &id);
     void showImage(const QImage &image);
     void request(const QString &route, const QJsonObject *payload,
-                 std::function<void(QJsonObject, QByteArray)> done, bool background = false);
+                 std::function<void(QJsonObject, QByteArray)> done, Mode mode = Blocking, std::function<void()> failed = {});
 
     Notify notify;
     QNetworkAccessManager network;
@@ -54,6 +60,14 @@ private:
     qint64 newest = 0;
     QString target, current, previous, pendingKey;
     QJsonObject pending;
+    struct Draft { QString text, key; QJsonObject body; };
+    QHash<QString, Draft> drafts;
+    QCache<QString, QJsonObject> cache{30};
+    QHash<QString, int> seenIds, reading;
+    quint64 selection = 0;
+    bool loading = false;
+    QPushButton *undo = nullptr;
+    QLabel *dirty = nullptr;
     QUrl issue;
     QWidget *loginPage = nullptr, *workspace = nullptr;
     QLineEdit *account = nullptr, *password = nullptr, *search = nullptr;

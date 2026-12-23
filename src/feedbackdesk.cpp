@@ -190,7 +190,19 @@ void FeedbackDesk::buildWorkspace()
     send = new QPushButton("发送回复 / 保存状态", workspace);
     send->setObjectName("deskSend");
     actions->addWidget(templates, 1);
+    dirty = new QLabel(workspace);
+    undo = new QPushButton("撤销修改", workspace);
+    undo->setToolTip("清空当前回复并还原工单状态");
+    actions->addWidget(dirty);
+    actions->addWidget(undo);
     actions->addWidget(send);
+    connect(replyText, &QPlainTextEdit::textChanged, this, &FeedbackDesk::updateDirty);
+    connect(status, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &FeedbackDesk::updateDirty);
+    connect(undo, &QPushButton::clicked, this, [this] {
+        replyText->clear();
+        status->setCurrentIndex(status->findData(previous));
+        drafts.remove(current);
+    });
     right->addLayout(actions);
     clearReport();
 
@@ -203,8 +215,7 @@ void FeedbackDesk::buildWorkspace()
     connect(back, &QPushButton::clicked, this, [this] { if (page > 0) --page; refresh(); });
     connect(next, &QPushButton::clicked, this, [this] { ++page; refresh(); });
     connect(reload, &QPushButton::clicked, this, [this] {
-        if (!current.isEmpty() && replyText->toPlainText().isEmpty() && previous == status->currentData().toString())
-            load(current);
+        if (!current.isEmpty()) load(current, true);
         else refresh();
     });
     connect(logout, &QPushButton::clicked, this, [this] {
@@ -258,15 +269,16 @@ void FeedbackDesk::openDesk(const QString &id)
     }
     if (busy) return;
     const QString selected = id.isEmpty() ? target : id;
-    if (!selected.isEmpty() && replyText->toPlainText().isEmpty()) load(selected);
+    if (!selected.isEmpty()) load(selected, true);
     else refresh();
 }
 
 void FeedbackDesk::request(const QString &route, const QJsonObject *payload,
-                           std::function<void(QJsonObject, QByteArray)> done, bool background)
+                           std::function<void(QJsonObject, QByteArray)> done, Mode mode, std::function<void()> failed)
 {
+    const bool background = mode == Summary;
     const bool authenticating = route == "salt" || route == "login";
-    if (busy || (background && polling) || (!authenticating && token.isEmpty())) return;
+    if ((busy && mode != Async) || (background && polling) || (!authenticating && token.isEmpty())) return;
     // The admin origin never follows the device's editable feedback URL or HTTP redirects.
     QUrl url = root;
     url.setPath("/v1/desk/" + route);
@@ -278,7 +290,7 @@ void FeedbackDesk::request(const QString &route, const QJsonObject *payload,
     if (background) {
         req.setPriority(QNetworkRequest::LowPriority);
         polling = true;
-    } else {
+    } else if (mode == Blocking) {
         busy = true;
         loginPage->setEnabled(false);
         workspace->setEnabled(false);
@@ -286,11 +298,11 @@ void FeedbackDesk::request(const QString &route, const QJsonObject *payload,
     }
     auto *reply = payload ? network.post(req, QJsonDocument(*payload).toJson(QJsonDocument::Compact)) : network.get(req);
     QTimer::singleShot(30000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, route, background, epoch = generation, done] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, route, background, mode, failed, epoch = generation, done] {
         reply->deleteLater();
         if (epoch != generation) return;
         if (background) polling = false;
-        else {
+        else if (mode == Blocking) {
             busy = false;
             loginPage->setEnabled(true);
             workspace->setEnabled(true);
@@ -306,6 +318,7 @@ void FeedbackDesk::request(const QString &route, const QJsonObject *payload,
                 signOut("已清除本机登录信息。服务端未确认注销，会话可能持续到过期。");
                 return;
             }
+            if (failed) { failed(); return; }
             if (!background || isVisible()) notice->setText(doc.object()["error"].toString("请求失败，请检查网络或服务版本。"));
             return;
         }
@@ -401,6 +414,10 @@ void FeedbackDesk::signOut(const QString &reason)
     ++generation;
     busy = polling = baseline = false;
     token.clear();
+    cache.clear();
+    drafts.clear();
+    reading.clear();
+    seenIds.clear();
     loginPage->setEnabled(true);
     workspace->setEnabled(true);
     if (imageDialog) imageDialog->reject();
@@ -445,7 +462,7 @@ void FeedbackDesk::summary()
         counts->setToolTip(lines.join("\n"));
         notify(true, unreadCount, arrived ? target : QString());
         if (arrived && isVisible() && !busy) refresh();
-    }, true);
+    }, Summary);
 }
 
 void FeedbackDesk::refresh()
@@ -461,7 +478,10 @@ void FeedbackDesk::refresh()
             const auto label = id + "  " + row["title"].toString();
             auto *item = new QTreeWidgetItem(reports, {label, statusName(row["status"].toString())});
             item->setData(0, Qt::UserRole, id);
+            item->setData(0, Qt::UserRole + 2, row["updated_at"].toDouble());
+            item->setData(0, Qt::UserRole + 1, row["unread"].toInt() != 0);
             if (row["unread"].toInt()) {
+                seenIds.remove(id);
                 auto font = item->font(0);
                 font.setBold(true);
                 item->setFont(0, font);
@@ -480,6 +500,8 @@ void FeedbackDesk::refresh()
 
 void FeedbackDesk::clearReport()
 {
+    ++selection;
+    loading = false;
     current.clear();
     previous.clear();
     pending = {};
@@ -493,67 +515,171 @@ void FeedbackDesk::clearReport()
     for (auto *button : {github, manual, send}) button->setEnabled(false);
     replyText->setEnabled(false);
     status->setEnabled(false);
+    updateDirty();
 }
 
-void FeedbackDesk::load(const QString &id)
+void FeedbackDesk::updateDirty()
 {
-    if (busy || !QRegularExpression("^F-[0-9]+$").match(id).hasMatch()) return;
-    if (!replyText->toPlainText().isEmpty() || (!current.isEmpty() && status->currentData().toString() != previous)) {
-        for (int row = 0; row < reports->topLevelItemCount(); ++row) {
-            auto *item = reports->topLevelItem(row);
-            if (item->data(0, Qt::UserRole).toString() == current) reports->setCurrentItem(item);
+    const bool changed = !previous.isEmpty() && status->currentData().toString() != previous;
+    const bool draft = !replyText->toPlainText().isEmpty();
+    dirty->setText(changed ? "状态未保存" : draft ? "回复草稿" : "");
+    undo->setEnabled(changed || draft);
+}
+
+void FeedbackDesk::load(QString id, bool force)
+{
+    if (busy || token.isEmpty() || !QRegularExpression("^F-[0-9]+$").match(id).hasMatch()) return;
+    if (id == current && (loading || (!force && !previous.isEmpty()))) return;
+    if (id != current) {
+        if (!current.isEmpty() && !previous.isEmpty()) {
+            if (replyText->toPlainText().isEmpty() && pendingKey.isEmpty()) drafts.remove(current);
+            else drafts.insert(current, {replyText->toPlainText(), pendingKey, pending});
         }
-        notice->setText("请先发送或清空当前回复，并保存或还原状态后再切换。");
-        return;
-    }
-    request("reports/" + id, nullptr, [this, id](QJsonObject data, QByteArray) {
-        if (data["id"].toString() != id) return;
         clearReport();
         current = id;
-        previous = data["status"].toString();
-        status->setCurrentIndex(status->findData(previous));
-        status->setEnabled(true);
-        replyText->setEnabled(true);
+        title->setText(id + "  正在加载…");
+        if (auto *cached = cache.object(id)) render(*cached);
+        for (int i = 0; i < reports->topLevelItemCount(); ++i) {
+            auto *row = reports->topLevelItem(i);
+            if (row->data(0, Qt::UserRole).toString() == id) reports->setCurrentItem(row);
+        }
+    }
+    loading = true;
+    send->setEnabled(false);
+    notice->setText(previous.isEmpty() ? "正在加载工单…" : "正在核对最新消息…");
+    // A → B → A 时，仅最后一次选择的响应可以更新会话或标记已读。
+    const auto serial = ++selection;
+    const auto failed = [this, serial] {
+        if (serial != selection) return;
+        loading = false;
+        send->setEnabled(!previous.isEmpty());
+        if (previous.isEmpty()) title->setText(current + "  加载失败");
+        notice->setText("未能获取最新内容，请点击刷新重试。");
+    };
+    request("reports/" + id, nullptr, [this, id, serial, failed](QJsonObject data, QByteArray) {
+        if (serial != selection) return;
+        if (data["id"].toString() != id || status->findData(data["status"].toString()) < 0) {
+            failed();
+            return;
+        }
+        loading = false;
+        notice->clear();
+        auto *old = cache.object(id);
+        if (!old || *old != data) {
+            render(data);
+            cache.insert(id, new QJsonObject(data));
+        }
         send->setEnabled(true);
-        const int num = data["issue"].toInt();
-        const auto link = data["issue_url"].toString();
-        if (num > 0 && QRegularExpression("^https://github\\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/issues/[0-9]+$").match(link).hasMatch())
-            issue = QUrl(link);
-        github->setEnabled(!issue.isEmpty());
-        manual->setEnabled(num > 0);
-        title->setText(id + "   " + data["title"].toString() + "\n" + data["contact"].toString() +
-                       "   ·   版本 " + data["version"].toString() + "   ·   " + statusName(previous));
-        QTextCursor cursor(thread->document());
-        QTextCharFormat bold;
-        bold.setFontWeight(QFont::Bold);
-        const auto timeline = FeedbackDialog::formatProgressTimeline(data["progress"].toArray());
-        if (!timeline.isEmpty()) cursor.insertText(timeline + "\n\n");
+        for (int i = 0; i < reports->topLevelItemCount(); ++i) {
+            auto *row = reports->topLevelItem(i);
+            if (row->data(0, Qt::UserRole).toString() == id)
+                row->setText(1, statusName(previous));
+        }
         int seen = 0;
         for (auto value : data["messages"].toArray()) {
             const auto msg = value.toObject();
-            const auto sender = msg["sender"].toString();
-            const QString role = sender == "user" ? "用户" : sender == "ai" ? "AI 助手" : "维护方";
-            if (sender == "user") seen = qMax(seen, msg["id"].toInt());
-            cursor.insertText("【" + role + "】  " +
-                QDateTime::fromSecsSinceEpoch(qint64(msg["created"].toDouble())).toString("yyyy-MM-dd HH:mm"), bold);
-            cursor.insertText("\n" + msg["body"].toString() + "\n\n", QTextCharFormat());
-            for (auto attachment : msg["attachments"].toArray()) {
-                const auto file = attachment.toObject();
-                auto *item = new QListWidgetItem("【" + role + "】双击查看  " + file["name"].toString(), files);
-                item->setData(Qt::UserRole, file["id"].toString());
+            if (msg["sender"].toString() == "user") seen = qMax(seen, msg["id"].toInt());
+        }
+        if (isVisible() && seen) markRead(id, seen);
+    }, Async, failed);
+}
+
+void FeedbackDesk::render(const QJsonObject &data)
+{
+    const auto id = current;
+    const bool first = previous.isEmpty();
+    const auto chosen = status->currentData().toString();
+    const bool changed = !first && chosen != previous;
+    if (first) {
+        const auto draft = drafts.take(id);
+        replyText->setPlainText(draft.text);
+        pendingKey = draft.key;
+        pending = draft.body;
+    } else if (previous != data["status"].toString()) {
+        notice->setText("服务器状态已变化，请核对后再保存。");
+    }
+    thread->clear();
+    files->clear();
+    issue = QUrl();
+    previous = data["status"].toString();
+    status->setCurrentIndex(status->findData(previous));
+    status->setEnabled(true);
+    replyText->setEnabled(true);
+    send->setEnabled(true);
+    const int num = data["issue"].toInt();
+    const auto link = data["issue_url"].toString();
+    if (num > 0 && QRegularExpression("^https://github\\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/issues/[0-9]+$").match(link).hasMatch())
+        issue = QUrl(link);
+    github->setEnabled(!issue.isEmpty());
+    manual->setEnabled(num > 0);
+    title->setText(id + "   " + data["title"].toString() + "\n" + data["contact"].toString() +
+                   "   ·   版本 " + data["version"].toString() + "   ·   " + statusName(previous));
+    QTextCursor cursor(thread->document());
+    QTextCharFormat bold;
+    bold.setFontWeight(QFont::Bold);
+    const auto timeline = FeedbackDialog::formatProgressTimeline(data["progress"].toArray());
+    if (!timeline.isEmpty()) cursor.insertText(timeline + "\n\n");
+    for (auto value : data["messages"].toArray()) {
+        const auto msg = value.toObject();
+        const auto sender = msg["sender"].toString();
+        const QString role = sender == "user" ? "用户" : sender == "ai" ? "AI 助手" : "维护方";
+        cursor.insertText("【" + role + "】  " +
+            QDateTime::fromSecsSinceEpoch(qint64(msg["created"].toDouble())).toString("yyyy-MM-dd HH:mm"), bold);
+        cursor.insertText("\n" + msg["body"].toString() + "\n\n", QTextCharFormat());
+        for (auto attachment : msg["attachments"].toArray()) {
+            const auto file = attachment.toObject();
+            auto *item = new QListWidgetItem("【" + role + "】双击查看  " + file["name"].toString(), files);
+            item->setData(Qt::UserRole, file["id"].toString());
+        }
+    }
+    files->setVisible(files->count() > 0);
+    thread->moveCursor(QTextCursor::End);
+    if (changed) status->setCurrentIndex(status->findData(chosen));
+    updateDirty();
+}
+
+void FeedbackDesk::markRead(const QString &id, int seen)
+{
+    if (seen <= reading.value(id) || seen <= seenIds.value(id)) return;
+    // 首次查看以列表未读标记为准。通知直达或出现更新的用户消息时按消息编号确认。
+    if (!seenIds.contains(id) && cache.contains(id)) {
+        for (int i = 0; i < reports->topLevelItemCount(); ++i) {
+            auto *row = reports->topLevelItem(i);
+            if (row->data(0, Qt::UserRole).toString() == id &&
+                !row->data(0, Qt::UserRole + 1).toBool() && target != id &&
+                row->data(0, Qt::UserRole + 2).toDouble() >= cache.object(id)->value("updated").toDouble()) {
+                seenIds[id] = seen;
+                return;
             }
         }
-        files->setVisible(files->count() > 0);
-        thread->moveCursor(QTextCursor::End);
-        if (!isVisible() || !seen) return;
-        const QJsonObject body{{"seen", seen}};
-        request("reports/" + id + "/read", &body, [this](QJsonObject, QByteArray) { refresh(); });
+    }
+    reading[id] = seen;
+    const QJsonObject body{{"seen", seen}};
+    request("reports/" + id + "/read", &body, [this, id, seen](QJsonObject, QByteArray) {
+        if (reading.value(id) != seen) return;
+        reading.remove(id);
+        seenIds[id] = seen;
+        for (int i = 0; i < reports->topLevelItemCount(); ++i) {
+            auto *row = reports->topLevelItem(i);
+            if (row->data(0, Qt::UserRole).toString() != id) continue;
+            row->setData(0, Qt::UserRole + 1, false);
+            auto font = row->font(0);
+            font.setBold(false);
+            row->setFont(0, font);
+            if (row->text(0).startsWith("● ")) row->setText(0, row->text(0).mid(2));
+            break;
+        }
+        if (unread->isChecked()) refresh();
+        else summary();
+    }, Async, [this, id, seen] {
+        if (reading.value(id) == seen) reading.remove(id);
+        if (current == id) notice->setText("未能标记已读，请刷新重试。");
     });
 }
 
 void FeedbackDesk::update()
 {
-    if (busy || current.isEmpty()) return;
+    if (busy || loading || previous.isEmpty()) return;
     QJsonObject body{{"status", status->currentData().toString()}, {"previous", previous},
                      {"body", replyText->toPlainText().trimmed()}};
     if (body["body"].toString().isEmpty() && previous == body["status"].toString()) {
@@ -567,8 +693,11 @@ void FeedbackDesk::update()
     body["request"] = pendingKey;
     request("reports/" + current + "/update", &body, [this](QJsonObject, QByteArray) {
         const auto id = current;
+        cache.remove(id);
+        drafts.remove(id);
         clearReport();
         load(id);
+        refresh();
     });
 }
 

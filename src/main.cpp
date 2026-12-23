@@ -18,7 +18,7 @@ int main(int argc, char *argv[])
     Appearance::prepareApplication();
     QApplication app(argc, argv);
     app.setApplicationName("RemoteReleaseSync");
-    app.setApplicationVersion("1.1.31");
+    app.setApplicationVersion("1.1.32");
     app.setOrganizationName("LocalTools");
     app.setQuitOnLastWindowClosed(false);
 

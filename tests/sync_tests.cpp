@@ -311,10 +311,16 @@ private:
     std::unique_ptr<QTemporaryDir> m_temp;
     struct FeedbackSettingsScope {
         QString previous = QCoreApplication::organizationName();
-        FeedbackSettingsScope() { QCoreApplication::setOrganizationName("SyncToolNotificationQA-" + QUuid::createUuid().toString()); }
+        bool testPaths = QStandardPaths::isTestModeEnabled();
+        FeedbackSettingsScope() {
+            // 通用数据目录中的回复草稿不随 QSettings 组织名切换。
+            QStandardPaths::setTestModeEnabled(true);
+            QCoreApplication::setOrganizationName("SyncToolNotificationQA-" + QUuid::createUuid().toString());
+        }
         ~FeedbackSettingsScope() {
             QSettings().clear();
             QCoreApplication::setOrganizationName(previous);
+            QStandardPaths::setTestModeEnabled(testPaths);
         }
     };
     static bool workersAreIdle(const MainWindow &window) { return !window.hasRunningWorkers(); }
@@ -366,7 +372,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.31");
+        QApplication::setApplicationVersion("1.1.32");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -571,6 +577,119 @@ private slots:
         QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.status.text()));
     }
 
+    void feedbackDeskNavigation()
+    {
+        FeedbackSettingsScope settings;
+        QTcpServer server;
+        server.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        FeedbackDesk fixture(nullptr, [](bool, int, const QString &) {});
+        auto *desk = &fixture;
+        desk->root = QUrl(QString("http://127.0.0.1:%1").arg(server.serverPort()));
+        desk->network.setProxy(QNetworkProxy::NoProxy);
+        desk->token = "fixture";
+        desk->switchPage(true);
+        desk->show();
+        QVERIFY(QTest::qWaitForWindowExposed(desk));
+        const QString a = "F-0007", b = "F-0006";
+        auto *first = new QTreeWidgetItem(desk->reports, {a});
+        auto *second = new QTreeWidgetItem(desk->reports, {b});
+        first->setData(0, Qt::UserRole, a);
+        second->setData(0, Qt::UserRole, b);
+        first->setData(0, Qt::UserRole + 1, true);
+        int gets = 0, reads = 0, saves = 0, lists = 0;
+        QPointer<QTcpSocket> delayed;
+        auto respond = [](QTcpSocket *socket, QJsonObject obj, int code = 200) {
+            const auto body = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+            socket->write("HTTP/1.1 " + QByteArray::number(code) + " Result\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                          + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            socket->disconnectFromHost();
+        };
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                const auto raw = socket->peek(socket->bytesAvailable());
+                const int end = raw.indexOf("\r\n\r\n");
+                if (end < 0) return;
+                const auto length = QRegularExpression("content-length: *([0-9]+)").match(
+                    QString::fromLatin1(raw.left(end)).toLower()).captured(1).toInt();
+                if (raw.size() < end + 4 + length) return;
+                const auto path = socket->readAll().split(' ').at(1);
+                if (path.endsWith("/read")) ++reads;
+                else if (path.endsWith("/update")) {
+                    ++saves;
+                    respond(socket, {{"error","状态已变更"}}, 409);
+                    return;
+                } else if (path.endsWith("/reports")) ++lists;
+                else if (path.contains("/reports/")) {
+                    ++gets;
+                    if (gets == 1) { delayed = socket; return; }
+                    if (gets == 6) { respond(socket, {}, 503); return; }
+                    const auto id = QString::fromUtf8(path.split('/').last());
+                    const QJsonObject msg{{"id", 10}, {"sender","user"}, {"body", id + QString::number(gets)}};
+                    respond(socket, {{"id",id},{"status","resolved"},{"messages",QJsonArray{msg}}});
+                    return;
+                }
+                respond(socket, {});
+            });
+        });
+        auto click = [desk](QTreeWidgetItem *row) {
+            QTest::mouseClick(desk->reports->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              desk->reports->visualItemRect(row).center());
+        };
+        click(first);
+        QTRY_VERIFY(delayed);
+        auto *original = desk->network.findChild<QNetworkReply *>();
+        QVERIFY(original);
+        QSignalSpy lateReply(original, &QNetworkReply::finished);
+        QVERIFY(desk->reports->isEnabled());
+        click(second);
+        QTRY_COMPARE(desk->previous, QString("resolved"));
+        QCOMPARE(desk->current, b);
+        QCOMPARE(reads, 0);
+        desk->status->setCurrentIndex(desk->status->findData("awaiting_publish"));
+        QVERIFY(desk->undo->isEnabled());
+        click(first);
+        QTRY_VERIFY(!desk->loading && reads == 1 && desk->reading.isEmpty());
+        QCOMPARE(desk->current, a);
+        desk->replyText->setPlainText("七号草稿");
+        respond(delayed, {{"id",a},{"status","blocked"}});
+        QTRY_COMPARE(lateReply.count(), 1);
+        click(first);
+        QVERIFY(!desk->loading);
+        QCOMPARE(gets, 3);
+        QCOMPARE(desk->previous, QString("resolved"));
+        click(second);
+        QVERIFY(desk->thread->toPlainText().contains(b + "2"));
+        QCOMPARE(desk->status->currentData().toString(), QString("resolved"));
+        QVERIFY(desk->replyText->toPlainText().isEmpty());
+        QTRY_VERIFY(!desk->loading);
+        desk->replyText->setPlainText("六号草稿");
+        click(first);
+        QCOMPARE(desk->replyText->toPlainText(), QString("七号草稿"));
+        desk->replyText->appendPlainText("继续编辑");
+        QTRY_VERIFY(!desk->loading);
+        QVERIFY(desk->thread->toPlainText().contains(a + "5"));
+        QCOMPARE(reads, 1);
+        QCOMPARE(lists, 0);
+        QCOMPARE(saves, 0);
+        desk->send->click();
+        QTRY_VERIFY(!desk->busy);
+        QCOMPARE(saves, 1);
+        QVERIFY(desk->notice->text().contains("状态已变更"));
+        desk->load(a, true);
+        QTRY_VERIFY(!desk->loading);
+        QVERIFY(desk->notice->text().contains("重试"));
+        QVERIFY(desk->replyText->toPlainText().contains("继续编辑"));
+        desk->load(a, true);
+        QTRY_VERIFY(!desk->loading);
+        QVERIFY(desk->thread->toPlainText().contains(a + "7"));
+        desk->undo->click();
+        QVERIFY(desk->replyText->toPlainText().isEmpty());
+        desk->signOut({});
+        QVERIFY(desk->drafts.isEmpty() && desk->cache.isEmpty());
+    }
+
     void feedbackDeskIntegration()
     {
         const QUrl url(qEnvironmentVariable("SYNC_QA_DESK_URL"));
@@ -610,20 +729,20 @@ private slots:
         QVERIFY(desk->password->text().isEmpty());
         desk->password->setText(secret);
         desk->findChild<QPushButton *>("deskLogin")->click();
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QVERIFY2(!desk->token.isEmpty(), qPrintable(desk->notice->text()));
         QCOMPARE(desk->reports->topLevelItemCount(), 30);
         QCOMPARE(owner.m_deskUnread, 32);
         desk->next->click();
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QCOMPARE(desk->reports->topLevelItemCount(), 2);
         desk->search->setText("F-0001");
         desk->page = 0;
         desk->refresh();
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QCOMPARE(desk->reports->topLevelItemCount(), 1);
         desk->load("F-0001");
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QCOMPARE(owner.m_deskUnread, 31);
         QVERIFY(desk->thread->toPlainText().contains("管理员回复"));
         QCOMPARE(desk->files->count(), 1);
@@ -649,13 +768,13 @@ private slots:
         QCOMPARE(owner.m_deskUnread, 32);
         QCOMPARE(alerts.first().at(0).toString(), QString("F-0001"));
         owner.openDesk(alerts.first().at(0).toString());
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QVERIFY(desk->thread->toPlainText().contains("关闭窗口期间收到补充"));
         QCOMPARE(owner.m_deskUnread, 31);
         desk->status->setCurrentIndex(desk->status->findData("needs_input"));
         desk->replyText->setPlainText("本机集成测试回复");
         desk->send->click();
-        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->polling, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy && !desk->loading && desk->reading.isEmpty() && !desk->polling, 10000);
         QVERIFY(desk->thread->toPlainText().contains("本机集成测试回复"));
         desk->findChild<QPushButton *>("deskLogout")->click();
         QTRY_VERIFY_WITH_TIMEOUT(!desk->busy, 10000);
@@ -7285,7 +7404,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.31）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.32）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);
@@ -7318,7 +7437,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.31）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.32）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);
