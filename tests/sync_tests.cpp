@@ -366,7 +366,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.29");
+        QApplication::setApplicationVersion("1.1.30");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -5276,21 +5276,31 @@ private slots:
         QCOMPARE(hosts->item(0, 0)->text(), QString("每天"));
     }
 
+    void dumpUncClipboard_data()
+    {
+        QTest::addColumn<bool>("pathsOnly");
+        QTest::newRow("text") << true;
+        QTest::newRow("file") << false;
+    }
+
     void dumpUncClipboard()
     {
 #ifdef Q_OS_WIN
+        QFETCH(bool, pathsOnly);
         if (QGuiApplication::platformName() != "windows") QSKIP("Requires Windows OLE clipboard platform");
         const QString path = R"(\\DESKTOP-U6HE6A0\share\LHJ\Release\测试 文件_11296dumpfile.dmp)";
         const QVector<Dumps::File> files{{path, QDateTime::currentDateTimeUtc(), 42}};
         QObject context;
         int state = 0;
         auto done = [&](bool ok) { state = ok ? 1 : -1; };
-        Dumps::copy(&context, files, true, done);
+        // 让前一用例的 OLE 剪贴板通知处理完，避免两种格式争用系统剪贴板。
+        QTest::qWait(300);
+        Dumps::copy(&context, files, pathsOnly, done);
         QTRY_COMPARE(state, 1);
-        QCOMPARE(QApplication::clipboard()->text(), path);
-        state = 0;
-        Dumps::copy(&context, files, false, done);
-        QTRY_COMPARE(state, 1);
+        if (pathsOnly) {
+            QCOMPARE(QApplication::clipboard()->text(), path);
+            return;
+        }
         bool opened = false;
         QTRY_VERIFY(opened || (opened = OpenClipboard(nullptr)));
         auto handle = static_cast<HDROP>(GetClipboardData(CF_HDROP));
@@ -5633,7 +5643,7 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
-        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 5);
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 6);
 
         AppConfig config;
         config.releaseDir = source();
@@ -5656,11 +5666,16 @@ private slots:
         QVERIFY(browser != nullptr);
         const QString plainText = browser->toPlainText();
         QVERIFY(plainText.contains(currentVersion));
+        const QString preview = plainText.section(QStringLiteral("近期重点功能回顾"), 0, 0);
+        QVERIFY(preview.contains(QStringLiteral("主机更新模式")));
+        QVERIFY(preview.contains(QStringLiteral("VS 远程附加")));
+        QVERIFY(preview.contains(QStringLiteral("管理员登录")));
+        QVERIFY(preview.size() < 300);
         QVERIFY(!plainText.contains(QStringLiteral("{{APP_VERSION}}")));
         QVERIFY(plainText.contains(QStringLiteral("按内容逐字节比对并修复…")));
         QVERIFY(plainText.contains(QStringLiteral("代理冲突")));
         QVERIFY(plainText.contains(QStringLiteral("时间窗口")));
-        QVERIFY(plainText.indexOf(QStringLiteral("按内容逐字节比对并修复…")) < plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
+        QVERIFY(plainText.indexOf(QStringLiteral("按内容逐字节比对并修复…")) > plainText.lastIndexOf(QStringLiteral("近期重点功能回顾")));
         QVERIFY(plainText.contains(QStringLiteral("设置 VS 远程调试…")));
         QVERIFY(plainText.contains(QStringLiteral("附加到远程进程…")));
         QVERIFY(plainText.contains(QStringLiteral("快速附加")));
@@ -5673,8 +5688,8 @@ private slots:
         QVERIFY(plainText.contains("复制最新 Dump 完整路径"));
         QVERIFY(plainText.contains("设置 → 外观与主题"));
         QVERIFY(plainText.contains("theme.qss"));
-        QVERIFY(plainText.indexOf("设置 → 外观与主题") < plainText.lastIndexOf("近期重点功能回顾"));
-        QVERIFY(plainText.indexOf("设置 VS 远程调试…") < plainText.lastIndexOf("近期重点功能回顾"));
+        QVERIFY(plainText.indexOf("设置 → 外观与主题") > plainText.lastIndexOf("近期重点功能回顾"));
+        QVERIFY(plainText.indexOf("设置 VS 远程调试…") > plainText.lastIndexOf("近期重点功能回顾"));
         QVERIFY(plainText.contains(QStringLiteral("云端反馈中心")));
         QVERIFY(plainText.contains(QStringLiteral("高级连接")));
         QVERIFY(plainText.contains(QStringLiteral("检查更新")));
@@ -7010,7 +7025,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.29）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.30）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);
@@ -7043,7 +7058,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.29）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.30）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);

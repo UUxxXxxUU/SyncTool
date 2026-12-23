@@ -1,27 +1,28 @@
 {
-  "version": "1.1.29",
-  "notes": "主表「链路速率」列升级为实时「拷贝速率」列，移除不可靠的 SMB 远端网口多通道探测与后台轮询，仅在确凿代理拦截或拷贝卡死时提示代理冲突；「资源占用」图表支持 30 分钟时间轴滚动回看；全局防未展开下拉框滚轮误触，并修复「检查更新」弹窗点击右上角关闭按钮无响应的问题。",
+  "version": "1.1.30",
+  "notes": "按主机设置同步期限，右键附加到远程进程，管理员可集中查看和回复反馈。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.29",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.30",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.29/RemoteReleaseSync-1.1.29-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.30/RemoteReleaseSync-1.1.30-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "实时拷贝速率与资源曲线升级",
+      "title": "主机更新模式",
       "items": [
-        "将主表「链路速率」列改造为「拷贝速率」列：同步中实时显示当前拷贝均速（如 10.82 MiB/s），同步完成后悬停可查看上轮均速，同时在「详情」列同步展示实时均速，不再受 IPv6 或 Windows SMB 多通道盲区限制。",
-        "移除不稳定的 SMB 远端网口速率探测、右键「重新检测链路」及「资源占用」底部的「远端链路诊断（SMB）」模块，彻底取消定时后台 PowerShell 多通道轮询，保留本机物理网卡流量监测与虚拟代理网卡过滤。",
-        "仅在确凿命中代理虚拟网卡拦截，或拷贝持续 10 秒以上且均速卡死在 0.5 MiB/s 以下并命中 IPv6 代理冲突时提示「代理冲突」，杜绝正常高速传输误报，并自动过滤 169.254.x.x / 198.18.x.x 等无效 IP 建议。",
-        "「资源占用」图表历史缓存扩容至 30 分钟，顶部新增时间窗口切换（1 分钟 / 5 分钟 / 15 分钟 / 全部）、水平时间轴滚动条与「回到最新」按钮，并支持图内左键拖拽和 Shift+滚轮平移，方便完整复盘一整轮拷贝速率曲线。"
+        "单击「更新模式」，可选单次、今天、七天、每天或自定义期限。单次遇离线也会停用。"
       ]
     },
     {
-      "title": "防误触与交互修复",
+      "title": "VS 远程附加",
       "items": [
-        "全局拦截所有未展开下拉框（本地 Release 目录、同步方案、复制引擎等）的鼠标滚轮事件，仅在手动展开下拉列表后允许滚轮选择，防止滚轮划过时误切目录导致错误目录覆盖同步。",
-        "将低频排障功能从「工具」一级首位收纳入「工具 → 排障与维护 → 按内容逐字节比对并修复…」，执行前新增用途与耗时说明确认框。",
-        "修复「检查更新」已是最新版本弹窗点击右上角「×」无法关闭的问题，并在通用圆角消息框基类增加安全关闭兜底，避免多自定义按钮弹窗关闭按钮失效。"
+        "右键主机选「附加到远程进程…」或「快速附加」。先启动 msvsmon，无身份验证仅限可信隔离网络。"
+      ]
+    },
+    {
+      "title": "反馈管理",
+      "items": [
+        "在「帮助 → 反馈问题 / 提需求」中，管理员登录后可查看和回复全部工单。普通用户无需登录。"
       ]
     }
   ]

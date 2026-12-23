@@ -122,7 +122,7 @@ struct ReleaseProfile
 // 应用持久化配置。
 struct AppConfig
 {
-    static constexpr int kCurrentFeatureGuideVersion = 5;
+    static constexpr int kCurrentFeatureGuideVersion = 6;
 
     QString releaseDir;
     QStringList fileTypes;
