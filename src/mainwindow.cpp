@@ -2042,12 +2042,6 @@ void MainWindow::editSyncRule(bool editExisting)
         }
         result.enabled = ui.enabledCheck->isChecked();
         if (result.enabled) {
-            for (const HostEntry &host : m_config.hosts) {
-                if (!SyncPlan::validateRemotePath(host.sharePath, result.relativePath, &error)) {
-                    RoundedMessageBox::warning(&dialog, "规则无效", QString("主机 %1：%2").arg(host.name, error));
-                    return;
-                }
-            }
             QVector<SyncPlan::Scope> scopes;
             if (!SyncPlan::build(m_releaseDirEdit->currentText(), QString(), {}, {result}, &scopes, &error)) {
                 RoundedMessageBox::warning(&dialog, "规则无效", error);
@@ -3464,8 +3458,16 @@ bool MainWindow::findRemoteConflict(const AppConfig &config, QString *conflictMe
             }
             for (const SyncRule &rule : profile.syncRules) {
                 if (!rule.enabled) continue;
-                QString normalizedRel;
-                if (!SyncPlan::normalizeRelativePath(rule.relativePath, &normalizedRel)) continue;
+                // 只检查实际参与同步的组合。启用方案、主机或规则时也会经过这里。
+                QString normalizedRel, error;
+                if (!SyncPlan::normalizeRelativePath(rule.relativePath, &normalizedRel, &error)
+                    || !SyncPlan::validateRemotePath(host.sharePath, normalizedRel, &error)) {
+                    if (conflictMessage) {
+                        *conflictMessage = QStringLiteral("方案「%1」的主机「%2」无法使用附加规则「%3」。%4")
+                            .arg(profile.name, hostLabel, rule.relativePath, error);
+                    }
+                    return true;
+                }
                 const QString ruleRemote = SyncPlan::resolvePath(host.sharePath, normalizedRel);
                 if (!ruleRemote.isEmpty()) {
                     targets.append({profile.id, profile.name, hostLabel, ruleRemote});

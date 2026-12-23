@@ -366,7 +366,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.1.30");
+        QApplication::setApplicationVersion("1.1.31");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -1450,6 +1450,7 @@ private slots:
         QVERIFY(!check.tooltip.contains("ignored.qm"));
         const Run copy = runWorker(source(), target(), {}, rules);
         QVERIFY2(copy.state == SyncWorker::InSync, qPrintable(copy.detail));
+        QCOMPARE(readFile(target() + "/Lang/zh.qm"), QByteArray("new-language"));
         QCOMPARE(readFile(target() + "/Lang/extra.qm"), QByteArray("retain"));
         QCOMPARE(readFile(target() + "/unrelated/ignored.qm"), QByteArray("unrelated"));
         QCOMPARE(runWorker(source(), target(), {}, rules, false).state, int(SyncWorker::Mismatch));
@@ -1487,6 +1488,12 @@ private slots:
         QVERIFY(writeFile(target() + "/Lang", "a-file-not-directory"));
         QCOMPARE(runWorker(source(), target(), {"exe"}, {{"./Lang", {}}}).state, int(SyncWorker::Error));
         QVERIFY(!QFileInfo::exists(target() + "/app.exe"));
+        QCOMPARE(readFile(target() + "/Lang"), QByteArray("a-file-not-directory"));
+        QVERIFY(QFile::remove(target() + "/Lang"));
+        const Run retry = runWorker(source(), target(), {"exe"}, {{"./Lang", {}}});
+        QVERIFY2(retry.state == SyncWorker::InSync, qPrintable(retry.detail));
+        QCOMPARE(readFile(target() + "/app.exe"), QByteArray("payload"));
+        QCOMPARE(readFile(target() + "/Lang/a.qm"), QByteArray("payload"));
     }
     void sharedRootBoundary()
     {
@@ -1875,6 +1882,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
         QVERIFY(main->m_config.hosts.first().enabled);
         QVERIFY(!QFileInfo::exists(target() + "/once.exe"));
+        const auto checked = ConfigManager::load(configPath()).hosts;
+        QCOMPARE(checked.size(), 1);
+        QVERIFY(checked.first().enabled && checked.first().syncMode == HostSyncMode::Once);
         main->startOperations(true);
         QTRY_VERIFY_WITH_TIMEOUT(!main->hasRunningWorkers(), 15000);
         QCOMPARE(readFile(target() + "/once.exe"), QByteArray("once"));
@@ -2468,6 +2478,177 @@ private slots:
 #endif
     }
 
+    void siblingRuleChecksOnlyParticipatingHosts()
+    {
+        QVERIFY(writeFile(source() + "/../Lang/example.qm"));
+        QVERIFY(writeFile(source() + "/../Lang2/edited.qm"));
+        auto main = window();
+        auto &config = main->m_config;
+        config.hosts[0].sharePath = "//qa-host/share/lhj/Release";
+        config.hosts[0].setSyncMode(HostSyncMode::Always);
+        HostEntry other;
+        other.id = "qa-root";
+        other.name = "test";
+        other.sharePath = "//qa-root/2";
+        other.setSyncMode(HostSyncMode::Disabled);
+        config.hosts.append(other);
+        config.syncActiveProfileFromTopLevel();
+        main->applyConfigToUi();
+        main->show();
+        for (const bool editing : {false, true}) {
+            const QString path = editing ? "../Lang2" : "../Lang";
+            QString unexpected;
+            // 保存失败时记录实际弹窗，避免只得到嵌套模态框的超时错误。
+            ModalDialogDriver alert([&](QDialog *dialog) {
+                unexpected = dialog->windowTitle() + " " + static_cast<QMessageBox *>(dialog)->text();
+                dialog->accept();
+            }, 10000, [](QDialog *dialog) { return qobject_cast<QMessageBox *>(dialog) != nullptr; });
+            ModalDialogDriver driver([&](QDialog *dialog) {
+                auto *edit = dialog->findChild<QLineEdit *>("pathEdit");
+                QVERIFY(edit);
+                if (editing) QCOMPARE(edit->text(), QString("../Lang"));
+                edit->setText(path);
+                dialog->findChild<QCheckBox *>("enabledCheck")->setChecked(true);
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            auto *button = main->findChild<QPushButton *>(editing ? "editRuleButton" : "addRuleButton");
+            QVERIFY(button && button->isEnabled());
+            button->click();
+            QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
+            QVERIFY(driver.handled() && !driver.timedOut());
+            const AppConfig saved = ConfigManager::load(configPath());
+            QCOMPARE(saved.syncRules.size(), 1);
+            QCOMPARE(saved.syncRules.first().relativePath, path);
+            QVERIFY(saved.syncRules.first().enabled);
+            QCOMPARE(config.syncRules, saved.syncRules);
+        }
+
+        other.setSyncMode(HostSyncMode::Always);
+        ModalDialogDriver warning([](QDialog *dialog) {
+            auto *message = qobject_cast<QMessageBox *>(dialog);
+            QVERIFY(message);
+            QCOMPARE(message->windowTitle(), QString("远端目录冲突"));
+            QVERIFY(message->text().contains("test") && message->text().contains("../Lang2")
+                    && message->text().contains("超出了共享目录"));
+            dialog->accept();
+        });
+        QMenu modes;
+        main->populateHostModes(&modes, 1);
+        QAction *daily = nullptr;
+        for (auto *action : modes.actions())
+            if (action->text().startsWith("每天")) daily = action;
+        QVERIFY(daily && daily->isEnabled());
+        daily->trigger();
+        QVERIFY(warning.handled() && !warning.timedOut());
+        QVERIFY(!config.hosts.at(1).enabled);
+        QVERIFY(!ConfigManager::load(configPath()).hosts.at(1).enabled);
+
+        AppConfig candidate = config;
+        auto &profile = candidate.releaseProfiles[candidate.activeProfileIndex()];
+        profile.hosts[1] = other;
+        QString error;
+        QVERIFY(main->findRemoteConflict(candidate, &error));
+        QVERIFY(error.contains("test") && error.contains("../Lang") && error.contains("超出了共享目录"));
+        profile.enabled = false;
+        QVERIFY(!main->findRemoteConflict(candidate, &error));
+        profile.enabled = true;
+        profile.syncRules[0].enabled = false;
+        QVERIFY(!main->findRemoteConflict(candidate, &error));
+        profile.syncRules[0].enabled = true;
+        QVERIFY(main->findRemoteConflict(candidate, &error));
+        profile.hosts[1].setSyncMode(HostSyncMode::UntilTime, QDateTime::currentDateTimeUtc().addSecs(-60));
+        QVERIFY(!main->findRemoteConflict(candidate, &error));
+        profile.hosts[1].setSyncMode(HostSyncMode::Always);
+        profile.hosts[1].sharePath += "/Release";
+        QVERIFY(!main->findRemoteConflict(candidate, &error));
+    }
+
+    void incompatibleActivationRollsBack_data()
+    {
+        QTest::addColumn<bool>("enableProfile");
+        QTest::newRow("rule") << false;
+        QTest::newRow("profile") << true;
+    }
+
+    void incompatibleActivationRollsBack()
+    {
+        QFETCH(bool, enableProfile);
+        QVERIFY(writeFile(source() + "/../Lang/example.qm"));
+        auto main = window({{"../Lang", {"qm"}, enableProfile}});
+        auto &config = main->m_config;
+        config.hosts[0].sharePath = "//qa-root/2";
+        config.hosts[0].setSyncMode(HostSyncMode::Always);
+        config.syncActiveProfileFromTopLevel();
+        config.releaseProfiles[config.activeProfileIndex()].enabled = !enableProfile;
+        QString error;
+        QVERIFY2(ConfigManager::save(configPath(), config, &error), qPrintable(error));
+        main->applyConfigToUi();
+        main->show();
+        auto *table = main->findChild<QTableWidget *>("ruleTable");
+        auto *profile = main->findChild<QCheckBox *>("profileEnabledCheck");
+        QVERIFY(table && table->item(0, 0) && profile);
+        QCOMPARE(profile->isChecked(), !enableProfile);
+        QCOMPARE(table->item(0, 0)->checkState(), enableProfile ? Qt::Checked : Qt::Unchecked);
+        ModalDialogDriver warning([](QDialog *dialog) {
+            auto *message = qobject_cast<QMessageBox *>(dialog);
+            QVERIFY(message);
+            QVERIFY(message->text().contains("测试主机") && message->text().contains("../Lang")
+                    && message->text().contains("超出了共享目录"));
+            message->accept();
+        });
+        if (enableProfile) profile->click();
+        else table->item(0, 0)->setCheckState(Qt::Checked);
+        QVERIFY(warning.handled() && !warning.timedOut());
+        QCOMPARE(profile->isChecked(), !enableProfile);
+        QCOMPARE(table->item(0, 0)->checkState(), enableProfile ? Qt::Checked : Qt::Unchecked);
+        QCOMPARE(config.syncRules.first().enabled, enableProfile);
+        QCOMPARE(config.releaseProfiles.at(config.activeProfileIndex()).enabled, !enableProfile);
+        const AppConfig saved = ConfigManager::load(configPath());
+        QCOMPARE(saved.syncRules.size(), 1);
+        QCOMPARE(saved.syncRules.first().enabled, enableProfile);
+        QCOMPARE(saved.releaseProfiles.size(), 1);
+        QCOMPARE(saved.releaseProfiles.first().enabled, !enableProfile);
+        QVERIFY(workersAreIdle(*main));
+    }
+
+    void ruleEditSurvivesRestartAndControlsManualCopy()
+    {
+        QVERIFY(writeFile(source() + "/../Old/old.txt", "old-rule"));
+        QVERIFY(writeFile(source() + "/../Old/old.qm", "wrong-directory"));
+        QVERIFY(writeFile(source() + "/../Lang/new.qm", "latest"));
+        QVERIFY(writeFile(source() + "/../Lang/debug.txt", "ignored"));
+        QVERIFY(writeFile(target() + "/../Lang/debug.txt", "keep-remote"));
+        {
+            auto main = window({{"../Old", {"txt"}, true}});
+            main->show();
+            ModalDialogDriver edit([](QDialog *dialog) {
+                auto *path = dialog->findChild<QLineEdit *>("pathEdit");
+                auto *types = dialog->findChild<QLineEdit *>("typesEdit");
+                QVERIFY(path && types);
+                QCOMPARE(path->text(), QString("../Old"));
+                path->setText("../Lang");
+                types->setText("*.qm");
+                dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Save)->click();
+            });
+            main->findChild<QPushButton *>("editRuleButton")->click();
+            QVERIFY(edit.handled() && !edit.timedOut());
+        }
+        // 直接从原配置重建窗口，避免 window() 辅助函数重新生成测试配置。
+        auto reopened = std::make_unique<MainWindow>(nullptr, configPath(), false);
+        stopTimers(*reopened);
+        QCOMPARE(reopened->m_config.syncRules.size(), 1);
+        QCOMPARE(reopened->m_config.syncRules.first().relativePath, QString("../Lang"));
+        QCOMPARE(reopened->m_config.syncRules.first().fileTypes, QStringList{"qm"});
+        auto *sync = reopened->findChild<QPushButton *>("syncButton");
+        QVERIFY(sync && sync->isEnabled());
+        sync->click();
+        QTRY_COMPARE_WITH_TIMEOUT(readFile(target() + "/../Lang/new.qm"), QByteArray("latest"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*reopened), 15000);
+        QVERIFY(!QFileInfo::exists(target() + "/../Old/old.qm"));
+        QVERIFY(!QFileInfo::exists(target() + "/../Old/old.txt"));
+        QCOMPARE(readFile(target() + "/../Lang/debug.txt"), QByteArray("keep-remote"));
+    }
+
     void uiMigrationAndRuleEditing()
     {
         QVERIFY(writeFile(source() + "/image/icon.png"));
@@ -2741,20 +2922,28 @@ private slots:
     {
         QVERIFY(writeFile(source() + "/../Lang/zh.qm", "initial"));
         auto main = window({{"../Lang", {"qm"}}}, true);
-        auto *toast = completionToast();
+        auto *toast = main->m_syncCompletionToast.get();
         QVERIFY(toast);
         ToastEvents events(toast);
         // The startup singleShot runs the same public workflow as normal startup.
         QTRY_COMPARE_WITH_TIMEOUT(readFile(target() + "/../Lang/zh.qm"), QByteArray("initial"), 15000);
+        // 文件写入早于线程退出和完成提示，等待首轮结束后只触发一次新检查。
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(events.messages.size(), 1, 15000);
         QVERIFY(writeFile(source() + "/../Lang/zh.qm", "updated-language"));
-        QTest::qWait(250);
-        QTRY_VERIFY_WITH_TIMEOUT((QMetaObject::invokeMethod(main.get(), "pollForChanges"),
-            readFile(target() + "/../Lang/zh.qm") == QByteArray("updated-language")), 15000);
+        QVERIFY(QMetaObject::invokeMethod(main.get(), "pollForChanges"));
+        QTRY_COMPARE_WITH_TIMEOUT(readFile(target() + "/../Lang/zh.qm"), QByteArray("updated-language"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
         QTRY_COMPARE_WITH_TIMEOUT(events.messages.size(), 2, 15000);
         QCOMPARE(events.messages, QStringList({"测试主机 同步完成", "测试主机 同步完成"}));
         main->findChild<QPushButton *>("stopButton")->click();
         QVERIFY(!main->findChild<QAction *>("autoSyncAction")->isChecked());
         QVERIFY(!ConfigManager::load(configPath()).autoSync);
+        QVERIFY(writeFile(source() + "/../Lang/zh.qm", "must-not-sync-after-stop"));
+        QVERIFY(QMetaObject::invokeMethod(main.get(), "pollForChanges"));
+        QTRY_VERIFY_WITH_TIMEOUT(workersAreIdle(*main), 15000);
+        QCOMPARE(readFile(target() + "/../Lang/zh.qm"), QByteArray("updated-language"));
+        QCOMPARE(events.messages.size(), 2);
     }
     void menusAndSummaryReplaceCommonControls()
     {
@@ -5567,9 +5756,26 @@ private slots:
 
         // Switch back to Robocopy on profile B for real parallel Robocopy sync test.
         engineCombo->setCurrentIndex(engineCombo->findData(int(CopyEngine::Robocopy)));
+        auto *apply = main->findChild<QPushButton *>("applyCopySettingsButton");
+        auto *errorLabel = main->findChild<QLabel *>("profileCopyError");
+        QVERIFY(apply && apply->isEnabled() && errorLabel);
+        testCopyEdit->setText("invalid*type");
+        apply->click();
+        QVERIFY(!errorLabel->isHidden() && errorLabel->text().contains("无效"));
+        QCOMPARE(main->m_config.copyEngine, CopyEngine::FastCopy);
+        const auto rejected = ConfigManager::load(configPath()).releaseProfiles;
+        QCOMPARE(rejected.size(), 2);
+        QCOMPARE(rejected.last().copyEngine, CopyEngine::FastCopy);
+        QCOMPARE(rejected.last().testCopyFileTypes, QStringList{"pdb"});
         testCopyEdit->clear();
-        main->saveCopySettings();
+        apply->click();
+        QVERIFY(errorLabel->isHidden());
         profileCombo->setCurrentIndex(0);
+        const AppConfig afterSwitch = ConfigManager::load(configPath());
+        QCOMPARE(afterSwitch.releaseProfiles.size(), 2);
+        QCOMPARE(afterSwitch.releaseProfiles.at(1).copyEngine, CopyEngine::Robocopy);
+        QVERIFY(afterSwitch.releaseProfiles.at(1).testCopyFileTypes.isEmpty());
+        QCOMPARE(afterSwitch.releaseProfiles.first().excludedFilePatterns, QStringList{"*.log"});
 
         // Run parallel manual sync for both enabled profiles without switching!
         main->m_backgroundTasksPaused = false;
@@ -5581,6 +5787,8 @@ private slots:
         QVERIFY(!QFileInfo::exists(targetA + "/ignore.log"));
         QCOMPARE(readFile(targetB + "/b.dll"), QByteArray("B-DLL"));
         QVERIFY(!QFileInfo::exists(targetB + "/b.exe"));
+        QVERIFY(!QFileInfo::exists(targetA + "/b.dll"));
+        QVERIFY(!QFileInfo::exists(targetB + "/a.exe"));
 
         // Verify remote path conflict detection blocks overlapping targets between two enabled profiles.
         AppConfig conflicting = main->m_config;
@@ -5594,6 +5802,34 @@ private slots:
         conflicting.releaseProfiles[1].enabled = false;
         conflictMessage.clear();
         QVERIFY(!main->findRemoteConflict(conflicting, &conflictMessage));
+
+        // 从禁用状态恢复时，不能绕过方案间的覆盖保护，也不能留下已勾选的假象。
+        {
+            const QString isolated = root() + "/conflict.json";
+            QString error;
+            QVERIFY2(ConfigManager::save(isolated, conflicting, &error), qPrintable(error));
+            MainWindow editor(nullptr, isolated, false);
+            stopTimers(editor);
+            editor.m_backgroundTasksPaused = true;
+            auto *profiles = editor.findChild<QComboBox *>("releaseProfileCombo");
+            auto *enabled = editor.findChild<QCheckBox *>("profileEnabledCheck");
+            QVERIFY(profiles && enabled);
+            profiles->setCurrentIndex(1);
+            QVERIFY(!enabled->isChecked());
+            ModalDialogDriver warning([](QDialog *dialog) {
+                auto *message = qobject_cast<QMessageBox *>(dialog);
+                QVERIFY(message);
+                QVERIFY(message->text().contains("项目A") && message->text().contains("项目B"));
+                message->accept();
+            });
+            enabled->click();
+            QVERIFY(warning.handled() && !warning.timedOut());
+            QVERIFY(!enabled->isChecked());
+            const auto persisted = ConfigManager::load(isolated).releaseProfiles;
+            QCOMPARE(persisted.size(), 2);
+            QVERIFY(persisted.first().enabled && !persisted.last().enabled);
+            QVERIFY(workersAreIdle(editor));
+        }
 
         // Creating a new profile reuses existing hosts as unchecked copies.
         main->m_backgroundTasksPaused = true;
@@ -5816,6 +6052,28 @@ private slots:
         QVERIFY(service->isVisible());
         QSettings().remove(QStringLiteral("feedback"));
     }
+    void releaseManifestMatchesApplication()
+    {
+        const QString version = QCoreApplication::applicationVersion();
+        const QJsonDocument document = QJsonDocument::fromJson(readFile(":/project-checks/update.json"));
+        QVERIFY(document.isObject());
+        const auto manifest = document.object();
+        QCOMPARE(manifest.value("version").toString(), version);
+        QVERIFY(readFile(":/project-checks/src/main.cpp").contains(
+            QString("setApplicationVersion(\"%1\")").arg(version).toUtf8()));
+        QVERIFY(readFile(":/project-checks/CMakeLists.txt").contains(
+            QString("project(RemoteReleaseSync VERSION %1 ").arg(version).toUtf8()));
+        const auto release = manifest.value("releaseUrl").toString();
+        QVERIFY(release.endsWith("/tag/v" + version));
+        const QUrl patch(manifest.value("patchUrl").toString());
+        QCOMPARE(patch.scheme(), QString("https"));
+        QCOMPARE(patch.host(), QUrl(release).host());
+        QVERIFY(patch.path().endsWith(QString("/download/v%1/RemoteReleaseSync-%1-windows-x64-patch.zip").arg(version)));
+        QVERIFY(!manifest.value("notes").toString().trimmed().isEmpty());
+        QVERIFY(!manifest.value("sections").toArray().isEmpty());
+        QVERIFY(!document.toJson().contains(QString(QChar(0xfffd)).toUtf8()));
+    }
+
     void patchUpdateEligibilityAndManagedRclonePath()
     {
         const QString rcloneDir = QDir::fromNativeSeparators(SyncWorker::managedRcloneDir());
@@ -5843,6 +6101,8 @@ private slots:
         main->m_availableMinPatchBaseVersion = QStringLiteral("1.1.16");
         const bool hasQtCoreBesideExe = QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Qt5Core.dll")));
         QCOMPARE(main->canUsePatchUpdate(QVersionNumber(1, 1, 18)), hasQtCoreBesideExe);
+        QCOMPARE(main->canUsePatchUpdate(QVersionNumber(1, 1, 16)), hasQtCoreBesideExe);
+        QVERIFY(!main->canUsePatchUpdate(QVersionNumber(1, 1, 15)));
     }
 
     void profileAndReleaseDirCombosStayAligned()
@@ -7025,7 +7285,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.30）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.31）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);
@@ -7058,7 +7318,7 @@ private slots:
             RoundedMessageBox box;
             box.setWindowTitle(QStringLiteral("检查更新"));
             box.setIcon(QMessageBox::Information);
-            box.setText(QStringLiteral("当前已是最新版本（1.1.30）。"));
+            box.setText(QStringLiteral("当前已是最新版本（1.1.31）。"));
             QPushButton *okButton = box.addButton(QStringLiteral("确定"), QMessageBox::AcceptRole);
             QPushButton *historyButton = box.addButton(QStringLiteral("历史版本下载"), QMessageBox::ActionRole);
             box.setDefaultButton(okButton);
