@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "rpc_firewall_blocked",
+      "title": "远程任务计划被防火墙或公用网络拦截",
+      "where": "请在远程目标电脑（{{SERVER}}）上操作",
+      "summary": "远程电脑网络可达，但 Windows 防火墙拦截了「远程计划任务管理」使用的 RPC 动态端口，或该网卡当前处于“公用网络”配置。",
+      "steps": [
+        "登录远程目标电脑 {{SERVER}}，右键“开始”菜单，打开「终端(管理员)」或「Windows PowerShell(管理员)」。",
+        "点击下方「复制修复命令」，粘贴到管理员 PowerShell 窗口并回车执行（只需配置一次，后续永久生效）。",
+        "执行完成后，回到本工具重新点击刚才的操作。"
+      ],
+      "commandLabel": "在远程电脑（{{SERVER}}）的管理员 PowerShell 中执行：",
+      "command": "Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public' | Set-NetConnectionProfile -NetworkCategory Private\r\nEnable-NetFirewallRule -DisplayGroup \"远程计划任务管理\" -ErrorAction SilentlyContinue\r\nEnable-NetFirewallRule -DisplayGroup \"Remote Scheduled Tasks Management\" -ErrorAction SilentlyContinue",
+      "note": "该命令仅将公用网络切为专用网络并放行「远程计划任务管理」规则，不会关闭 Windows 防火墙。"
+    },
+    {
+      "id": "access_denied_uac",
+      "title": "拒绝访问（缺少管理员权限或受 UAC 远程限制）",
+      "where": "请核对本机主机配置，或在远程电脑（{{SERVER}}）上调整策略",
+      "summary": "在非域控（工作组）环境中，Windows 默认会拦截除内置 Administrator 外的其他本地管理员账号远程访问 ADMIN$ 和任务计划（错误 5）。",
+      "steps": [
+        "最简便做法：在主窗口编辑该主机，将用户名密码改为远程电脑的内置 Administrator 管理员账号后重试。",
+        "若必须使用其他本地管理员账号：登录远程电脑 {{SERVER}}，以管理员身份打开 PowerShell，执行下方命令放行工作组管理员远程令牌（修改后立即生效，部分系统需重启）。",
+        "确认该账号确实属于远程电脑的 Administrators 管理员组。"
+      ],
+      "commandLabel": "若使用非内置 Administrator 账号，可在远程电脑管理员 PowerShell 中执行：",
+      "command": "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name LocalAccountTokenFilterPolicy -Type DWord -Value 1",
+      "note": "该策略仅建议在可信局域网或测试机台启用。"
+    },
+    {
+      "id": "bad_credentials",
+      "title": "远程账号或密码验证失败",
+      "where": "请在本机主窗口修改该主机凭据",
+      "summary": "远程电脑拒绝了当前保存的用户名或密码（错误 1326），也可能是目标账号密码为空而被 Windows 默认策略拦截。",
+      "steps": [
+        "回到主窗口，选中该主机并核对「用户名」与「密码」是否与远程电脑 {{SERVER}} 一致。",
+        "本地账号可直接填写用户名（如 Administrator），域账号请按「域名\\用户名」格式填写。",
+        "如果远程电脑的管理员账号密码为空，请先为该账号设置非空密码（Windows 默认禁止空密码远程网络登录），再更新到主窗口并重试。"
+      ],
+      "commandLabel": "",
+      "command": "",
+      "note": ""
+    },
+    {
+      "id": "admin_share_unreachable",
+      "title": "无法访问远程主机或 ADMIN$ 管理员共享",
+      "where": "请先检查网络连接与远程电脑（{{SERVER}}）共享服务",
+      "summary": "本机找不到目标主机、主机名无法解析，或目标机关闭了文件共享（TCP 445）与默认管理共享 ADMIN$（错误 53 / 67）。",
+      "steps": [
+        "确认远程电脑 {{SERVER}} 已开机并与本机处于同一可互通局域网。",
+        "如果主机名无法解析，请在主窗口将共享路径中的主机名临时替换为该电脑的 IPv4 地址后重试。",
+        "在远程电脑确认“Server（LanmanServer）”服务正在运行，且防火墙已放行「文件和打印机共享」。",
+        "若系统曾关闭默认共享，可在远程电脑管理员 PowerShell 执行下方命令核对是否已启用 ADMIN$。"
+      ],
+      "commandLabel": "在远程电脑（{{SERVER}}）的管理员 PowerShell 中检查默认共享：",
+      "command": "Get-SmbShare -Name 'ADMIN$' -ErrorAction SilentlyContinue | Format-Table Name, Path, Description",
+      "note": "正常情况下 ADMIN$ 应指向 C:\\Windows。若缺失请检查 AutoShareWks 注册表项并重启 Server 服务。"
+    },
+    {
+      "id": "credential_conflict_1219",
+      "title": "本机已用其他账号连接到该主机（错误 1219）",
+      "where": "请在本机清理旧共享连接后重试",
+      "summary": "Windows 不允许本机同时使用两个不同账号连接到同一台远程服务器；且当前已存在的共享连接不具备访问 ADMIN$ 的管理员权限。",
+      "steps": [
+        "先关闭本机所有正在打开 {{SERVER}} 共享文件夹的资源管理器窗口。",
+        "点击下方「复制修复命令」，在本机打开命令提示符（cmd）或 PowerShell 粘贴执行，断开旧连接。",
+        "回到本工具重新点击刚才的操作。"
+      ],
+      "commandLabel": "在本机命令行或 PowerShell 中执行：",
+      "command": "net use \\\\{{SERVER}}\\IPC$ /delete",
+      "note": "如提示仍有其他共享路径占用，可先执行 net use 查看并断开指向 {{SERVER}} 的旧条目。"
+    },
+    {
+      "id": "startup_account_invalid",
+      "title": "远端桌面账号无效或不可用",
+      "where": "请核对「远端桌面账号」输入框",
+      "summary": "登录自启任务必须绑定到实际登录远程 Windows 桌面的普通/管理员用户账号，不能留空，也不能填写 SYSTEM 等系统内置账号。",
+      "steps": [
+        "登录远程目标电脑 {{SERVER}}，按 Win+R 输入 cmd 回车，在命令行执行下方命令查看当前登录用户名。",
+        "将输出的用户名（如 Administrator 或 域\\用户名）填入本界面的「远端桌面账号」输入框。",
+        "重新点击「远程静默安装」或「开启自启」。"
+      ],
+      "commandLabel": "在远程电脑（{{SERVER}}）的命令行中查看当前桌面账号：",
+      "command": "whoami",
+      "note": "若远程电脑开机自动登录的是单独的操作员账号，请填写该操作员账号而非管理账号。"
+    },
+    {
+      "id": "debugger_busy_or_port",
+      "title": "远程调试器正在运行或存在正在执行的部署任务",
+      "where": "请根据提示处理远程电脑（{{SERVER}}）上的运行中任务",
+      "summary": "远程电脑上已有正在运行的调试器进程、旧后台调试器，或上一次部署任务尚未结束，为避免中断当前调试已中止变更。",
+      "steps": [
+        "若提示「旧后台调试器仍在运行」：确认当前无人正在调试后，勾选界面上的「迁移时结束旧后台调试器」，再重新点击操作。",
+        "若提示「调试器正在运行」：先到远程电脑 {{SERVER}} 桌面关闭正在运行的 msvsmon.exe 窗口，再重新配置自启。",
+        "若提示「已有远程部署任务正在运行」：请等待前一次安装完成，不要重复点击。"
+      ],
+      "commandLabel": "",
+      "command": "",
+      "note": ""
+    },
+    {
+      "id": "installer_or_binary_failed",
+      "title": "安装包校验未通过或静默安装失败",
+      "where": "请核对安装包版本/架构或检查远端安装日志",
+      "summary": "本机或远端检测到安装包签名、Visual Studio 主版本、CPU 架构不匹配，或微软安装器返回了非 0 退出码。",
+      "steps": [
+        "确认界面上方选择的 Visual Studio 版本（如 2022 / 2026）与远程电脑架构（通常为 x64）与目标电脑一致。",
+        "若提示签名或摘要不一致，请点击「下载到“下载”」重新获取微软官方 Remote Tools 安装包，再用「选择安装包…」重新指定。",
+        "若安装器返回错误码（如需要重启或系统组件异常），可打开报错提示中保留的临时诊断目录查看 install.log 定位具体子包错误。"
+      ],
+      "commandLabel": "",
+      "command": "",
+      "note": "部分系统在安装组件后返回 3010 表示需要重启远程电脑，重启后调试器即可正常使用。"
+    },
+    {
+      "id": "remote_task_no_result",
+      "title": "远程任务未返回有效结果或等待超时",
+      "where": "请检查远程电脑（{{SERVER}}）状态与诊断目录",
+      "summary": "远程计划任务已退出但超过宽限时间仍未写入结果文件，或静默安装耗时超过 20 分钟超时。",
+      "steps": [
+        "检查远程电脑 {{SERVER}} 的 C 盘剩余空间是否充足（建议至少预留 1 GB）。",
+        "检查远程电脑是否存在安全软件拦截了 PowerShell 脚本或 RemoteTools.exe 执行。",
+        "可打开远程电脑的「任务计划程序」，查看任务 RemoteReleaseSync_Deployment 的上次运行结果，并查看报错中保留的临时诊断目录。"
+      ],
+      "commandLabel": "",
+      "command": "",
+      "note": ""
+    },
+    {
+      "id": "generic_remote_error",
+      "title": "远程部署操作失败",
+      "where": "请结合下方错误详情与诊断日志排查",
+      "summary": "本次远程操作遇到了未归类的异常，请根据状态栏中的错误详情核对目标主机状态。",
+      "steps": [
+        "确认远程电脑 {{SERVER}} 已开机、网络畅通，且主窗口中保存的共享路径与管理员账号密码有效。",
+        "查看主菜单「帮助 → 打开诊断日志目录」中的当日日志（搜索 remote.result）获取完整阶段与错误码。",
+        "如需进一步排查，可通过主菜单「帮助 → 反馈问题 / 提需求」附带诊断日志提交。"
+      ],
+      "commandLabel": "",
+      "command": "",
+      "note": ""
+    }
+  ]
+}

@@ -185,6 +185,7 @@
     <ClCompile Include="src\configmanager.cpp" />
     <ClCompile Include="src\diagnostics.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="src\remotedebugger.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\remotetroubleshoot.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="src\networkhostdialog.cpp" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\mainwindow.cpp" />
@@ -193,6 +194,7 @@
     <ClCompile Include="src\feedbackdialog.cpp" />
     <ClCompile Include="src\feedbackdesk.cpp" />
     <ClInclude Include="src\feedbackdesk.h" />
+    <ClInclude Include="src\remotetroubleshoot.h" />
     <ClCompile Include="src\synccompletiontoast.cpp" />
     <ClCompile Include="src\syncworker.cpp" />
     <ClCompile Include="src\shortcutmanager.cpp" />

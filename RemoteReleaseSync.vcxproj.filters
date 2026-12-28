@@ -36,6 +36,7 @@
     </ClCompile>
     <ClCompile Include="src\diagnostics.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\remotedebugger.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\remotetroubleshoot.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\networkhostdialog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\main.cpp">
       <Filter>Source Files</Filter>
@@ -69,6 +70,7 @@
     <ClInclude Include="src\diagnostics.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\shortcutmanager.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="src\remotedebugger.h"><Filter>Header Files</Filter></QtMoc>
+    <ClInclude Include="src\remotetroubleshoot.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\configmanager.h">
       <Filter>Header Files</Filter>
     </ClInclude>

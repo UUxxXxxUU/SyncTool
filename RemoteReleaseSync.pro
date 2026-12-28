@@ -10,6 +10,7 @@ SOURCES += \
     src/configmanager.cpp \
     src/diagnostics.cpp \
     src/remotedebugger.cpp \
+    src/remotetroubleshoot.cpp \
     src/networkhostdialog.cpp \
     src/main.cpp \
     src/mainwindow.cpp \
@@ -34,6 +35,7 @@ HEADERS += \
     src/configmanager.h \
     src/diagnostics.h \
     src/remotedebugger.h \
+    src/remotetroubleshoot.h \
     src/networkhostdialog.h \
     src/mainwindow.h \
     src/themes.h \

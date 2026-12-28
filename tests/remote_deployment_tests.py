@@ -338,6 +338,150 @@ Move-Item -LiteralPath $file -Destination (Join-Path $PSScriptRoot 'result.json'
             self.cleanup_task(job)
 
 
+    def test_install_progress_message_reports_latest_component_log(self):
+        script = self.workspace / 'check-install-progress.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/remote-bootstrap.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'Production bootstrap script has syntax errors.' }
+$function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-InstallProgressMessage' }, $true)
+if ($null -eq $function) { throw 'Get-InstallProgressMessage definition is missing.' }
+Invoke-Expression $function.Extent.Text
+$stage = $env:SYNC_QA_STAGE_DIR
+$initial = Get-InstallProgressMessage $stage
+[IO.File]::WriteAllText((Join-Path $stage 'install_000_rdbg_std_amd64.log'), 'ok')
+[IO.File]::WriteAllText((Join-Path $stage 'install_013_EnableGraphicsToolsCabPkg_dism.log'), 'ok')
+$updated = Get-InstallProgressMessage $stage
+[Console]::WriteLine((@{ initial = $initial; updated = $updated } | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        stage_dir = self.workspace / 'install-logs'
+        stage_dir.mkdir()
+        old = os.environ.get('SYNC_QA_STAGE_DIR')
+        os.environ['SYNC_QA_STAGE_DIR'] = str(stage_dir)
+        try:
+            result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        finally:
+            if old is None:
+                os.environ.pop('SYNC_QA_STAGE_DIR', None)
+            else:
+                os.environ['SYNC_QA_STAGE_DIR'] = old
+        self.assertIn('正在初始化安装程序', result['initial'])
+        self.assertIn('已记录 2 个组件日志', result['updated'])
+        self.assertIn('EnableGraphicsToolsCabPkg_dism', result['updated'])
+
+    def test_stage_json_reader_and_exit_grace_configuration(self):
+        deploy_text = (ROOT / 'resources/remote-deploy.ps1').read_text(encoding='utf-8-sig')
+        self.assertIn('$exitGraceSeconds = 8', deploy_text)
+        self.assertIn('$taskExitedAt', deploy_text)
+        script = self.workspace / 'check-stage-reader.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/remote-deploy.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'Production deploy script has syntax errors.' }
+$function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-StageJsonText' }, $true)
+if ($null -eq $function) { throw 'Read-StageJsonText definition is missing.' }
+Invoke-Expression $function.Extent.Text
+$stage = $env:SYNC_QA_STAGE_DIR
+$beforeNormal = Read-StageJsonText $stage 'result.json' $false
+$beforeForced = Read-StageJsonText $stage 'result.json' $true
+[IO.File]::WriteAllText((Join-Path $stage 'result.json'), '{"success":true,"message":"安装成功"}', (New-Object Text.UTF8Encoding($true)))
+$afterNormal = Read-StageJsonText $stage 'result.json' $false
+$afterForced = Read-StageJsonText $stage 'result.json' $true
+[Console]::WriteLine((@{ beforeNormal = $beforeNormal; beforeForced = $beforeForced; afterNormal = $afterNormal; afterForced = $afterForced } | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        stage_dir = self.workspace / 'stage-read'
+        stage_dir.mkdir()
+        old = os.environ.get('SYNC_QA_STAGE_DIR')
+        os.environ['SYNC_QA_STAGE_DIR'] = str(stage_dir)
+        try:
+            result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        finally:
+            if old is None:
+                os.environ.pop('SYNC_QA_STAGE_DIR', None)
+            else:
+                os.environ['SYNC_QA_STAGE_DIR'] = old
+        self.assertIsNone(result['beforeNormal'])
+        self.assertIsNone(result['beforeForced'])
+        self.assertIn('安装成功', result['afterNormal'])
+        self.assertIn('安装成功', result['afterForced'])
+
+
+    def test_session_credential_conflict_detector_and_reuse_fallback(self):
+        deploy_text = (ROOT / 'resources/remote-deploy.ps1').read_text(encoding='utf-8-sig')
+        self.assertEqual(deploy_text.count('-Credential $credential -Scope Script'), 1)
+        self.assertIn('Test-SessionCredentialConflict', deploy_text)
+        script = self.workspace / 'check-1219.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/remote-deploy.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'Production deploy script has syntax errors.' }
+$function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-SessionCredentialConflict' }, $true)
+if ($null -eq $function) { throw 'Test-SessionCredentialConflict definition is missing.' }
+Invoke-Expression $function.Extent.Text
+$en = $false; $zh = $false; $code = $false; $other = $false
+try { throw (New-Object System.Exception('Multiple connections to a server or shared resource by the same user')) } catch { $en = Test-SessionCredentialConflict $_ }
+try { throw (New-Object System.Exception('不允许一个用户使用一个以上用户名与一个服务器或共享资源的多重连接')) } catch { $zh = Test-SessionCredentialConflict $_ }
+try { throw (New-Object System.ComponentModel.Win32Exception(1219)) } catch { $code = Test-SessionCredentialConflict $_ }
+try { throw (New-Object System.ComponentModel.Win32Exception(5)) } catch { $other = Test-SessionCredentialConflict $_ }
+[Console]::WriteLine((@{ en = $en; zh = $zh; code = $code; other = $other } | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        self.assertTrue(result['en'])
+        self.assertTrue(result['zh'])
+        self.assertTrue(result['code'])
+        self.assertFalse(result['other'])
+
+
+    def test_troubleshoot_id_mapping_for_common_remote_errors(self):
+        deploy_text = (ROOT / 'resources/remote-deploy.ps1').read_text(encoding='utf-8-sig')
+        self.assertIn('Resolve-TroubleshootId', deploy_text)
+        self.assertIn('远程计划任务管理 (RPC)', deploy_text)
+        script = self.workspace / 'check-troubleshoot-id.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/remote-deploy.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'Production deploy script has syntax errors.' }
+$function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Resolve-TroubleshootId' }, $true)
+if ($null -eq $function) { throw 'Resolve-TroubleshootId definition is missing.' }
+Invoke-Expression $function.Extent.Text
+[Console]::WriteLine((@{
+    fw50   = Resolve-TroubleshootId 50 '不支持该请求 (0x80070032)'
+    fw1722 = Resolve-TroubleshootId 1722 'RPC 服务器不可用'
+    c1219  = Resolve-TroubleshootId 1219 'Multiple connections to a server'
+    uac5   = Resolve-TroubleshootId 5 '拒绝访问'
+    cred   = Resolve-TroubleshootId 1326 '用户名或密码不正确'
+    net53  = Resolve-TroubleshootId 53 '找不到网络路径'
+    acct   = Resolve-TroubleshootId 0 '远端无法识别桌面账号 foo'
+    busy   = Resolve-TroubleshootId 0 '旧后台调试器仍在运行'
+    inst   = Resolve-TroubleshootId 0 '安装器失败，返回码：1603'
+    other  = Resolve-TroubleshootId 0 '未知原因'
+} | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        self.assertEqual(result['fw50'], 'rpc_firewall_blocked')
+        self.assertEqual(result['fw1722'], 'rpc_firewall_blocked')
+        self.assertEqual(result['c1219'], 'credential_conflict_1219')
+        self.assertEqual(result['uac5'], 'access_denied_uac')
+        self.assertEqual(result['cred'], 'bad_credentials')
+        self.assertEqual(result['net53'], 'admin_share_unreachable')
+        self.assertEqual(result['acct'], 'startup_account_invalid')
+        self.assertEqual(result['busy'], 'debugger_busy_or_port')
+        self.assertEqual(result['inst'], 'installer_or_binary_failed')
+        self.assertEqual(result['other'], 'generic_remote_error')
+
+
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')

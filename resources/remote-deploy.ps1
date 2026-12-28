@@ -31,6 +31,70 @@ function Get-OwnedTask([string]$name) {
     return $item
 }
 
+function Resolve-TroubleshootId([int]$win32Code, [string]$message) {
+    if ($win32Code -in @(50, 1722) -or $message -match '0x80070032|0x800706BA|不支持该请求|RPC 服务器不可用') {
+        return 'rpc_firewall_blocked'
+    }
+    if ($win32Code -eq 1219 -or $message -match 'Multiple connections to a server|不允许一个用户使用一个以上用户名|\b1219\b') {
+        return 'credential_conflict_1219'
+    }
+    if ($win32Code -eq 5 -or $message -match '0x80070005|拒绝访问') {
+        return 'access_denied_uac'
+    }
+    if ($win32Code -eq 1326 -or $message -match '0x8007052E|用户名或密码|未知的用户名或错误密码') {
+        return 'bad_credentials'
+    }
+    if ($win32Code -in @(53, 67) -or $message -match '0x80070035|找不到网络路径|找不到网络名') {
+        return 'admin_share_unreachable'
+    }
+    if ($message -match '桌面账号|实际登录 Windows 的用户账号') {
+        return 'startup_account_invalid'
+    }
+    if ($message -match '旧后台调试器|调试器正在运行|已有远程部署任务正在运行') {
+        return 'debugger_busy_or_port'
+    }
+    if ($message -match '安装包|安装器失败|数字签名|相同架构|msvsmon\.exe') {
+        return 'installer_or_binary_failed'
+    }
+    if ($message -match '未写入结果|等待超过 20 分钟') {
+        return 'remote_task_no_result'
+    }
+    return 'generic_remote_error'
+}
+
+function Test-SessionCredentialConflict($errorRecord) {
+    if ($null -eq $errorRecord) { return $false }
+    $ex = $errorRecord.Exception
+    while ($null -ne $ex) {
+        if (($ex.HResult -band 0xffff) -eq 1219) { return $true }
+        if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 1219) { return $true }
+        if ($ex.Message -match 'Multiple connections to a server|不允许一个用户使用一个以上用户名|\b1219\b') { return $true }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
+function Read-StageJsonText([string]$directory, [string]$fileName, [bool]$forceRefresh = $false) {
+    $path = Join-Path $directory $fileName
+    try {
+        if ($forceRefresh) {
+            # 任务退出后全量列举临时目录（文件极少），促使 SMB 客户端刷新目录与负缓存。
+            $null = [System.IO.Directory]::GetFiles($directory)
+            if (-not [System.IO.File]::Exists($path)) { return $null }
+            return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        }
+        $matched = [System.IO.Directory]::GetFiles($directory, $fileName)
+        if ($matched.Length -eq 0) { return $null }
+        return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+    } catch [System.IO.FileNotFoundException] {
+        return $null
+    } catch [System.IO.DirectoryNotFoundException] {
+        return $null
+    } catch [System.IO.IOException] {
+        return $null
+    }
+}
+
 function Remove-Stage([string]$path) {
     $pattern = '^' + [regex]::Escape($driveName) + ':\\Temp\\(RemoteReleaseSync-[0-9a-f]{32})$'
     if ($path -notmatch $pattern) { throw '临时目录不在本次管理员共享范围内。' }
@@ -109,8 +173,27 @@ try {
     $credential = New-Object System.Management.Automation.PSCredential($credentialAccount, $secret)
     Send-Status 'progress' '正在检查管理员共享和远程任务创建权限…'
     $driveName = 'rrs' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $adminRoot = '\\' + $request.server + '\ADMIN$'
     # 只创建本次操作自己的临时盘，不断开用户或同步任务已有的共享连接。
-    $drive = New-PSDrive -Name $driveName -PSProvider FileSystem -Root ('\\' + $request.server + '\ADMIN$') -Credential $credential -Scope Script
+    try {
+        $drive = New-PSDrive -Name $driveName -PSProvider FileSystem -Root $adminRoot -Credential $credential -Scope Script
+    } catch {
+        if (-not (Test-SessionCredentialConflict $_)) { throw }
+        # Windows 不允许对同一主机并存两组 SMB 凭据（错误 1219）；先尝试复用当前已认证的管理员会话。
+        try {
+            $drive = New-PSDrive -Name $driveName -PSProvider FileSystem -Root $adminRoot -Scope Script
+            if (-not [System.IO.Directory]::Exists((Join-Path $adminRoot 'Temp'))) {
+                throw '无法通过当前已有连接访问远程 ADMIN$\Temp。'
+            }
+            Send-Status 'progress' '已复用当前主机的管理员共享连接。' $true
+        } catch {
+            if ($null -ne $drive) {
+                Remove-PSDrive -Name $drive.Name -ErrorAction SilentlyContinue
+                $drive = $null
+            }
+            throw ('当前电脑已使用其他账号连接到 ' + $request.server + '（错误 1219），无法同时以另一管理员账号访问 ADMIN$。请先关闭访问该主机共享的窗口，或在终端执行 net use \\' + $request.server + '\IPC$ /delete 后重试。')
+        }
+    }
 
     $previous = Get-OwnedTask $jobName
     if ($null -ne $previous) {
@@ -180,38 +263,52 @@ try {
     $runRequested = $true
     $running = $job.Run($null)
     if ($null -eq $running) { throw '远程任务未返回运行实例，执行状态未知。' }
-    $resultPath = Join-Path $stage 'result.json'
     $deadline = [DateTime]::UtcNow.AddMinutes(20)
     $started = [DateTime]::UtcNow
     $lastProgress = ''
+    $taskExitedAt = $null
+    $exitGraceSeconds = 8
     while ([DateTime]::UtcNow -lt $deadline) {
-        $progressPath = Join-Path $stage 'progress.json'
-        if (Test-Path -LiteralPath $progressPath) {
+        $forceRefresh = ($null -ne $taskExitedAt)
+        $progressText = Read-StageJsonText $stageUnc 'progress.json' $forceRefresh
+        if ($null -ne $progressText -and $progressText -ne $lastProgress) {
             try {
-                $progressText = Get-Content -LiteralPath $progressPath -Encoding UTF8 -Raw
-                if ($progressText -ne $lastProgress) {
-                    $progress = $progressText | ConvertFrom-Json
-                    Send-Status 'progress' ([string]$progress.message) $true $progress
-                    $lastProgress = $progressText
-                }
+                $progress = $progressText | ConvertFrom-Json
+                Send-Status 'progress' ([string]$progress.message) $true $progress
+                $lastProgress = $progressText
             } catch { }
         }
-        if (Test-Path -LiteralPath $resultPath) {
-            $result = Get-Content -LiteralPath $resultPath -Encoding UTF8 -Raw | ConvertFrom-Json
+        $resultText = Read-StageJsonText $stageUnc 'result.json' $forceRefresh
+        if ($null -ne $resultText) {
+            $result = $resultText | ConvertFrom-Json
             if ($null -eq $result -or $result.success -isnot [bool] -or $result.message -isnot [string] -or [string]::IsNullOrWhiteSpace($result.message)) {
                 throw '远程结果文件无效，请检查主机状态。'
             }
-            if (-not $result.success -and $result.legacy_stop_confirmation_required -ne $true) {
-                $keepStage = $true
-                $result.message += ' 已保留临时诊断目录：' + $stageUnc
+            if (-not $result.success) {
+                if ($result.legacy_stop_confirmation_required -ne $true) {
+                    $keepStage = $true
+                    $result.message += ' 已保留临时诊断目录：' + $stageUnc
+                }
+                $resultWin32 = if ($null -ne $result.error_code) { ([int]$result.error_code) -band 0xffff } else { 0 }
+                $result | Add-Member -NotePropertyName 'server' -NotePropertyValue ([string]$request.server) -Force
+                $result | Add-Member -NotePropertyName 'win32_error' -NotePropertyValue $resultWin32 -Force
+                $result | Add-Member -NotePropertyName 'troubleshoot_id' -NotePropertyValue (Resolve-TroubleshootId $resultWin32 ([string]$result.message)) -Force
             }
             Send-Status 'result' ([string]$result.message) ([bool]$result.success) $result
             return
         }
-        if (([DateTime]::UtcNow - $started).TotalSeconds -gt 15 -and $job.State -notin @(2, 4)) {
-            throw ('远程任务已退出但未写入结果，任务返回码：0x{0:X8}。请检查安装器或主机策略。' -f [uint32]$job.LastTaskResult)
+        $now = [DateTime]::UtcNow
+        $runningNow = $job.State -in @(2, 4) -or $job.GetInstances(0).Count -gt 0
+        if ($runningNow) {
+            $taskExitedAt = $null
+        } elseif ($job.LastRunTime.Year -ge 2000 -or ($now - $started).TotalSeconds -gt 15) {
+            if ($null -eq $taskExitedAt) {
+                $taskExitedAt = $now
+            } elseif (($now - $taskExitedAt).TotalSeconds -ge $exitGraceSeconds) {
+                throw ('远程任务已退出但未写入结果，任务返回码：0x{0:X8}。请检查安装器或主机策略。' -f [uint32]$job.LastTaskResult)
+            }
         }
-        Start-Sleep -Milliseconds 750
+        Start-Sleep -Milliseconds $(if ($null -ne $taskExitedAt) { 500 } else { 750 })
     }
     throw '等待超过 20 分钟，远程任务可能仍在运行。已保留任务及临时文件，请勿重复安装。'
 } catch {
@@ -220,15 +317,21 @@ try {
     if ($runRequested) { $keepStage = $true }
     $message = if ($null -eq $request) { '无法读取有效的远程操作参数。' } else { $failure.Message }
     if ($null -ne $request -and -not [string]::IsNullOrEmpty($request.password)) { $message = $message.Replace([string]$request.password, '[已隐藏]') }
-    $hint = switch ($failure.HResult -band 0xffff) {
+    $win32Code = $failure.HResult -band 0xffff
+    $hint = switch ($win32Code) {
         5 { ' 请检查账号的管理员权限，以及远程主机的 UAC 限制。' }
-        1326 { ' 请检查已保存的账号、密码及账号所属主机或域。' }
+        50 { ' 目标主机防火墙可能拦截了「远程计划任务管理 (RPC)」动态端口，或网卡处于公用网络。' }
         53 { ' 请检查主机名解析、ADMIN$ 共享和文件共享防火墙规则。' }
+        1219 { ' 请先关闭访问该主机共享的窗口，或断开旧连接后重试。' }
+        1326 { ' 请检查已保存的账号、密码及账号所属主机或域。' }
         1722 { ' 请检查远程任务计划服务及其防火墙规则。' }
         default { '' }
     }
     if ($keepStage -and $stageUnc) { $message += ' 已保留临时诊断目录：' + $stageUnc }
-    $details = @{ error_code = $failure.HResult; script_line = $errorRecord.InvocationInfo.ScriptLineNumber;
+    $serverName = if ($null -ne $request -and $null -ne $request.server) { [string]$request.server } else { '' }
+    $troubleshootId = Resolve-TroubleshootId $win32Code $message
+    $details = @{ error_code = $failure.HResult; win32_error = $win32Code; server = $serverName;
+        troubleshoot_id = $troubleshootId; script_line = $errorRecord.InvocationInfo.ScriptLineNumber;
         command = $errorRecord.InvocationInfo.MyCommand.Name; script_stack = $errorRecord.ScriptStackTrace; stage = $stageUnc; kept_stage = $keepStage }
     if ($null -ne $job) {
         try { $details.task_state = $job.State; $details.task_exit = $job.LastTaskResult }

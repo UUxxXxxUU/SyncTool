@@ -4742,6 +4742,7 @@ private slots:
         auto *startupUser = dialog.findChild<QLineEdit *>("startupUserEdit");
         auto *stopLegacy = dialog.findChild<QCheckBox *>("stopLegacyStartupCheck");
         QVERIFY(startupUser && stopLegacy);
+        QCOMPARE(startupUser->text(), QString("qa-admin"));
         startupUser->setText("qa-desktop");
         stopLegacy->setChecked(true);
         auto *credentialHint = dialog.findChild<QLabel *>("credentialHint");
@@ -4773,6 +4774,20 @@ private slots:
         first.password = "test-only";
         dialog.setHosts({first}, 0);
         QVERIFY(credentialHint->isHidden());
+        QCOMPARE(startupUser->text(), QString("test"));
+        const QString savedKey = QStringLiteral("remoteTools/startupUsers/") + second.id;
+        struct RestoreStartupUser {
+            QString key; bool had; QVariant value;
+            ~RestoreStartupUser() { QSettings s; if (had) s.setValue(key, value); else s.remove(key); }
+        } savedStartupUser{savedKey, QSettings().contains(savedKey), QSettings().value(savedKey)};
+        QSettings().setValue(savedKey, QStringLiteral("saved-desktop-user"));
+        dialog.setHosts({first, second}, 0);
+        QCOMPARE(startupUser->text(), QString("test"));
+        combo->setCurrentIndex(1);
+        QCOMPARE(startupUser->text(), QString("saved-desktop-user"));
+        combo->setCurrentIndex(0);
+        QCOMPARE(startupUser->text(), QString("test"));
+        startupUser->clear();
         dialog.deploy("enable");
         QVERIFY(!dialog.isDeploying());
         QVERIFY(dialog.findChild<QLabel *>("remoteStatus")->text().contains("远端 Windows 桌面的账号"));
@@ -4997,6 +5012,79 @@ private slots:
         QVERIFY(!status.contains("????"));
         QVERIFY(!status.contains("临时任务或文件可能未完成清理"));
         if (!hasResult && scenario != "remote") QVERIFY(status.contains("未进入远程连接阶段"));
+    }
+
+    void remoteDeploymentProgressShowsElapsedTimeAndRestoresFinalResult()
+    {
+        RemoteDebugger dialog;
+        dialog.m_deploymentId = "qa-elapsed-progress";
+        dialog.m_deploymentElapsed.start();
+        dialog.m_deploymentDirectory = std::make_unique<QTemporaryDir>(root() + "/elapsed-progress-XXXXXX");
+        QVERIFY(dialog.m_deploymentDirectory->isValid());
+        const QString path = dialog.m_deploymentDirectory->path() + "/controller.ps1";
+        const QByteArray script = QStringLiteral(
+            "[Console]::WriteLine('{\"type\":\"progress\",\"remote_contact\":true,\"message\":\"静默安装中（已记录 3 个组件日志，当前：rdbg_std）…\"}')\n"
+            "Start-Sleep -Milliseconds 1300\n"
+            "[Console]::WriteLine('{\"type\":\"result\",\"success\":true,\"remote_contact\":true,\"message\":\"静默安装成功。\"}')\n").toUtf8();
+        QVERIFY(writeFile(path, QByteArray::fromHex("efbbbf") + script));
+        QSignalSpy finished(&dialog, &RemoteDebugger::deploymentFinished);
+        dialog.startDeploymentProcess(path, "{\"operation\":\"install\"}");
+        QVERIFY(dialog.isDeploying());
+        auto *statusLabel = dialog.findChild<QLabel *>("remoteStatus");
+        QVERIFY(statusLabel != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            statusLabel->text().contains(QStringLiteral("静默安装中（已记录 3 个组件日志"))
+            && statusLabel->text().contains(QStringLiteral("（已耗时 ")),
+            5000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000);
+        QVERIFY(!dialog.isDeploying());
+        QCOMPARE(statusLabel->text(), QStringLiteral("静默安装成功。"));
+    }
+
+    void remoteDeploymentTroubleshootButtonShowsOnlyMatchedIssue()
+    {
+        RemoteDebugger dialog;
+        HostEntry first, second;
+        first.id = "host-a"; first.name = "HostA"; first.sharePath = "//DESKTOP-KSD5IOF/Share"; first.username = "Administrator"; first.password = "pw";
+        second.id = "host-b"; second.name = "HostB"; second.sharePath = "//DESKTOP-OTHER/Share"; second.username = "Administrator"; second.password = "pw";
+        dialog.setHosts({first, second}, 0);
+        auto *troubleshootBtn = dialog.findChild<QPushButton *>("troubleshootButton");
+        QVERIFY(troubleshootBtn != nullptr);
+        QVERIFY(troubleshootBtn->isHidden());
+
+        dialog.m_deploymentId = "qa-troubleshoot-50";
+        dialog.m_deploymentElapsed.start();
+        dialog.m_deploymentDirectory = std::make_unique<QTemporaryDir>(root() + "/troubleshoot-50-XXXXXX");
+        QVERIFY(dialog.m_deploymentDirectory->isValid());
+        const QString path = dialog.m_deploymentDirectory->path() + "/controller.ps1";
+        const QByteArray script = QStringLiteral(
+            "[Console]::WriteLine('{\"type\":\"progress\",\"remote_contact\":true,\"message\":\"正在使用已保存凭据连接远程任务计划…\"}')\n"
+            "[Console]::WriteLine('{\"type\":\"result\",\"success\":false,\"remote_contact\":true,\"message\":\"远程操作失败：不支持该请求。 (异常来自 HRESULT:0x80070032)\",\"details\":{\"error_code\":-2147024846,\"win32_error\":50,\"server\":\"DESKTOP-KSD5IOF\",\"troubleshoot_id\":\"rpc_firewall_blocked\"}}')\n").toUtf8();
+        QVERIFY(writeFile(path, QByteArray::fromHex("efbbbf") + script));
+        QSignalSpy finished(&dialog, &RemoteDebugger::deploymentFinished);
+        dialog.startDeploymentProcess(path, "{\"operation\":\"install\"}", "DESKTOP-KSD5IOF");
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000);
+        QVERIFY(!troubleshootBtn->isHidden());
+        QVERIFY(troubleshootBtn->isEnabled());
+        QCOMPARE(dialog.m_troubleshootContext.id, QStringLiteral("rpc_firewall_blocked"));
+        QCOMPARE(dialog.m_troubleshootContext.server, QStringLiteral("DESKTOP-KSD5IOF"));
+
+        std::unique_ptr<QDialog> guide(RemoteTroubleshoot::createDialog(dialog.m_troubleshootContext, &dialog));
+        QVERIFY(guide != nullptr);
+        auto *browser = guide->findChild<QTextBrowser *>("troubleshootBrowser");
+        auto *copyBtn = guide->findChild<QPushButton *>("copyTroubleshootCommandButton");
+        QVERIFY(browser != nullptr && copyBtn != nullptr);
+        const QString plain = browser->toPlainText();
+        QVERIFY(plain.contains(QStringLiteral("DESKTOP-KSD5IOF")));
+        QVERIFY(plain.contains(QStringLiteral("远程计划任务管理")));
+        QVERIFY(!plain.contains(QStringLiteral("LocalAccountTokenFilterPolicy")));
+        QVERIFY(!plain.contains(QStringLiteral("net use \\\\")));
+
+        copyBtn->click();
+        QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("Enable-NetFirewallRule")));
+
+        dialog.findChild<QComboBox *>("remoteHostCombo")->setCurrentIndex(1);
+        QVERIFY(troubleshootBtn->isHidden());
     }
 
     void remoteDeploymentMissingPowerShellCleansPreparedDirectory()

@@ -210,6 +210,28 @@ QString microsoftSignatureError(const QString &path)
     return QStringLiteral("当前系统无法验证 Windows 安装包签名。");
 #endif
 }
+
+QString formatDeploymentElapsed(qint64 elapsedMs)
+{
+    const qint64 totalSeconds = qMax<qint64>(0, elapsedMs / 1000);
+    const qint64 minutes = totalSeconds / 60;
+    const qint64 seconds = totalSeconds % 60;
+    return QStringLiteral("%1:%2")
+        .arg(minutes, 2, 10, QLatin1Char('0'))
+        .arg(seconds, 2, 10, QLatin1Char('0'));
+}
+
+QString savedStartupUserOverride(const QString &hostId)
+{
+    if (hostId.isEmpty()) return {};
+    return QSettings().value(QStringLiteral("remoteTools/startupUsers/") + hostId).toString().trimmed();
+}
+
+QString defaultStartupUserForHost(const HostEntry &host)
+{
+    const QString saved = savedStartupUserOverride(host.id);
+    return saved.isEmpty() ? host.username.trimmed() : saved;
+}
 }
 
 RemoteDebugger::RemoteDebugger(QWidget *parent, const std::shared_ptr<ProcessResourceMonitor> &resourceMonitor)
@@ -218,6 +240,7 @@ RemoteDebugger::RemoteDebugger(QWidget *parent, const std::shared_ptr<ProcessRes
     , m_resourceMonitor(resourceMonitor)
     , m_network(new QNetworkAccessManager(this))
     , m_timeout(new QTimer(this))
+    , m_deploymentStatusTimer(new QTimer(this))
 {
     m_ui->setupUi(this);
     QScreen *screen = parent ? QGuiApplication::screenAt(parent->frameGeometry().center())
@@ -289,9 +312,14 @@ RemoteDebugger::RemoteDebugger(QWidget *parent, const std::shared_ptr<ProcessRes
     });
     connect(m_ui->enableRemoteStartupButton, &QPushButton::clicked, this, [this]() { deploy("enable"); });
     connect(m_ui->disableRemoteStartupButton, &QPushButton::clicked, this, [this]() { deploy("disable"); });
+    connect(m_ui->troubleshootButton, &QPushButton::clicked, this, [this]() {
+        if (!m_hasTroubleshoot) return;
+        RemoteTroubleshoot::show(m_troubleshootContext, this);
+    });
     connect(m_ui->remoteHostCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
-        m_ui->startupUserEdit->clear();
+        syncStartupUserForCurrentHost();
         m_ui->stopLegacyStartupCheck->setChecked(false);
+        clearTroubleshootContext();
         updateRemoteActions();
     });
     connect(m_ui->officialPageButton, &QPushButton::clicked, this, [this]() {
@@ -300,6 +328,8 @@ RemoteDebugger::RemoteDebugger(QWidget *parent, const std::shared_ptr<ProcessRes
     m_timeout->setSingleShot(true);
     m_timeout->setInterval(60000);
     connect(m_timeout, &QTimer::timeout, this, [this]() { finishDownload("下载超时，请重试。"); });
+    m_deploymentStatusTimer->setInterval(1000);
+    connect(m_deploymentStatusTimer, &QTimer::timeout, this, &RemoteDebugger::refreshDeploymentElapsedStatus);
     scan();
     updateRemoteActions();
 }
@@ -325,10 +355,27 @@ void RemoteDebugger::setHosts(const QVector<HostEntry> &hosts, int selectedRow)
     const int current = m_ui->remoteHostCombo->currentIndex();
     if (current < 0 || current >= m_hosts.size() || m_hosts.at(current).id != previousId
         || m_hosts.at(current).sharePath != previousHost.sharePath) {
-        m_ui->startupUserEdit->clear();
+        syncStartupUserForCurrentHost();
         m_ui->stopLegacyStartupCheck->setChecked(false);
+        clearTroubleshootContext();
+    } else if (m_hosts.at(current).username.trimmed() != previousHost.username.trimmed()) {
+        const QString typed = m_ui->startupUserEdit->text().trimmed();
+        if (savedStartupUserOverride(m_hosts.at(current).id).isEmpty()
+            && (typed.isEmpty() || typed == previousHost.username.trimmed())) {
+            syncStartupUserForCurrentHost();
+        }
     }
     updateRemoteActions();
+}
+
+void RemoteDebugger::syncStartupUserForCurrentHost()
+{
+    const int row = m_ui->remoteHostCombo->currentIndex();
+    if (row < 0 || row >= m_hosts.size()) {
+        m_ui->startupUserEdit->clear();
+        return;
+    }
+    m_ui->startupUserEdit->setText(defaultStartupUserForHost(m_hosts.at(row)));
 }
 
 bool RemoteDebugger::isDeploying() const
@@ -382,11 +429,14 @@ void RemoteDebugger::updateRemoteActions()
     m_ui->debuggerVersion->setEnabled(!busy);
     m_ui->debuggerArchitecture->setEnabled(!busy);
     m_ui->downloadDebuggerButton->setEnabled(!busy);
+    m_ui->troubleshootButton->setVisible(m_hasTroubleshoot && !busy);
+    m_ui->troubleshootButton->setEnabled(m_hasTroubleshoot && !busy);
 }
 
 void RemoteDebugger::deploy(const QString &operation)
 {
     if (isDeploying() || m_download) return;
+    clearTroubleshootContext();
     m_deploymentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_deploymentElapsed.start();
     Diagnostics::event("remote.request", {{"run", m_deploymentId}, {"action", Diagnostics::lastUserAction()}, {"operation", operation}});
@@ -483,6 +533,11 @@ void RemoteDebugger::deploy(const QString &operation)
     request.insert("username", host.username.trimmed());
     request.insert("password", host.password);
     if (configureStartup) {
+        if (!host.id.isEmpty()) {
+            const QString key = QStringLiteral("remoteTools/startupUsers/") + host.id;
+            if (startupUser == host.username.trimmed()) QSettings().remove(key);
+            else QSettings().setValue(key, startupUser);
+        }
         request.insert("startup_user", startupUser);
         request.insert("stop_legacy_startup", stopLegacyStartup);
     }
@@ -518,6 +573,8 @@ void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QBy
     m_deploymentOutput.clear();
     m_lastDeploymentProgress.clear();
     m_deploymentErrors.clear();
+    clearTroubleshootContext();
+    m_deploymentServer = server;
     m_deploymentHasResult = false;
     m_remoteContactStarted = false;
     m_deployment = new QProcess(this);
@@ -554,7 +611,11 @@ void RemoteDebugger::startDeploymentProcess(const QString &scriptPath, const QBy
     connect(m_deployment, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) finishDeployment();
     });
-    setRemoteStatus("正在启动本机部署脚本…");
+    if (!m_deploymentElapsed.isValid()) m_deploymentElapsed.start();
+    m_deploymentStatusBase = QStringLiteral("正在启动本机部署脚本…");
+    setRemoteStatus(m_deploymentStatusBase);
+    refreshDeploymentElapsedStatus();
+    m_deploymentStatusTimer->start();
     Diagnostics::event("remote.process_start", {{"run", m_deploymentId}, {"script", scriptPath}, {"powershell", powershell}});
     updateRemoteActions();
     // 启动器先统一输出编码，再读取脚本；路径通过进程环境传递，不拼接进 PowerShell 代码。
@@ -576,16 +637,40 @@ void RemoteDebugger::readDeploymentOutput()
         if (type == "result" && object.value("success").isBool() && object.value("message").isString()
             && !object.value("message").toString().trimmed().isEmpty()) {
             m_deploymentHasResult = true;
+            m_deploymentStatusTimer->stop();
+            m_deploymentStatusBase.clear();
             Diagnostics::event("remote.result", {{"run", m_deploymentId}, {"response", object}, {"elapsed_ms", double(m_deploymentElapsed.elapsed())}}, !object.value("success").toBool());
+            const bool ok = object.value("success").toBool();
             QString message = object.value("message").toString();
-            if (!object.value("success").toBool() && !m_lastDeploymentProgress.isEmpty())
+            if (!ok && !m_lastDeploymentProgress.isEmpty())
                 message += QStringLiteral("\n最后报告的进度：%1").arg(m_lastDeploymentProgress);
             setRemoteStatus(message);
+            if (ok || message.contains(QStringLiteral("请再次点击"))) {
+                clearTroubleshootContext();
+            } else {
+                const QJsonObject details = object.value("details").toObject();
+                const qint64 hresult = static_cast<qint64>(details.value("error_code").toDouble(0));
+                RemoteTroubleshoot::Context context;
+                context.server = details.value("server").toString().trimmed();
+                if (context.server.isEmpty()) context.server = m_deploymentServer;
+                context.phase = details.value("phase").toString().trimmed();
+                if (context.phase.isEmpty()) context.phase = m_lastDeploymentProgress;
+                context.errorCode = RemoteTroubleshoot::formatErrorCode(hresult);
+                context.rawMessage = object.value("message").toString();
+                context.id = RemoteTroubleshoot::inferId(
+                    details.value("troubleshoot_id").toString(), hresult, context.rawMessage);
+                setTroubleshootContext(context);
+            }
         } else if (type == "progress") {
             m_lastDeploymentProgress = object.value("message").toString();
             Diagnostics::event("remote.stage", {{"run", m_deploymentId}, {"response", object}, {"elapsed_ms", double(m_deploymentElapsed.elapsed())}});
-            if (m_deploymentHasResult) setRemoteStatus(m_ui->remoteStatus->text() + '\n' + object.value("message").toString());
-            else setRemoteStatus(object.value("message").toString());
+            if (m_deploymentHasResult) {
+                setRemoteStatus(m_ui->remoteStatus->text() + '\n' + object.value("message").toString());
+            } else {
+                m_deploymentStatusBase = m_lastDeploymentProgress;
+                setRemoteStatus(m_deploymentStatusBase);
+                refreshDeploymentElapsedStatus();
+            }
         }
     }
 }
@@ -598,14 +683,23 @@ void RemoteDebugger::finishDeployment()
         m_deploymentOutput.append('\n');
         readDeploymentOutput();
     }
+    m_deploymentStatusTimer->stop();
+    m_deploymentStatusBase.clear();
     m_deploymentErrors += m_deployment->readAllStandardError();
     m_deploymentErrors.truncate(8192);
     const QString detail = deploymentErrorText(m_deploymentErrors).trimmed();
     if (!m_deploymentHasResult) {
-        setRemoteStatus((m_remoteContactStarted ? QString("部署进程未返回有效结果：") : QString("本机部署进程未返回有效结果："))
+        const QString failureText = (m_remoteContactStarted ? QString("部署进程未返回有效结果：") : QString("本机部署进程未返回有效结果："))
             + (detail.isEmpty() ? m_deployment->errorString() : detail)
             + (m_remoteContactStarted ? "\n已进入远程连接阶段，执行状态未知，请检查主机状态后再操作。" : "\n未进入远程连接阶段。")
-            + (m_lastDeploymentProgress.isEmpty() ? QString() : QStringLiteral("\n最后报告的进度：%1").arg(m_lastDeploymentProgress)));
+            + (m_lastDeploymentProgress.isEmpty() ? QString() : QStringLiteral("\n最后报告的进度：%1").arg(m_lastDeploymentProgress));
+        setRemoteStatus(failureText);
+        RemoteTroubleshoot::Context context;
+        context.server = m_deploymentServer;
+        context.phase = m_lastDeploymentProgress;
+        context.rawMessage = failureText;
+        context.id = RemoteTroubleshoot::inferId({}, 0, failureText);
+        setTroubleshootContext(context);
     } else if (m_remoteContactStarted && (m_deployment->exitStatus() != QProcess::NormalExit || m_deployment->exitCode() != 0)) {
         setRemoteStatus(m_ui->remoteStatus->text() + "\n部署进程异常退出，临时任务或文件可能未完成清理。");
     }
@@ -626,6 +720,30 @@ void RemoteDebugger::setRemoteStatus(const QString &message)
 {
     m_ui->remoteStatus->setText(message);
     Diagnostics::event("remote.status", {{"run", m_deploymentId}, {"message", message}});
+}
+
+void RemoteDebugger::refreshDeploymentElapsedStatus()
+{
+    if (!m_deployment || m_deploymentHasResult || m_deploymentStatusBase.isEmpty()) return;
+    m_ui->remoteStatus->setText(QStringLiteral("%1（已耗时 %2）")
+        .arg(m_deploymentStatusBase, formatDeploymentElapsed(m_deploymentElapsed.elapsed())));
+}
+
+void RemoteDebugger::setTroubleshootContext(const RemoteTroubleshoot::Context &context)
+{
+    m_troubleshootContext = context;
+    m_hasTroubleshoot = true;
+    const bool show = !isDeploying() && !m_download;
+    m_ui->troubleshootButton->setVisible(show);
+    m_ui->troubleshootButton->setEnabled(show);
+}
+
+void RemoteDebugger::clearTroubleshootContext()
+{
+    m_hasTroubleshoot = false;
+    m_troubleshootContext = {};
+    m_ui->troubleshootButton->setVisible(false);
+    m_ui->troubleshootButton->setEnabled(false);
 }
 
 RemoteDebugger::~RemoteDebugger()

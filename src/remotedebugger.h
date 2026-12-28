@@ -3,6 +3,7 @@
 #include "roundedwindow.h"
 #include "appconfig.h"
 #include "processresources.h"
+#include "remotetroubleshoot.h"
 #include <QPointer>
 #include <QElapsedTimer>
 #include <QUrl>
@@ -52,8 +53,12 @@ private:
     void startDeploymentProcess(const QString &scriptPath, const QByteArray &payload, const QString &server = {});
     void readDeploymentOutput();
     void finishDeployment();
+    void syncStartupUserForCurrentHost();
     void updateRemoteActions();
     void setRemoteStatus(const QString &message);
+    void refreshDeploymentElapsedStatus();
+    void setTroubleshootContext(const RemoteTroubleshoot::Context &context);
+    void clearTroubleshootContext();
 
     std::unique_ptr<Ui::RemoteDebugger> m_ui;
     std::shared_ptr<ProcessResourceMonitor> m_resourceMonitor;
@@ -74,6 +79,11 @@ private:
     bool m_deploymentHasResult = false;
     bool m_remoteContactStarted = false;
     QString m_deploymentId;
+    QString m_deploymentServer;
+    bool m_hasTroubleshoot = false;
+    RemoteTroubleshoot::Context m_troubleshootContext;
+    QTimer *m_deploymentStatusTimer = nullptr;
+    QString m_deploymentStatusBase;
     QString m_lastDeploymentProgress;
     QElapsedTimer m_deploymentElapsed;
     QString m_downloadId;

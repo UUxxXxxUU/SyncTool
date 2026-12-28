@@ -17,6 +17,15 @@ function Set-Phase([string]$message) {
     }
 }
 
+function Get-InstallProgressMessage([string]$directory) {
+    $logs = @([System.IO.Directory]::GetFiles($directory, 'install_*.log') | Sort-Object)
+    if ($logs.Count -eq 0) { return '静默安装中（正在初始化安装程序）…' }
+    $latest = [System.IO.Path]::GetFileNameWithoutExtension($logs[$logs.Count - 1])
+    $step = $latest -replace '^install_\d+_', ''
+    if ([string]::IsNullOrWhiteSpace($step)) { $step = $latest }
+    return ('静默安装中（已记录 {0} 个组件日志，当前：{1}）…' -f $logs.Count, $step)
+}
+
 function Find-Debugger([int]$major, [string]$architecture) {
     $roots = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
     $candidates = @()
@@ -139,8 +148,22 @@ try {
             throw '远程安装包版本或产品信息不匹配。'
         }
         $log = Join-Path $PSScriptRoot 'install.log'
-        $process = Start-Process -FilePath $installer -ArgumentList ('/install /quiet /norestart /log "' + $log + '"') -Wait -PassThru -WindowStyle Hidden
+        $process = Start-Process -FilePath $installer -ArgumentList ('/install /quiet /norestart /log "' + $log + '"') -PassThru -WindowStyle Hidden
         if ($null -eq $process) { throw '安装器没有返回有效进程。' }
+        $lastInstallProgress = ''
+        while (-not $process.WaitForExit(3000)) {
+            try {
+                $installMessage = Get-InstallProgressMessage $PSScriptRoot
+                if ($installMessage -ne $lastInstallProgress) {
+                    Set-Phase $installMessage
+                    $lastInstallProgress = $installMessage
+                }
+            } catch {
+                # 仅列举组件日志文件名用于展示进度，失败不影响安装器继续执行。
+            }
+        }
+        $process.WaitForExit()
+        $script:phase = '静默安装'
         $result.installer_exit = $process.ExitCode
         $result.installer_log = $log
         if ($process.ExitCode -notin @(0, 3010)) {

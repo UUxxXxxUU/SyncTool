@@ -28,6 +28,8 @@ add_executable(RemoteReleaseSync WIN32
     src/feedbackdesk.cpp src/feedbackdesk.h
     src/remotedebugger.cpp
     src/remotedebugger.h
+    src/remotetroubleshoot.cpp
+    src/remotetroubleshoot.h
     src/networkhostdialog.cpp
     src/networkhostdialog.h
     src/remotedebugger.ui
@@ -88,6 +90,7 @@ if (SYNC_BUILD_TESTS)
         src/feedbackdialog.cpp src/feedbackdialog.h
         src/feedbackdesk.cpp src/feedbackdesk.h
         src/remotedebugger.cpp src/remotedebugger.h src/remotedebugger.ui
+        src/remotetroubleshoot.cpp src/remotetroubleshoot.h
         src/networkhostdialog.cpp src/networkhostdialog.h
         src/syncplan.cpp src/syncplan.h
         src/syncworker.cpp src/syncworker.h
