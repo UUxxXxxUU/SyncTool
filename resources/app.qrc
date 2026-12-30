@@ -17,6 +17,8 @@
         <file>vs-debug.ps1</file>
         <file>remote-launch.ps1</file>
         <file>remote-bootstrap.ps1</file>
+        <file>memmon-remote.ps1</file>
+        <file>memmon-help.html</file>
         <file>icons/app_16.png</file>
         <file>icons/app_24.png</file>
         <file>icons/app_32.png</file>

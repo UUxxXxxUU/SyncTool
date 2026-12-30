@@ -49,6 +49,7 @@ class ProcessResourceMonitor;
 class NetworkResourceMonitor;
 class SyncWorker;
 namespace Dumps { class Monitor; }
+namespace MemMon { class MemMonitorDialog; }
 class ShortcutManager;
 class RecentCopyPreview;
 class SyncCompletionToast;
@@ -150,6 +151,7 @@ private:
     void showFeatureGuide(bool interactive);
     void maybeShowFeatureGuide();
     void showRemoteDebugger();
+    void showMemMonitor(int hostRow = -1);
     void setPasswordVisible(bool visible);
     void scanNetworkHosts();
     void showHostnameHelp();
@@ -280,6 +282,8 @@ private:
     QPointer<QDialog> m_preferencesDialog;
     QTimer *m_columnWidthSaveTimer = nullptr;
     RemoteDebugger *m_remoteDebugger = nullptr;
+    QPointer<MemMon::MemMonitorDialog> m_memMonitorDialog;
+    QHash<QString, QString> m_lastNotifiedDumpByHost;
     QNetworkAccessManager *m_updateNetworkManager = nullptr;
     QPointer<QNetworkReply> m_updateReply;
     QTimer *m_updateCheckTimer = nullptr;

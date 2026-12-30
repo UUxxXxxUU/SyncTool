@@ -11,7 +11,7 @@ QMenuBar, QStatusBar, QHeaderView::section, QTableCornerButton::section, QTabBar
     color: %3;
     border-color: %4;
 }
-QMenu, QGroupBox, QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QTableView,
+QMenu, QToolTip, QGroupBox, QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QTableView,
 QTreeView, QListView, QComboBox QAbstractItemView, QTabWidget::pane, QToolButton#showPasswordButton {
     background-color: %2;
     color: %3;
@@ -20,7 +20,7 @@ QTreeView, QListView, QComboBox QAbstractItemView, QTabWidget::pane, QToolButton
     selection-color: %3;
     selection-background-color: %6;
 }
-QComboBox QLineEdit { background-color: transparent; }
+QComboBox QLineEdit, QSpinBox QLineEdit, QDoubleSpinBox QLineEdit, QDateTimeEdit QLineEdit { background-color: transparent; }
 QMenuBar::item:selected, QMenu::item:selected, QComboBox QAbstractItemView::item:selected,
 QComboBox QAbstractItemView::item:hover, QTabBar::tab:selected, QTabBar::tab:!selected:hover,
 QPushButton[themeCard="true"]:checked, QPushButton[themeCard="true"]:focus,
@@ -30,7 +30,7 @@ QToolButton#hostnameHelpButton, QWidget#vsHostSummary {
     color: %3;
     border-color: %5;
 }
-QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus,
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateTimeEdit:focus, QPlainTextEdit:focus,
 QPushButton:focus, QPushButton[themeCard="true"]:hover { border-color: %5; }
 QWidget#vsHostSummary QLineEdit, QWidget#vsHostSummary QLineEdit#vsHostName,
 QLabel#vsKeyLabel, QComboBox#vsSolution:enabled, QComboBox#vsProject:enabled,
@@ -47,11 +47,11 @@ QPushButton#downloadDebuggerButton:hover, QPushButton#vsApplyButton:hover,
 QPushButton#applyTheme:hover { border-color: %5; }
 QPushButton:disabled, QPushButton#syncButton:disabled, QPushButton#applyExclusionsButton:disabled,
 QPushButton#downloadDebuggerButton:disabled, QPushButton#vsApplyButton:disabled,
-QComboBox:disabled, QSpinBox:disabled {
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateTimeEdit:disabled {
     background-color: %7;
     color: %9;
     border-color: %4;
 }
 QSplitter#workspaceSplitter::handle { background-color: %4; border-color: %1; }
 QLineEdit#argumentsEdit, QPlainTextEdit#rulePreview { background-color: %7; }
-QComboBox::down-arrow, QSpinBox::up-arrow, QSpinBox::down-arrow { background-color: #edf2f9; }
+QComboBox::down-arrow, QSpinBox::up-arrow, QSpinBox::down-arrow, QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow { background-color: #edf2f9; }

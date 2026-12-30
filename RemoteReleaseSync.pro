@@ -11,6 +11,12 @@ SOURCES += \
     src/diagnostics.cpp \
     src/remotedebugger.cpp \
     src/remotetroubleshoot.cpp \
+    src/memmonitor.cpp \
+    src/memagentclient.cpp \
+    src/memsymbolizer.cpp \
+    src/memreportgenerator.cpp \
+    src/processpickerdialog.cpp \
+    src/memmonitordialog.cpp \
     src/networkhostdialog.cpp \
     src/main.cpp \
     src/mainwindow.cpp \
@@ -34,8 +40,16 @@ HEADERS += \
     src/appconfig.h \
     src/configmanager.h \
     src/diagnostics.h \
+    src/dumpdialog.h \
+    src/vsdebugdialog.h \
     src/remotedebugger.h \
     src/remotetroubleshoot.h \
+    src/memmonitor.h \
+    src/memagentclient.h \
+    src/memsymbolizer.h \
+    src/memreportgenerator.h \
+    src/processpickerdialog.h \
+    src/memmonitordialog.h \
     src/networkhostdialog.h \
     src/mainwindow.h \
     src/themes.h \

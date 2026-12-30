@@ -24,6 +24,12 @@ inline bool isComboBoxPopupContainer(const QObject *object)
            && std::strcmp(object->metaObject()->className(), "QComboBoxPrivateContainer") == 0;
 }
 
+inline bool isToolTipLabel(const QObject *object)
+{
+    return object && object->metaObject()
+           && std::strcmp(object->metaObject()->className(), "QTipLabel") == 0;
+}
+
 inline void configureRoundedPopup(QWidget *popup, bool isComboContainer)
 {
     if (!popup || popup->property("_syncRoundedPopupApplied").toBool()) {
@@ -66,6 +72,8 @@ protected:
                 configureRoundedPopup(menu, false);
             } else if (isComboBoxPopupContainer(watched)) {
                 configureRoundedPopup(qobject_cast<QWidget *>(watched), true);
+            } else if (isToolTipLabel(watched)) {
+                configureRoundedPopup(qobject_cast<QWidget *>(watched), false);
             }
         } else if (event && event->type() == QEvent::Wheel) {
             // 禁止未展开的 QComboBox 吃掉鼠标滚轮直接切换条目，防止鼠标划过目录/方案下拉框时误切配置触发错误同步。
@@ -98,6 +106,8 @@ inline void apply(QApplication &app)
     QApplication::setEffectEnabled(Qt::UI_AnimateMenu, false);
     QApplication::setEffectEnabled(Qt::UI_FadeMenu, false);
     QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
+    QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
+    QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
 
     if (!app.property("_syncRoundedPopupFilterInstalled").toBool()) {
         app.setProperty("_syncRoundedPopupFilterInstalled", true);

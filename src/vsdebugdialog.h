@@ -1,6 +1,7 @@
 #pragma once
 
 #include "roundedwindow.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -446,11 +447,12 @@ class VsAttachDialog final : public RoundedDialog
     friend class SyncTests;
 public:
     VsAttachDialog(QWidget *parent, const QString &host, const QString &server,
-                   const QString &local, bool quick, bool discover = true)
+                   const QString &local, bool quick, bool discover = true,
+                   bool enableMemMonByDefault = false)
         : RoundedDialog(parent), machine(server), directory(VsDebugDialog::normalize(local)), automatic(quick)
     {
-        setWindowTitle("附加到远程进程");
-        resize(730, 480);
+        setWindowTitle(enableMemMonByDefault ? "快速附加并监控内存" : "附加到远程进程");
+        resize(730, 510);
         auto *layout = new QVBoxLayout(this);
         auto *form = new QFormLayout;
         layout->addLayout(form);
@@ -477,6 +479,22 @@ public:
         status.setWordWrap(true);
         status.setTextFormat(Qt::PlainText);
         layout->addWidget(&status);
+        auto *memRow = new QHBoxLayout;
+        memMonCheck.setObjectName(QStringLiteral("vsAttachMemMonCheck"));
+        memMonCheck.setChecked(enableMemMonByDefault);
+        memMonCheck.setToolTip(QStringLiteral(
+            "勾选后，VS 远程附加成功的瞬间将自动打开内存监控窗口并直接跟踪该进程，无需再次选择主机和进程。"));
+        memMonEngine.setObjectName(QStringLiteral("vsAttachMemMonEngine"));
+        memMonEngine.addItem(QStringLiteral("精准定位（64KB 泊松无偏采样 · 推荐）"), 1);
+        memMonEngine.addItem(QStringLiteral("零侵入只读（仅曲线与内存构成 · 不注入）"), 0);
+        memMonEngine.setEnabled(memMonCheck.isChecked());
+        memMonEngine.setToolTip(QStringLiteral(
+            "默认推荐「精准定位（64KB 泊松无偏采样）」，同时覆盖小块堆与大块内存，启停时请保持目标进程处于运行态；\n"
+            "如仅观察宏观趋势或长时间断在断点上，可选「零侵入只读」。"));
+        connect(&memMonCheck, &QCheckBox::toggled, &memMonEngine, &QComboBox::setEnabled);
+        memRow->addWidget(&memMonCheck);
+        memRow->addWidget(&memMonEngine, 1);
+        layout->addLayout(memRow);
         auto *buttons = new QDialogButtonBox;
         buttons->addButton(&attach, QDialogButtonBox::AcceptRole);
         buttons->addButton(QDialogButtonBox::Cancel);
@@ -574,6 +592,12 @@ public:
             process.waitForFinished(1000);
         }
     }
+
+    QString attachedProcessName() const { return attachedName; }
+    quint32 attachedPid() const { return attachedPidValue; }
+    QString attachedProcessPath() const { return attachedPathValue; }
+    bool shouldStartMemMonitor() const { return memMonCheck.isChecked(); }
+    bool usePoissonHookForMemMonitor() const { return memMonEngine.currentData().toInt() == 1; }
 
     void reject() override
     {
@@ -680,6 +704,9 @@ private:
         }
         if (operation == "attach") {
             const auto row = table.item(table.currentRow(), 0)->data(Qt::UserRole).toJsonObject();
+            attachedName = row.value("name").toString();
+            attachedPidValue = static_cast<quint32>(row.value("number").toInt());
+            attachedPathValue = row.value("path").toString();
             request.insert("number", row.value("number"));
             request.insert("path", row.value("path"));
             request.insert("quick", automatic);
@@ -697,6 +724,8 @@ private:
     }
 
     QString machine, directory, action;
+    QString attachedName, attachedPathValue;
+    quint32 attachedPidValue = 0;
     QByteArray response;
     QString progress;
     bool initial = false, cancelled = false, validList = false;
@@ -708,6 +737,8 @@ private:
     QTableWidget table;
     QLineEdit search;
     QLabel status;
+    QCheckBox memMonCheck{"附加成功后同步开启内存泄漏监控"};
+    QComboBox memMonEngine;
     QPushButton reload{"刷新 VS"}, refresh{"刷新进程"}, attach{"附加"};
     QProcess process;
     QTimer timeout;

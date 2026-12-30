@@ -15,7 +15,8 @@ QWidget#roundedTitleBar QToolButton#roundedCloseButton:hover { background-color:
 QLabel#dumpCount { background-color: #485060; color: #f3f5fa; }
 QLabel#dumpCount[tone="history"] { background-color: #704018; color: #ffe0ac; }
 QLabel#dumpCount[tone="recent"] { background-color: #bd253a; color: white; }
-QToolButton#showPasswordButton:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+QToolButton#showPasswordButton:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
     background-color: #465367;
 }
 QLabel#resourceGraphHoverValue { color: #24354b; }

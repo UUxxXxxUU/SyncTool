@@ -482,6 +482,138 @@ Invoke-Expression $function.Extent.Text
         self.assertEqual(result['other'], 'generic_remote_error')
 
 
+    def test_memmon_remote_script_bom_and_ast(self):
+        remote_script = ROOT / 'resources' / 'memmon-remote.ps1'
+        raw = remote_script.read_bytes()
+        self.assertTrue(raw.startswith(b'\xef\xbb\xbf'), 'memmon-remote.ps1 must keep UTF-8 BOM for PowerShell 5.1')
+        with tempfile.TemporaryDirectory() as td:
+            checker = Path(td) / 'ast_check.ps1'
+            checker.write_text(
+                f"$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile('{remote_script}',[ref]$t,[ref]$e);if($e.Count){{throw $e[0].ToString()}}",
+                encoding='utf-8-sig'
+            )
+            self.run_script(checker)
+
+    def test_memmon_remote_troubleshoot_and_1219_helpers(self):
+        script = self.workspace / 'check-memmon-helpers.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/memmon-remote.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'memmon-remote.ps1 has syntax errors.' }
+foreach ($fnName in @('Resolve-TroubleshootId', 'Test-Conflict1219')) {
+    $fn = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName }, $true)
+    if ($null -eq $fn) { throw "$fnName definition is missing." }
+    Invoke-Expression $fn.Extent.Text
+}
+$cEn = $false; $cZh = $false; $cCode = $false; $cOther = $false
+try { throw (New-Object System.Exception('Multiple connections to a server or shared resource')) } catch { $cEn = Test-Conflict1219 $_ }
+try { throw (New-Object System.Exception('不允许一个用户使用一个以上用户名')) } catch { $cZh = Test-Conflict1219 $_ }
+try { throw (New-Object System.ComponentModel.Win32Exception(1219)) } catch { $cCode = Test-Conflict1219 $_ }
+try { throw (New-Object System.ComponentModel.Win32Exception(5)) } catch { $cOther = Test-Conflict1219 $_ }
+[Console]::WriteLine(([PSCustomObject]@{
+    fw50   = Resolve-TroubleshootId 50 '不支持该请求 (0x80070032)'
+    fw1722 = Resolve-TroubleshootId 1722 'RPC 服务器不可用'
+    c1219  = Resolve-TroubleshootId 1219 'Multiple connections to a server'
+    uac5   = Resolve-TroubleshootId 5 '拒绝访问'
+    cred   = Resolve-TroubleshootId 1326 '用户名或密码不正确'
+    net53  = Resolve-TroubleshootId 53 '找不到网络路径'
+    net67  = Resolve-TroubleshootId 67 '找不到网络名'
+    other  = Resolve-TroubleshootId 0 '未知原因'
+    cEn    = $cEn
+    cZh    = $cZh
+    cCode  = $cCode
+    cOther = $cOther
+} | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        self.assertEqual(result['fw50'], 'rpc_firewall_blocked')
+        self.assertEqual(result['fw1722'], 'rpc_firewall_blocked')
+        self.assertEqual(result['c1219'], 'credential_conflict_1219')
+        self.assertEqual(result['uac5'], 'access_denied_uac')
+        self.assertEqual(result['cred'], 'bad_credentials')
+        self.assertEqual(result['net53'], 'admin_share_unreachable')
+        self.assertEqual(result['net67'], 'admin_share_unreachable')
+        self.assertEqual(result['other'], 'generic_remote_error')
+        self.assertTrue(result['cEn'])
+        self.assertTrue(result['cZh'])
+        self.assertTrue(result['cCode'])
+        self.assertFalse(result['cOther'])
+
+    def test_memmon_remote_file_refresh_reader(self):
+        script = self.workspace / 'check-memmon-reader.ps1'
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$source = Get-Content -LiteralPath (Join-Path $env:SYNC_SOURCE_ROOT 'resources/memmon-remote.ps1') -Raw -Encoding UTF8
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'memmon-remote.ps1 has syntax errors.' }
+$fn = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-RemoteFileRefresh' }, $true)
+if ($null -eq $fn) { throw 'Read-RemoteFileRefresh definition is missing.' }
+Invoke-Expression $fn.Extent.Text
+$stage = $env:SYNC_QA_STAGE_DIR
+$beforeNormal = Read-RemoteFileRefresh $stage 'status.json' $false
+$beforeForced = Read-RemoteFileRefresh $stage 'status.json' $true
+[IO.File]::WriteAllText((Join-Path $stage 'status.json'), '{"state":"Running","detail":"采集中"}', (New-Object Text.UTF8Encoding($false)))
+$afterNormal = Read-RemoteFileRefresh $stage 'status.json' $false
+$afterForced = Read-RemoteFileRefresh $stage 'status.json' $true
+[Console]::WriteLine(([PSCustomObject]@{
+    beforeNormal = $beforeNormal
+    beforeForced = $beforeForced
+    afterNormal  = $afterNormal
+    afterForced  = $afterForced
+} | ConvertTo-Json -Compress))
+''', encoding='utf-8-sig')
+        stage_dir = self.workspace / 'memmon-stage-read'
+        stage_dir.mkdir()
+        old = os.environ.get('SYNC_QA_STAGE_DIR')
+        os.environ['SYNC_QA_STAGE_DIR'] = str(stage_dir)
+        try:
+            result = json.loads(self.run_script(script).decode('utf-8-sig'))
+        finally:
+            if old is None:
+                os.environ.pop('SYNC_QA_STAGE_DIR', None)
+            else:
+                os.environ['SYNC_QA_STAGE_DIR'] = old
+        self.assertIsNone(result['beforeNormal'])
+        self.assertIsNone(result['beforeForced'])
+        self.assertIn('采集中', result['afterNormal'])
+        self.assertIn('采集中', result['afterForced'])
+
+    def test_memmon_remote_rejects_invalid_requests_without_connecting(self):
+        remote_script = ROOT / 'resources' / 'memmon-remote.ps1'
+        secret = 'TopSecret_MemMon_98765'
+        cases = [
+            ('malformed-json', '{not-json'),
+            ('invalid-operation', json.dumps({'operation': 'drop_table', 'server': '127.0.0.1', 'username': 'Admin', 'password': secret})),
+            ('invalid-server', json.dumps({'operation': 'enum_processes', 'server': '../bad server', 'username': 'Admin', 'password': secret})),
+            ('missing-username', json.dumps({'operation': 'enum_processes', 'server': '127.0.0.1', 'username': '   ', 'password': secret})),
+        ]
+        for label, payload in cases:
+            with self.subTest(label=label):
+                proc = subprocess.run(
+                    [POWERSHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(remote_script)],
+                    input=payload.encode('utf-8'),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=30,
+                )
+                stdout = proc.stdout.decode('utf-8-sig', errors='replace')
+                stderr = proc.stderr.decode('utf-8-sig', errors='replace')
+                self.assertEqual(proc.returncode, 0, f'{label} failed: stderr={stderr}')
+                self.assertNotIn(secret, stdout)
+                self.assertNotIn(secret, stderr)
+                lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+                self.assertTrue(lines, f'{label} returned empty stdout')
+                parsed = json.loads(lines[-1])
+                self.assertEqual(parsed.get('type'), 'result')
+                self.assertFalse(parsed.get('success'))
+                self.assertIn('远端控制失败', parsed.get('message', ''))
+
+
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')

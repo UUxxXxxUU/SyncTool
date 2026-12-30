@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+body { font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif; color: #1F2937; font-size: 13.5px; line-height: 1.65; margin: 12px 16px; }
+h1 { font-size: 19px; color: #0F172A; border-bottom: 2px solid #2563EB; padding-bottom: 6px; }
+h2 { font-size: 15px; color: #1D4ED8; margin-top: 18px; }
+.card { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; padding: 10px 14px; margin: 8px 0; }
+code { background: #E2E8F0; padding: 1px 5px; border-radius: 3px; font-family: Consolas, monospace; font-size: 12.5px; }
+.tip { border-left: 4px solid #2563EB; background: #EFF6FF; padding: 8px 12px; border-radius: 4px; margin: 8px 0; }
+.warn { border-left: 4px solid #EA580C; background: #FFF7ED; padding: 8px 12px; border-radius: 4px; margin: 8px 0; }
+</style>
+</head>
+<body>
+<h1>内存泄漏监控使用帮助（纯 C++ 原生探针 · v1.2.0）</h1>
+<p>本模块完全基于纯 C++ 原生探针 <code>RrsMemAgent.exe</code> + <code>RrsMemHook64.dll</code>（零 .NET、零 WPR、零十几 MB 外部依赖）构建，无需 VS 远程调试器，即可在 <b>1～5 分钟</b>内实时定位 64 位 C++/Qt 等原生程序的内存与资源泄漏。</p>
+
+<h2>一、三种监控模式怎么选？</h2>
+<div class="card">
+  <b>1. 精准定位（64KB 泊松无偏采样 · 默认推荐）</b><br>
+  采用 Chrome SamplingHeapProfiler 同款泊松无偏抽样算法，同时精准覆盖小块堆（<code>new</code> / <code>malloc</code> / <code>HeapAlloc</code>）与大块 <code>VirtualAlloc</code>；11.5 小时 32 亿次高频重载实测 <b>0 丢包、极低开销、误差 &lt; 1.5%</b>，本机运行无需管理员提权，停止时自动安全还原卸载。
+</div>
+<div class="card">
+  <b>2. 精准全量（0 丢包 · 极小泄漏复现）</b><br>
+  记录每一笔内存申请与释放，适合研发在几分钟内通过重复操作精准复现极细小内存泄漏；高频长测建议使用默认 64KB 泊松无偏采样。
+</div>
+<div class="card">
+  <b>3. 零侵入只读（仅曲线与内存构成 · 不注入）</b><br>
+  完全不注入目标进程，仅采集内存/显存/句柄/GDI/USER 趋势与 Layer 1 虚拟内存大小块演进，适合 32 位软件或严禁注入的产线挂机；如 64 位 Hook 被安全软件拦截也会自动平滑降级到此模式。
+</div>
+
+<h2>二、快速上手步骤（3 步开跑）</h2>
+<ol>
+  <li><b>选择监控目标</b>：机台本机实测选「本机（当前电脑）」并可用 <code>⊕ 拖到目标窗口</code> 准星选进程；开发机远程排查可直接从主表右键机台进入「远程内存泄漏监控…」或「快速附加并监控内存」（若防火墙拦截 RPC，展开「▸ 高级设置」勾选「共享便携通道」即可通过共享目录启动）。</li>
+  <li><b>一键开始（免人工守候）</b>：默认已配好「64KB 泊松无偏精准定位 + 5 秒采样 + 满 2 分钟自动设基准」，直接点击蓝色「▶ 开始监控」即可；满 2 分钟后会自动滤除起步一次性缓存，每 3 秒自动刷新「实时泄漏函数与调用栈」页签。</li>
+  <li><b>历史报告浏览与前后对比</b>：点击右上角<b>「历史记录…」</b>可切换任意本地/共享目录，按进程、风险等级或关键词筛选，双击或回车直接打开 HTML 报告，按住 <code>Ctrl</code> 选 2 条即可一键对比更新 DLL 前后的版本、增速与模块净增变化。</li>
+  <li><b>停止并查看报告</b>：点击「■ 停止并出报告」后自动归档原始证据并生成离线可交互 HTML 报告（含悬停十字准星趋势图、Layer 1 大小块演进表、DLL 版本与 PDB 审计表、一键复制核心结论）。</li>
+</ol>
+
+<h2>三、PDB 符号优先级与同步冲突保护</h2>
+<div class="tip">
+  <b>运行机 PDB 优先（原生 DbgHelp.dll 本地解析）</b>：始终优先使用运行被测软件那台机器上的同版本 <code>.pdb</code>（远程模式下自动按 <code>GUID+Age</code> 按需拉取涉及业务模块的 <code>.pdb</code> 至本地隔离缓存，绝不直接向符号引擎传慢速 UNC），其次自定义目录，最后回退本机 Release 目录。随时可点「更换本地 PDB 重解析」在 1 秒内还原历史符号。
+</div>
+<div class="warn">
+  <b>防同步覆盖保护</b>：监控期间若向同一主机触发同步拷贝，自动同步会自动暂缓该主机（不影响其他主机）；手动同步会弹窗询问：跳过该主机 / 先归档远端旧 PDB 再同步 / 停止监控后再同步。
+</div>
+</body>
+</html>

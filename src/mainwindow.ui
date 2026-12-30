@@ -654,11 +654,13 @@
         <property name="title"><string>帮助(&amp;H)</string></property>
         <addaction name="usageTipsAction" />
         <addaction name="featureGuideAction" />
+    <addaction name="memMonitorHelpAction" />
         <addaction name="checkUpdatesAction" />
       </widget>
       <widget class="QMenu" name="toolsMenu">
         <property name="title"><string>工具(&amp;T)</string></property>
         <addaction name="remoteDebuggerAction" />
+    <addaction name="memMonitorAction" />
         <addaction name="diagnosticsAction" />
         <addaction name="separator" />
         <widget class="QMenu" name="troubleshootingMenu">
@@ -751,6 +753,8 @@
       <property name="statusTip"><string>极端排障用：逐字节读取两端文件内容并覆盖差异，仅本次生效，大目录可能耗时较长。</string></property>
     </action>
     <action name="remoteDebuggerAction"><property name="text"><string>远程调试器…</string></property></action>
+  <action name="memMonitorAction"><property name="text"><string>内存泄漏监控…</string></property></action>
+  <action name="memMonitorHelpAction"><property name="text"><string>内存泄漏监控帮助…</string></property></action>
     <action name="diagnosticsAction"><property name="text"><string>打开诊断目录</string></property></action>
     <action name="usageTipsAction">
       <property name="text">

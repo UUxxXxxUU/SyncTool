@@ -1,17 +1,25 @@
 {
-  "version": "1.1.32",
-  "notes": "反馈管理中心支持切换工单保留回复草稿，加快重复查看。",
+  "version": "1.2.0",
+  "notes": "新增纯 C++ 原生本机与远程内存泄漏监控与分析工作台（默认 64KB 泊松无偏精准定位 + 零侵入只读模式 + DbgHelp PDB），支持 VS 远程附加联动监控、历史报告筛选对比、同步拷贝冲突保护及单点排障指引。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.1.32",
-  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.18/RemoteReleaseSync-1.1.18-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.1.32/RemoteReleaseSync-1.1.32-windows-x64-patch.zip",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.0",
+  "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-setup.exe",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "反馈管理中心",
+      "title": "纯 C++ 原生本机与远程内存泄漏监控",
       "items": [
-        "切换工单时保留本次登录的回复草稿，未保存的状态选择会还原。点击「撤销修改」可清空当前草稿并还原状态。",
-        "再次打开工单先显示上次内容，后台核对最新消息。点击「刷新」可主动重新获取详情。"
+        "从「工具 → 内存泄漏监控…」或右键主机选择「远程内存泄漏监控… / 快速附加并监控内存」进入，零 .NET / WPR / TraceProcessor 外部依赖，仅靠轻量静态原生探针 RrsMemAgent.exe + RrsMemHook64.dll 即可实时定位泄漏函数与源码行号。",
+        "默认启用「精准定位（64KB 泊松无偏采样）」并支持 2 分钟自动设基准，同时精准覆盖小块堆（CRT/Heap）与大块 VirtualAlloc，本机免管理员提权、停止自动还原；另提供「精准全量（0 丢包）」与「零侵入只读（仅曲线与 Layer 1 虚拟内存演进，不注入）」，32 位进程或注入受限时自动平滑降级。",
+        "支持本机零配置直连（含高 DPI 精准准星拖窗选进程）与远端计划任务（支持自动探测、一键接管或远程停止运行中会话）/ 共享便携双通道，全平台一致采集 Private/WS/句柄/线程/GDI/USER/GPU 专用与共享显存，以及原生 DbgHelp 运行机优先 RSDS 严格匹配 PDB 解析。"
+      ]
+    },
+    {
+      "title": "可交互离线报告、历史筛选对比与同步冲突保护",
+      "items": [
+        "离线 HTML 报告内置悬停十字准星趋势图、Layer 1 大小块历史演进表、DLL 版本与 PDB 审计表、10 分钟谷值表及一键复制核心结论；历史报告弹窗支持切换任意目录、按进程/风险/关键词筛选、双击打开报告及 Ctrl 选两条前后复测对比。",
+        "监控期间同步同一主机自动提示跳过或先归档远端旧 PDB 再同步；远程部署/监控遇错时精准弹出单点排障指引。"
       ]
     }
   ]

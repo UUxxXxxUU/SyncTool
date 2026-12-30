@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(RemoteReleaseSync VERSION 1.1.32 LANGUAGES CXX)
+project(RemoteReleaseSync VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,18 @@ add_executable(RemoteReleaseSync WIN32
     src/remotedebugger.h
     src/remotetroubleshoot.cpp
     src/remotetroubleshoot.h
+    src/memmonitor.cpp
+    src/memmonitor.h
+    src/memagentclient.cpp
+    src/memagentclient.h
+    src/memsymbolizer.cpp
+    src/memsymbolizer.h
+    src/memreportgenerator.cpp
+    src/memreportgenerator.h
+    src/processpickerdialog.cpp
+    src/processpickerdialog.h
+    src/memmonitordialog.cpp
+    src/memmonitordialog.h
     src/networkhostdialog.cpp
     src/networkhostdialog.h
     src/remotedebugger.ui
@@ -74,6 +86,30 @@ if (WIN32)
     endif()
 endif()
 
+
+if (WIN32)
+    # 纯 C++17 静态无依赖原生探针（RrsMemAgent.exe + RrsMemHook64.dll），自动输出到主程序同目录
+    add_executable(RrsMemAgent
+        agent/RrsMemAgent/RrsMemAgent.cpp
+        agent/common/agent_utils.h
+    )
+    target_link_libraries(RrsMemAgent PRIVATE Kernel32 User32 Psapi Advapi32)
+    if (MSVC)
+        target_compile_options(RrsMemAgent PRIVATE /utf-8 $<$<CONFIG:Debug>:/MTd> $<$<NOT:$<CONFIG:Debug>>:/MT>)
+    endif()
+
+    add_library(RrsMemHook64 SHARED
+        agent/RrsMemHook/RrsMemHook64.cpp
+        agent/common/agent_utils.h
+    )
+    target_link_libraries(RrsMemHook64 PRIVATE Kernel32 Psapi Ole32 Advapi32)
+    if (MSVC)
+        target_compile_options(RrsMemHook64 PRIVATE /utf-8 $<$<CONFIG:Debug>:/MTd> $<$<NOT:$<CONFIG:Debug>>:/MT>)
+    endif()
+
+    add_dependencies(RemoteReleaseSync RrsMemAgent RrsMemHook64)
+endif()
+
 if (QT_VERSION_MAJOR EQUAL 6)
     qt_finalize_executable(RemoteReleaseSync)
 endif()
@@ -91,6 +127,12 @@ if (SYNC_BUILD_TESTS)
         src/feedbackdesk.cpp src/feedbackdesk.h
         src/remotedebugger.cpp src/remotedebugger.h src/remotedebugger.ui
         src/remotetroubleshoot.cpp src/remotetroubleshoot.h
+        src/memmonitor.cpp src/memmonitor.h
+        src/memagentclient.cpp src/memagentclient.h
+        src/memsymbolizer.cpp src/memsymbolizer.h
+        src/memreportgenerator.cpp src/memreportgenerator.h
+        src/processpickerdialog.cpp src/processpickerdialog.h
+        src/memmonitordialog.cpp src/memmonitordialog.h
         src/networkhostdialog.cpp src/networkhostdialog.h
         src/syncplan.cpp src/syncplan.h
         src/syncworker.cpp src/syncworker.h
@@ -110,6 +152,9 @@ if (SYNC_BUILD_TESTS)
         Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
     if (WIN32)
         target_link_libraries(SyncToolTests PRIVATE Mpr Shell32 User32 Gdi32 Ole32 Imm32 Version Wintrust Crypt32 Iphlpapi Ws2_32 Advapi32 Psapi)
+    endif()
+    if (MSVC)
+        target_compile_options(SyncToolTests PRIVATE /bigobj)
     endif()
     add_test(NAME SyncToolTests COMMAND SyncToolTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/SyncToolTests-$<CONFIG>.txt,txt"

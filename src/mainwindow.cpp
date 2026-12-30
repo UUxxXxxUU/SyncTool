@@ -7,6 +7,8 @@
 #include "downloadprogress.h"
 #include "feedbackdialog.h"
 #include "remotedebugger.h"
+#include "memmonitordialog.h"
+#include "memsymbolizer.h"
 #include "vsdebugdialog.h"
 #include "dumpdialog.h"
 #include "shortcutmanager.h"
@@ -670,7 +672,7 @@ QString typeKeyForItem(const QListWidgetItem *item)
     const QString stored = item->data(Qt::UserRole).toString().trimmed().toLower();
     if (!stored.isEmpty()) return stored;
     const QString text = item->text().trimmed().toLower();
-    if (SyncPlan::isAllTypesToken(text) || text.startsWith(QLatin1String("*（"))) {
+    if (SyncPlan::isAllTypesToken(text) || text.startsWith(QStringLiteral("*（"))) {
         return QStringLiteral("*");
     }
     QString normalized = text;
@@ -707,9 +709,21 @@ MainWindow::MainWindow(QWidget *parent, const QString &configPath, bool manageSy
     m_copyPreview = new RecentCopyPreview(this);
     m_copyPreview->watchDetails(m_hostTable);
     m_dumps = new Dumps::Monitor(this);
-    m_dumps->updated = [this](const HostEntry &host, const Dumps::Result &) {
+    m_dumps->updated = [this](const HostEntry &host, const Dumps::Result &res) {
         const int row = hostRowForId(host.id);
         if (!m_isClosing && row >= 0) updateDumpBadge(row);
+        if (!m_isClosing && !res.files.isEmpty()) {
+            const QString newest = res.files.first().path;
+            const QString prev = m_lastNotifiedDumpByHost.value(host.id);
+            m_lastNotifiedDumpByHost.insert(host.id, newest);
+            if (!prev.isEmpty() && prev != newest && m_memMonitorDialog) {
+                m_memMonitorDialog->recordExternalMarker(
+                    host.id,
+                    hostNameFromSharePath(host.sharePath),
+                    QStringLiteral("Dump"),
+                    QStringLiteral("检测到新 Dump：%1").arg(QFileInfo(newest).fileName()));
+            }
+        }
     };
     loadConfiguration();
     m_shortcuts = std::make_unique<ShortcutManager>(this);
@@ -984,6 +998,9 @@ void MainWindow::realExit()
     }
 
     m_isClosing = true;
+    if (m_memMonitorDialog && m_memMonitorDialog->isMonitoringActive()) {
+        m_memMonitorDialog->stopActiveMonitoring(QStringLiteral("主程序退出自动停止并归档"));
+    }
     if (m_resourceUsageDialog)
         m_resourceUsageDialog->close();
     m_syncCompletionToast->dismiss();
@@ -1306,6 +1323,8 @@ void MainWindow::setupUi()
     });
     connect(m_ui->saveConfigAction, &QAction::triggered, this, &MainWindow::saveConfiguration);
     connect(m_ui->remoteDebuggerAction, &QAction::triggered, this, &MainWindow::showRemoteDebugger);
+    connect(m_ui->memMonitorAction, &QAction::triggered, this, [this]() { showMemMonitor(-1); });
+    connect(m_ui->memMonitorHelpAction, &QAction::triggered, this, [this]() { MemMon::MemMonitorDialog::showHelpDialog(this); });
     connect(m_ui->diagnosticsAction, &QAction::triggered, this, [this]() {
         const QString path = Diagnostics::directory();
         if (!QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
@@ -1470,6 +1489,30 @@ void MainWindow::setupUi()
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::editingFinished, this, [this]() { onReleaseDirEditFinished(false); });
     connect(m_releaseDirEdit->lineEdit(), &QLineEdit::returnPressed, this, [this]() { onReleaseDirEditFinished(true); });
     connect(m_releaseDirEdit, QOverload<int>::of(&QComboBox::activated), this, [this]() { onReleaseDirEditFinished(true); });
+}
+
+void MainWindow::showMemMonitor(int hostRow)
+{
+    if (m_isClosing) return;
+    if (!m_memMonitorDialog) {
+        m_memMonitorDialog = new MemMon::MemMonitorDialog(this);
+        m_memMonitorDialog->setSyncBusyChecker([this](const QString &hostId, const QString &server) -> bool {
+            if (m_hostsCopying.isEmpty()) return false;
+            if (!hostId.isEmpty() && m_hostsCopying.contains(hostId)) return true;
+            if (server.trimmed().isEmpty()) return true;
+            for (const HostEntry &h : m_config.hosts) {
+                if (!m_hostsCopying.contains(h.id)) continue;
+                if (hostNameFromSharePath(h.sharePath).compare(server.trimmed(), Qt::CaseInsensitive) == 0)
+                    return true;
+            }
+            return false;
+        });
+    }
+    const QString releaseDir = m_releaseDirEdit ? m_releaseDirEdit->currentText().trimmed() : QString();
+    m_memMonitorDialog->setHosts(m_config.hosts, releaseDir, hostRow);
+    m_memMonitorDialog->show();
+    m_memMonitorDialog->raise();
+    m_memMonitorDialog->activateWindow();
 }
 
 void MainWindow::showRemoteDebugger()
@@ -4606,6 +4649,8 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
     QAction *debugAction = menu.addAction("设置 VS 远程调试…");
     QAction *attachAction = menu.addAction("附加到远程进程…");
     QAction *quickAttach = menu.addAction("快速附加");
+    QAction *quickAttachMemMon = menu.addAction("快速附加并监控内存");
+    QAction *memMonAction = menu.addAction("远程内存泄漏监控…");
     menu.addSeparator();
     auto *file = menu.addAction("复制最新 Dump 文件");
     auto *path = menu.addAction("复制最新 Dump 完整路径");
@@ -4637,11 +4682,46 @@ void MainWindow::showHostTableContextMenu(const QPoint &position)
         copyHostNameFromRow(row);
     }
 #ifdef Q_OS_WIN
-    if (selectedAction == attachAction || selectedAction == quickAttach) {
-        VsAttachDialog dialog(this, host.name, hostNameFromSharePath(host.sharePath),
-                              m_releaseDirEdit->currentText(), selectedAction == quickAttach);
-        if (dialog.exec() == QDialog::Accepted)
-            statusBar()->showMessage("已向 VS 发送远程附加请求", 4000);
+    if (selectedAction == attachAction || selectedAction == quickAttach || selectedAction == quickAttachMemMon) {
+        const bool isQuick = (selectedAction == quickAttach || selectedAction == quickAttachMemMon);
+        const bool defaultMemMon = (selectedAction == quickAttachMemMon);
+        const QString server = hostNameFromSharePath(host.sharePath);
+        VsAttachDialog dialog(this, host.name, server,
+                              m_releaseDirEdit->currentText(), isQuick, true, defaultMemMon);
+        if (dialog.exec() == QDialog::Accepted) {
+            if (dialog.shouldStartMemMonitor()) {
+                if (!m_memMonitorDialog || !m_memMonitorDialog->isMonitoringActive()) {
+                    showMemMonitor(row);
+                } else {
+                    m_memMonitorDialog->show();
+                    m_memMonitorDialog->raise();
+                    m_memMonitorDialog->activateWindow();
+                }
+                const auto eng = dialog.usePoissonHookForMemMonitor()
+                    ? MemMon::StackEngineMode::DevPrecisionHook
+                    : MemMon::StackEngineMode::None;
+                const quint64 sampleBytes = dialog.usePoissonHookForMemMonitor() ? 65536ULL : 0ULL;
+                QString memErr;
+                if (m_memMonitorDialog->startMonitoringForAttachedProcess(
+                        row, dialog.attachedProcessName(), dialog.attachedPid(),
+                        dialog.attachedProcessPath(), eng, sampleBytes, &memErr)) {
+                    statusBar()->showMessage("已向 VS 发送远程附加请求，并联动启动内存泄漏监控", 5000);
+                } else {
+                    statusBar()->showMessage(QString("VS 已附加，但联动启动内存监控失败：%1").arg(memErr), 6000);
+                }
+            } else {
+                if (m_memMonitorDialog && m_memMonitorDialog->isMonitoringActive()) {
+                    m_memMonitorDialog->recordExternalMarker(
+                        host.id, server, QStringLiteral("Debug"),
+                        QStringLiteral("VS 远程调试已附加：%1 (PID %2)")
+                            .arg(dialog.attachedProcessName()).arg(dialog.attachedPid()));
+                }
+                statusBar()->showMessage("已向 VS 发送远程附加请求", 4000);
+            }
+        }
+    }
+    if (selectedAction == memMonAction) {
+        showMemMonitor(row);
     }
     if (selectedAction == debugAction) {
         VsDebugDialog dialog(this, host.name, host.sharePath, hostNameFromSharePath(host.sharePath),
@@ -5071,6 +5151,89 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         return;
     }
 
+    if (performCopy && m_memMonitorDialog) {
+        const QVector<MemMon::ActiveMonitorInfo> activeMons = m_memMonitorDialog->activeMonitors();
+        if (!activeMons.isEmpty()) {
+            QVector<int> conflictIndices;
+            QStringList conflictLines;
+            for (int i = 0; i < tasks.size(); ++i) {
+                const QString hName = hostNameFromSharePath(tasks[i].host.sharePath);
+                const auto hits = MemMon::findSyncConflictingMonitors(activeMons, QVector<HostEntry>{tasks[i].host}, tasks[i].profile.releaseDir);
+                if (!hits.isEmpty()) {
+                    conflictIndices.append(i);
+                    QStringList procs;
+                    for (const auto &m : hits) procs.append(m.processName);
+                    conflictLines.append(QStringLiteral("• %1（%2）正在监控：%3")
+                                             .arg(hostDisplayText(tasks[i].host), hName.isEmpty() ? QStringLiteral("本机") : hName, procs.join(QStringLiteral("、"))));
+                }
+            }
+            if (!conflictIndices.isEmpty()) {
+                if (backgroundPoll) {
+                    QSet<int> skipSet;
+                    for (int idx : conflictIndices) skipSet.insert(idx);
+                    QVector<PlannedTask> filtered;
+                    for (int i = 0; i < tasks.size(); ++i) {
+                        if (!skipSet.contains(i)) filtered.append(tasks[i]);
+                    }
+                    tasks = filtered;
+                    statusBar()->showMessage(QStringLiteral("已暂缓向正在内存泄漏监控的主机自动同步（避免覆盖运行中 PDB）。"), 5000);
+                    if (tasks.isEmpty()) return;
+                } else {
+                    RoundedMessageBox box(this);
+                    box.setIcon(QMessageBox::Warning);
+                    box.setWindowTitle(QStringLiteral("检测到正在进行的内存泄漏监控"));
+                    box.setText(QStringLiteral("以下目标正在进行内存泄漏监控，直接同步会覆盖程序及 .pdb 文件，可能导致运行中程序占用冲突或后续 PDB 堆栈符号失配：\n\n%1\n\n请选择处理方式：")
+                                    .arg(conflictLines.join(QStringLiteral("\n"))));
+                    QPushButton *skipBtn = box.addButton(QStringLiteral("跳过正在监控的主机"), QMessageBox::AcceptRole);
+                    QPushButton *archiveBtn = box.addButton(QStringLiteral("先归档远端旧 PDB 再同步"), QMessageBox::ActionRole);
+                    QPushButton *stopBtn = box.addButton(QStringLiteral("停止监控后再同步"), QMessageBox::DestructiveRole);
+                    QPushButton *cancelBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+                    box.setDefaultButton(skipBtn);
+                    box.setEscapeButton(cancelBtn);
+                    box.exec();
+                    QAbstractButton *clicked = box.clickedButton();
+                    if (!clicked || clicked == cancelBtn) {
+                        return;
+                    } else if (clicked == skipBtn) {
+                        QSet<int> skipSet;
+                        for (int idx : conflictIndices) skipSet.insert(idx);
+                        QVector<PlannedTask> filtered;
+                        for (int i = 0; i < tasks.size(); ++i) {
+                            if (!skipSet.contains(i)) filtered.append(tasks[i]);
+                        }
+                        tasks = filtered;
+                        if (tasks.isEmpty()) {
+                            statusBar()->showMessage(QStringLiteral("已跳过正在进行内存泄漏监控的主机。"), 4000);
+                            return;
+                        }
+                    } else if (clicked == archiveBtn) {
+                        int totalArchived = 0;
+                        for (int idx : conflictIndices) {
+                            const HostEntry &ch = tasks[idx].host;
+                            const QString srv = hostNameFromSharePath(ch.sharePath);
+                            const int n = m_memMonitorDialog->archiveRemotePdbsForMonitor(ch.id, srv);
+                            totalArchived += n;
+                            if (n > 0) {
+                                m_memMonitorDialog->recordExternalMarker(
+                                    ch.id, srv, QStringLiteral("Sync"),
+                                    QStringLiteral("同步前已归档 %1 个远端旧 PDB").arg(n));
+                            }
+                        }
+                        statusBar()->showMessage(
+                            totalArchived > 0
+                                ? QStringLiteral("已归档 %1 个远端旧 PDB 至本机缓存，继续同步…").arg(totalArchived)
+                                : QStringLiteral("未发现需归档的新 PDB，继续同步…"),
+                            5000);
+                    } else if (clicked == stopBtn) {
+                        for (int idx : conflictIndices) {
+                            const HostEntry &ch = tasks[idx].host;
+                            m_memMonitorDialog->stopMonitoringForHost(ch.id, hostNameFromSharePath(ch.sharePath), QStringLiteral("用户选择停止监控后再同步"));
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (backgroundPoll) Diagnostics::backgroundState(m_configPath + "/eligibility", {}, {{"reason", "ready"}, {"copy", performCopy}}, {{"trigger", "background_poll"}, {"configuration", m_configPath}});
     if (feedback) m_syncCompletionToast->present("已收到手动同步请求", "正在检查文件", SyncCompletionToast::Information);
     const auto round = std::make_shared<SyncRoundFeedback>();
@@ -5188,8 +5351,16 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                 && !m_stoppingHostIds.contains(host.id) && m_syncContextRevisions.value(host.id) == revision)
                 expireElapsedHostModes(host.id);
             const bool wasCopying = m_hostsCopying.remove(host.id);
-            if (display->copied && !m_isClosing && m_syncContextRevisions.value(host.id) == revision)
+            if (display->copied && !m_isClosing && m_syncContextRevisions.value(host.id) == revision) {
                 m_dumps->scan(host, true);
+                if (m_memMonitorDialog) {
+                    m_memMonitorDialog->recordExternalMarker(
+                        host.id,
+                        hostNameFromSharePath(host.sharePath),
+                        QStringLiteral("Sync"),
+                        QStringLiteral("同步完成：%1").arg(hostDisplayText(host)));
+                }
+            }
             updateSyncProgressIndicators();
             if (wasCopying && m_config.releaseProfiles.size() > 1) {
                 refreshReleaseProfilesUi();

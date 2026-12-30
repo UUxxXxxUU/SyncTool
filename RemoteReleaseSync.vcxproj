@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Release|x64">
@@ -186,6 +186,12 @@
     <ClCompile Include="src\diagnostics.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="src\remotedebugger.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="src\remotetroubleshoot.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\memmonitor.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\memagentclient.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\memsymbolizer.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\memreportgenerator.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\processpickerdialog.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\memmonitordialog.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="src\networkhostdialog.cpp" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\mainwindow.cpp" />
@@ -219,7 +225,15 @@
     <QtMoc Include="src\networkresources.h" />
     <ClInclude Include="src\configmanager.h" />
     <ClInclude Include="src\diagnostics.h" />
+    <ClInclude Include="src\dumpdialog.h" />
+    <ClInclude Include="src\vsdebugdialog.h" />
     <QtMoc Include="src\remotedebugger.h" />
+    <ClInclude Include="src\memmonitor.h" />
+    <ClInclude Include="src\memreportgenerator.h" />
+    <QtMoc Include="src\memagentclient.h" />
+    <QtMoc Include="src\memsymbolizer.h" />
+    <QtMoc Include="src\processpickerdialog.h" />
+    <QtMoc Include="src\memmonitordialog.h" />
     <QtMoc Include="src\mainwindow.h" />
     <QtMoc Include="src\feedbackdialog.h" />
     <QtMoc Include="src\synccompletiontoast.h" />

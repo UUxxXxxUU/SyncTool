@@ -37,6 +37,12 @@
     <ClCompile Include="src\diagnostics.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\remotedebugger.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\remotetroubleshoot.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\memmonitor.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\memagentclient.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\memsymbolizer.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\memreportgenerator.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\processpickerdialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\memmonitordialog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\networkhostdialog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\main.cpp">
       <Filter>Source Files</Filter>
@@ -68,9 +74,17 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\diagnostics.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\dumpdialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\vsdebugdialog.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\shortcutmanager.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="src\remotedebugger.h"><Filter>Header Files</Filter></QtMoc>
     <ClInclude Include="src\remotetroubleshoot.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\memmonitor.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\memreportgenerator.h"><Filter>Header Files</Filter></ClInclude>
+    <QtMoc Include="src\memagentclient.h"><Filter>Header Files</Filter></QtMoc>
+    <QtMoc Include="src\memsymbolizer.h"><Filter>Header Files</QtMoc>
+    <QtMoc Include="src\processpickerdialog.h"><Filter>Header Files</QtMoc>
+    <QtMoc Include="src\memmonitordialog.h"><Filter>Header Files</QtMoc>
     <ClInclude Include="src\configmanager.h">
       <Filter>Header Files</Filter>
     </ClInclude>

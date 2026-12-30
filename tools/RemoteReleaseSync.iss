@@ -1,4 +1,4 @@
-﻿; 远程 Release 同步工具安装程序（Inno Setup 6.3 及以上）。
+; 远程 Release 同步工具安装程序（Inno Setup 6.3 及以上）。
 ; 由 tools\package-release.ps1 调用：ISCC.exe /DAppVersion=x.y.z /DSourceDir=<运行包目录> /DOutputDir=<输出目录> RemoteReleaseSync.iss
 ; 程序内更新会通过 /DIR 指定当前程序所在目录，并通过 /RELAUNCH=show|hidden 指定安装后的启动方式。
 
@@ -61,6 +61,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 ; 安装到旧版程序目录时先移除旧版程序文件，保留 sync_config.json 等用户数据。
 Type: files; Name: "{app}\{#AppExeName}"; Check: IsExistingProgramDir
 Type: files; Name: "{app}\crashpad_handler.exe"; Check: IsExistingProgramDir
+Type: files; Name: "{app}\RrsMemAgent.exe"; Check: IsExistingProgramDir
 Type: files; Name: "{app}\*.dll"; Check: IsExistingProgramDir
 Type: files; Name: "{app}\LICENSE"; Check: IsExistingProgramDir
 Type: files; Name: "{app}\README.md"; Check: IsExistingProgramDir

@@ -333,6 +333,25 @@ if ($IncludeRclone) {
     Write-Host 'Skipping bundled Rclone (on-demand download enabled; pass -IncludeRclone to bundle it).'
 }
 
+# Build and bundle zero-dependency native C++ memory leak agent & optional precision hook DLL (~550 KB total)
+$vcvarsPath = Join-Path $VisualStudioDir 'VC\Auxiliary\Build\vcvars64.bat'
+$agentSrc = Join-Path $projectRoot 'agent\RrsMemAgent\RrsMemAgent.cpp'
+$hookSrc = Join-Path $projectRoot 'agent\RrsMemHook\RrsMemHook64.cpp'
+if ((Test-Path -LiteralPath $vcvarsPath) -and (Test-Path -LiteralPath $agentSrc) -and (Test-Path -LiteralPath $hookSrc)) {
+    $agentBuildTmp = Join-Path $buildDir 'agent-obj'
+    New-Item -ItemType Directory -Path $agentBuildTmp -Force | Out-Null
+    $stagedAgent = Join-Path $stageDir 'RrsMemAgent.exe'
+    $stagedHook = Join-Path $stageDir 'RrsMemHook64.dll'
+    $hookObj = Join-Path $agentBuildTmp 'RrsMemHook64.obj'
+    $agentObj = Join-Path $agentBuildTmp 'RrsMemAgent.obj'
+    & cmd.exe /c "`"$vcvarsPath`" -vcvars_ver=$toolsetVersion >nul && cl.exe /nologo /utf-8 /EHsc /O2 /MT /std:c++17 /LD `"$hookSrc`" `"/Fo$hookObj`" `"/Fe$stagedHook`" /link Kernel32.lib Psapi.lib Ole32.lib Advapi32.lib"
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build RrsMemHook64.dll' }
+    & cmd.exe /c "`"$vcvarsPath`" -vcvars_ver=$toolsetVersion >nul && cl.exe /nologo /utf-8 /EHsc /O2 /MT /std:c++17 `"$agentSrc`" `"/Fo$agentObj`" `"/Fe$stagedAgent`" /link Kernel32.lib User32.lib Psapi.lib Advapi32.lib"
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build RrsMemAgent.exe' }
+    Assert-X64Binary $stagedAgent
+    Assert-X64Binary $stagedHook
+}
+
 $licensesDir = Join-Path $stageDir 'LICENSES'
 New-Item -ItemType Directory -Path $licensesDir | Out-Null
 if ($RuntimeNoticesDir) {
@@ -399,7 +418,7 @@ Write-Host "SHA256: $installerChecksumPath"
 $patchName = "$packageName-patch.zip"
 $patchStageDir = Join-Path $runDir 'patch-stage'
 New-Item -ItemType Directory -Path $patchStageDir -Force | Out-Null
-foreach ($patchFile in @('RemoteReleaseSync.exe', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
+foreach ($patchFile in @('RemoteReleaseSync.exe', 'RrsMemAgent.exe', 'RrsMemHook64.dll', 'LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
     $srcFile = Join-Path $stageDir $patchFile
     if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
         Copy-Item -LiteralPath $srcFile -Destination $patchStageDir
@@ -432,7 +451,7 @@ if ($Upload) {
     $notesText += "`nCommit: $commit`n"
     [System.IO.File]::WriteAllText($notesPath, $notesText, [System.Text.UTF8Encoding]::new($false))
     Write-Host "Creating draft release $tag in $repository..."
-    Invoke-Native $ghPath @('release', 'create', $tag, $zipPath, $checksumPath, $installerPath, $installerChecksumPath, '--repo', $repository,
+    Invoke-Native $ghPath @('release', 'create', $tag, $zipPath, $checksumPath, $installerPath, $installerChecksumPath, $patchZipPath, $patchChecksumPath, '--repo', $repository,
         '--target', $commit, '--title', "RemoteReleaseSync $version", '--notes-file', $notesPath, '--draft') | Out-Host
     $publishedNotes = ((Invoke-Native $ghPath @('release', 'view', $tag, '--repo', $repository, '--json', 'body')) -join "`n") | ConvertFrom-Json
     $lineBreaks = [char[]]@([char]13, [char]10)

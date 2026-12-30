@@ -54,6 +54,26 @@ $outDir = Join-Path $projectRoot "artifacts\patch-$version-$stamp"
 $stageDir = Join-Path $outDir 'stage'
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Copy-Item -LiteralPath $exePath -Destination $stageDir
+foreach ($probeName in @('RrsMemAgent.exe', 'RrsMemHook64.dll')) {
+    $probePath = Join-Path $BuildDir "Release\$probeName"
+    if (!(Test-Path -LiteralPath $probePath -PathType Leaf)) {
+        throw "Built native memory monitor binary not found: $probePath"
+    }
+    $pfs = [System.IO.File]::OpenRead($probePath)
+    try {
+        $pbr = New-Object System.IO.BinaryReader($pfs)
+        if ($pfs.Length -lt 64 -or $pbr.ReadUInt16() -ne 0x5A4D) { throw "Invalid PE binary: $probePath" }
+        $pfs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+        $pOffset = $pbr.ReadInt32()
+        $pfs.Seek($pOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
+        if ($pbr.ReadUInt32() -ne 0x00004550 -or $pbr.ReadUInt16() -ne 0x8664) {
+            throw "Expected x64 PE binary: $probePath"
+        }
+    } finally {
+        $pfs.Dispose()
+    }
+    Copy-Item -LiteralPath $probePath -Destination $stageDir
+}
 foreach ($doc in @('LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
     $p = Join-Path $projectRoot $doc
     if (Test-Path -LiteralPath $p -PathType Leaf) { Copy-Item -LiteralPath $p -Destination $stageDir }
