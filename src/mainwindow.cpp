@@ -1507,9 +1507,25 @@ void MainWindow::showMemMonitor(int hostRow)
             }
             return false;
         });
+        connect(m_memMonitorDialog, &MemMon::MemMonitorDialog::activeMonitorStateChanged, this, [this]() {
+            if (m_ui && m_ui->memMonitorAction) {
+                const bool active = m_memMonitorDialog && m_memMonitorDialog->isMonitoringActive();
+                m_ui->memMonitorAction->setText(active
+                    ? QStringLiteral("内存泄漏监控（运行中）…")
+                    : QStringLiteral("内存泄漏监控…"));
+            }
+        });
+        connect(m_memMonitorDialog, &MemMon::MemMonitorDialog::hiddenWhileRunning, this, [this]() {
+            statusBar()->showMessage(
+                QStringLiteral("内存泄漏监控仍在后台持续运行，可从「工具 → 内存泄漏监控（运行中）…」随时重新打开。"),
+                8000);
+        });
     }
     const QString releaseDir = m_releaseDirEdit ? m_releaseDirEdit->currentText().trimmed() : QString();
     m_memMonitorDialog->setHosts(m_config.hosts, releaseDir, hostRow);
+    if (m_memMonitorDialog->isMinimized()) {
+        m_memMonitorDialog->showNormal();
+    }
     m_memMonitorDialog->show();
     m_memMonitorDialog->raise();
     m_memMonitorDialog->activateWindow();

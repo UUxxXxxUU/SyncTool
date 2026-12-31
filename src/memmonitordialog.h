@@ -94,6 +94,7 @@ public:
 
 signals:
     void activeMonitorStateChanged();
+    void hiddenWhileRunning();
 
 protected:
     void showEvent(QShowEvent *event) override;

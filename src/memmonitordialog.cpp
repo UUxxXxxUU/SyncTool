@@ -1379,6 +1379,10 @@ void MemMonitorDialog::setHosts(const QVector<HostEntry> &hosts, const QString &
 {
     m_hosts = hosts;
     m_localReleaseDir = localReleaseDir;
+    // 监控进行中再次打开窗口时保持当前监控目标与界面状态完全延续，不重置下拉框与选定进程
+    if (isMonitoringActive()) {
+        return;
+    }
 
     const QSignalBlocker block(m_targetCombo);
     m_targetCombo->clear();
@@ -1662,15 +1666,15 @@ void MemMonitorDialog::showEvent(QShowEvent *event)
 
 void MemMonitorDialog::closeEvent(QCloseEvent *event)
 {
-    if (isMonitoringActive()) {
-        const auto ret = RoundedMessageBox::question(
-            this, QStringLiteral("监控进行中"),
-            QStringLiteral("当前正在进行内存泄漏监控，关闭窗口将停止监控并自动生成离线报告。\n是否确认停止并关闭？"));
-        if (ret != QMessageBox::Yes) {
-            event->ignore();
-            return;
+    // 监控或后台生成报告期间关闭窗口仅隐藏到后台继续运行，不中断采样；重新打开即可延续原状态。
+    // 如需结束监控，请点击窗口内「■ 停止并出报告」，或退出主程序时由主窗口自动安全收尾。
+    if (isMonitoringActive() || m_generatingReport) {
+        hide();
+        event->ignore();
+        if (isMonitoringActive()) {
+            emit hiddenWhileRunning();
         }
-        m_client->stopMonitoring(QStringLiteral("关闭监控窗口"));
+        return;
     }
     RoundedDialog::closeEvent(event);
 }

@@ -380,7 +380,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.2.1");
+        QApplication::setApplicationVersion("1.2.2");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -8351,6 +8351,11 @@ private slots:
             auto *interimBtn = dlg.findChild<QPushButton *>(QStringLiteral("memMonInterimReportBtn"));
             QVERIFY(interimBtn != nullptr);
             QVERIFY(!interimBtn->isVisible());
+            // 空闲态关闭窗口正常关闭（不触发 hiddenWhileRunning）
+            int hiddenSignals = 0;
+            QObject::connect(&dlg, &MemMonitorDialog::hiddenWhileRunning, [&hiddenSignals]() { ++hiddenSignals; });
+            dlg.close();
+            QCOMPARE(hiddenSignals, 0);
             const auto tables = dlg.findChildren<QTableWidget *>();
             QVERIFY(tables.size() >= 2);
             for (QTableWidget *tbl : tables) {
