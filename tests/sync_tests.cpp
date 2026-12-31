@@ -380,7 +380,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.2.2");
+        QApplication::setApplicationVersion("1.2.3");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -5483,6 +5483,73 @@ private slots:
         QTest::mouseRelease(title, Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(!main->isMaximized());
         QTRY_COMPARE(main->frameGeometry(), normal);
+#else
+        QSKIP("Requires native Windows window bounds");
+#endif
+    }
+
+    void roundedTitleBarStaysInWorkAreaAndSupportsNativeMinimize()
+    {
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires native Windows window bounds");
+        auto main = window();
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        QTest::qWait(50);
+
+        auto *title = main->findChild<QWidget *>("roundedTitleBar");
+        QVERIFY(title && title->isVisible());
+
+        // 1. 验证 Win32 原生样式具备 WS_MINIMIZEBOX | WS_SYSMENU，且未破坏无边框特性。
+        const HWND hwnd = reinterpret_cast<HWND>(main->winId());
+        QVERIFY(hwnd && IsWindow(hwnd));
+        const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        QVERIFY2((style & WS_MINIMIZEBOX) == WS_MINIMIZEBOX, "RoundedMainWindow missing WS_MINIMIZEBOX");
+        QVERIFY2((style & WS_SYSMENU) == WS_SYSMENU, "RoundedMainWindow missing WS_SYSMENU");
+        QVERIFY2((style & WS_CAPTION) != WS_CAPTION, "RoundedMainWindow must remain frameless without WS_CAPTION");
+
+        // 2. 验证窗口移出屏幕顶边时自动钳制回可用工作区，确保标题栏与最小化按钮始终可见。
+        QScreen *screen = main->windowHandle() ? main->windowHandle()->screen() : QGuiApplication::primaryScreen();
+        QVERIFY(screen);
+        const QRect avail = screen->availableGeometry();
+        int globalMinTop = avail.top();
+        for (QScreen *s : QGuiApplication::screens()) {
+            if (s && s->availableGeometry().isValid()) {
+                globalMinTop = qMin(globalMinTop, s->availableGeometry().top());
+            }
+        }
+        main->move(avail.left() + 40, globalMinTop - 80);
+        QTRY_VERIFY2(main->frameGeometry().top() >= globalMinTop,
+                     qPrintable(QString("Window top %1 escaped above min work-area top %2")
+                                    .arg(main->frameGeometry().top()).arg(globalMinTop)));
+        QVERIFY(title->isVisible() && title->height() >= 32);
+
+        // 3. 验证最大化状态下即使未按左键划过窗口，也不会把最大化窗口拖偏或隐藏标题栏。
+        main->showMaximized();
+        QTRY_VERIFY(main->isMaximized());
+        QTest::qWait(50);
+        const QRect maxGeo = main->frameGeometry();
+        QMouseEvent strayMove(QEvent::MouseMove, QPointF(100, 100),
+                              QPointF(avail.left() + 100, avail.top() + 5),
+                              Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(main.get(), &strayMove);
+        QTest::qWait(30);
+        QVERIFY(main->isMaximized());
+        QCOMPARE(main->frameGeometry().top(), maxGeo.top());
+        QVERIFY(title->isVisible() && title->geometry().top() == 0);
+
+        // 4. 验证标题栏最小化按钮可正常最小化并恢复。
+        QToolButton *minimizeBtn = nullptr;
+        for (auto *button : title->findChildren<QToolButton *>()) {
+            if (button->accessibleName() == QStringLiteral("最小化")) minimizeBtn = button;
+        }
+        QVERIFY(minimizeBtn);
+        QTest::mouseClick(minimizeBtn, Qt::LeftButton);
+        QTRY_VERIFY(main->isMinimized());
+        main->showNormal();
+        QTRY_VERIFY(!main->isMinimized());
+        QVERIFY(title->isVisible());
+        QVERIFY(main->frameGeometry().top() >= globalMinTop);
 #else
         QSKIP("Requires native Windows window bounds");
 #endif

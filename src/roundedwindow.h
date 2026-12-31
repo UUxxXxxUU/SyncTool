@@ -4,10 +4,12 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QMoveEvent>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QPainter>
@@ -83,6 +85,14 @@ protected:
             return Base::nativeEvent(eventType, message, result);
         }
         const auto *msg = static_cast<const MSG *>(message);
+        if (msg->message == WM_DISPLAYCHANGE) {
+            QTimer::singleShot(0, this, [this]() {
+                if (!this->isVisible() || this->isMinimized()) return;
+                if (this->isMaximized()) scheduleWindowBounds();
+                else clampTitleBarIntoWorkArea();
+            });
+            return Base::nativeEvent(eventType, message, result);
+        }
         if (msg->message != WM_GETMINMAXINFO || !msg->hwnd || !msg->lParam) {
             return Base::nativeEvent(eventType, message, result);
         }
@@ -122,13 +132,44 @@ protected:
     }
 #endif
 
+    bool event(QEvent *event) override
+    {
+        const bool handled = T::event(event);
+#ifdef Q_OS_WIN
+        if (event && event->type() == QEvent::WinIdChange) {
+            ensureNativeWindowStyles();
+        }
+#endif
+        return handled;
+    }
+
     void showEvent(QShowEvent *event) override
     {
         updateFrame();
         T::showEvent(event);
 #ifdef Q_OS_WIN
+        ensureNativeWindowStyles();
         scheduleWindowBounds();
 #endif
+        clampTitleBarIntoWorkArea();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        resetDragAndResizeState();
+        T::hideEvent(event);
+    }
+
+    void moveEvent(QMoveEvent *event) override
+    {
+        T::moveEvent(event);
+        if (this->isMaximized()) {
+#ifdef Q_OS_WIN
+            scheduleWindowBounds();
+#endif
+        } else {
+            clampTitleBarIntoWorkArea();
+        }
     }
 
     void resizeEvent(QResizeEvent *event) override
@@ -143,15 +184,21 @@ protected:
     void changeEvent(QEvent *event) override
     {
         T::changeEvent(event);
-        if (event->type() == QEvent::WindowStateChange) this->m_Direction = Base::Direction::NONE;
+        if (event->type() == QEvent::WindowStateChange
+            || (event->type() == QEvent::ActivationChange && !this->isActiveWindow())) {
+            resetDragAndResizeState();
+        }
         if (event->type() == QEvent::WindowStateChange || event->type() == QEvent::WindowTitleChange
             || event->type() == QEvent::WindowIconChange || event->type() == QEvent::FontChange
-            || event->type() == QEvent::PaletteChange) {
+            || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
             updateFrame();
         }
 #ifdef Q_OS_WIN
         if (event->type() == QEvent::WindowStateChange) scheduleWindowBounds();
 #endif
+        if (event->type() == QEvent::WindowStateChange && !this->isMinimized() && !this->isMaximized()) {
+            clampTitleBarIntoWorkArea();
+        }
     }
 
     void paintEvent(QPaintEvent *event) override
@@ -174,28 +221,203 @@ protected:
     {
         const bool mouseEvent = event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress
             || event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick;
+        if (event->type() == QEvent::MouseMove && this->m_bLeftPressed) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (!mouse->buttons().testFlag(Qt::LeftButton)) {
+                resetDragAndResizeState();
+            }
+        }
         if (target == m_titleBar && mouseEvent) {
             if (event->type() == QEvent::MouseMove && this->isMaximized() && this->m_bLeftPressed) {
                 const auto *mouse = static_cast<QMouseEvent *>(event);
                 const qreal fraction = qBound(0.0, qreal(mouse->pos().x()) / qMax(1, m_titleBar->width()), 1.0);
+                QRect restored;
+#ifdef Q_OS_WIN
+                if (m_normalGeometryBeforeCorrection.isValid()) {
+                    restored = m_normalGeometryBeforeCorrection;
+                    m_normalGeometryBeforeCorrection = QRect();
+                }
+#endif
+                if (!restored.isValid()) restored = this->normalGeometry();
                 this->showNormal();
-                this->m_DragPos = QPoint(qRound(this->width() * fraction), m_titleBar->height() / 2);
+                if (restored.isValid()) {
+                    this->resize(restored.size());
+                }
+                const int dragWidth = restored.isValid() ? restored.width() : this->width();
+                this->m_DragPos = QPoint(qRound(dragWidth * fraction), qMax(8, m_titleBar->height() / 2));
             }
             Base::eventFilter(target, event);
+            if (event->type() == QEvent::MouseMove && this->m_bLeftPressed) {
+                clampTitleBarIntoWorkArea();
+            }
             // Consume title-bar events here so they are not processed again by the parent.
             return true;
         }
-        if (target == this && event->type() == QEvent::MouseMove && this->isMaximized()
-            && !this->m_bLeftPressed) {
-            this->m_Direction = Base::Direction::NONE;
-            this->unsetCursor();
+        if (target == this && mouseEvent && this->isMaximized()) {
+            if (event->type() == QEvent::MouseButtonRelease) {
+                resetDragAndResizeState();
+            } else if (event->type() == QEvent::MouseMove) {
+                this->m_Direction = Base::Direction::NONE;
+                this->unsetCursor();
+            }
             return T::eventFilter(target, event);
         }
-        return Base::eventFilter(target, event);
+        const bool handled = Base::eventFilter(target, event);
+        if (event->type() == QEvent::MouseMove && this->m_bLeftPressed) {
+            clampTitleBarIntoWorkArea();
+        }
+        return handled;
     }
 
 private:
+    void resetDragAndResizeState()
+    {
+        this->m_bLeftPressed = false;
+        this->m_bCurUseSystemMove = false;
+        if (this->m_Direction != Base::Direction::NONE) {
+            this->m_Direction = Base::Direction::NONE;
+            this->releaseMouse();
+            this->unsetCursor();
+        }
+    }
+
+    QScreen *screenForRect(const QRect &rect) const
+    {
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (screens.isEmpty()) return nullptr;
+        QScreen *best = nullptr;
+        qint64 bestArea = -1;
+        for (QScreen *screen : screens) {
+            if (!screen) continue;
+            const QRect inter = rect.intersected(screen->availableGeometry());
+            if (!inter.isEmpty()) {
+                const qint64 area = qint64(inter.width()) * inter.height();
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = screen;
+                }
+            }
+        }
+        if (best) return best;
+        if (QWindow *handle = this->windowHandle()) {
+            if (handle->screen()) return handle->screen();
+        }
+        if (QScreen *atCenter = QGuiApplication::screenAt(rect.center())) return atCenter;
+        return QGuiApplication::primaryScreen();
+    }
+
+    QPoint clampedTopLeftForTitleBar(const QRect &frameRect) const
+    {
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        QScreen *primary = screenForRect(frameRect);
+        if (!primary) return frameRect.topLeft();
+
+        const int border = this->isMaximized() || this->isFullScreen() ? 0 : 6;
+        const int titleHeight = (m_titleBar && m_titleBar->height() > 0)
+            ? m_titleBar->height()
+            : qMax(32, this->fontMetrics().height() + 12);
+        const int minVisibleWidth = qMin(qMax(1, frameRect.width()), 120);
+        const QRect titleRect(frameRect.left() + border,
+                              frameRect.top() + border,
+                              qMax(1, frameRect.width() - border * 2),
+                              titleHeight);
+
+        bool topCovered = false;
+        bool bottomOk = false;
+        bool horizCovered = false;
+        for (QScreen *screen : screens) {
+            if (!screen) continue;
+            const QRect avail = screen->availableGeometry();
+            if (!avail.isValid()) continue;
+            const int overlapLeft = qMax(titleRect.left(), avail.left());
+            const int overlapRight = qMin(titleRect.right(), avail.right());
+            const int horizOverlap = overlapRight - overlapLeft + 1;
+            if (horizOverlap >= qMin(minVisibleWidth, titleRect.width())) {
+                horizCovered = true;
+                if (frameRect.top() >= avail.top() && frameRect.top() <= avail.bottom()) {
+                    topCovered = true;
+                }
+                if (titleRect.top() <= avail.bottom() - qMin(titleHeight, 24) && titleRect.bottom() >= avail.top()) {
+                    bottomOk = true;
+                }
+            }
+        }
+
+        if (topCovered && bottomOk && horizCovered) {
+            return frameRect.topLeft();
+        }
+
+        const QRect avail = primary->availableGeometry();
+        if (!avail.isValid()) return frameRect.topLeft();
+
+        int x = frameRect.left();
+        int y = frameRect.top();
+        if (!topCovered || !bottomOk) {
+            const int minTop = avail.top();
+            const int maxTop = qMax(minTop, avail.bottom() - titleHeight - border + 1);
+            y = qBound(minTop, y, maxTop);
+        }
+        if (!horizCovered) {
+            const int minLeft = avail.left() - frameRect.width() + minVisibleWidth;
+            const int maxLeft = avail.right() - minVisibleWidth + 1;
+            x = qBound(minLeft, x, qMax(minLeft, maxLeft));
+        }
+        return QPoint(x, y);
+    }
+
+    void clampTitleBarIntoWorkArea()
+    {
+        if (m_clampingBounds || !this->isWindow() || !this->isVisible()
+            || this->isMinimized() || this->isMaximized() || this->isFullScreen()) {
+            return;
+        }
+        const QRect cur = this->frameGeometry();
+        if (!cur.isValid()) return;
+        const QPoint clamped = clampedTopLeftForTitleBar(cur);
+        if (clamped == cur.topLeft()) return;
+        m_clampingBounds = true;
+        this->move(clamped);
+        m_clampingBounds = false;
+    }
+
 #ifdef Q_OS_WIN
+    void ensureNativeWindowStyles()
+    {
+        if (!this->isWindow() || !this->testAttribute(Qt::WA_WState_Created)
+            || !this->windowFlags().testFlag(Qt::WindowMinimizeButtonHint)) {
+            return;
+        }
+        const HWND hwnd = reinterpret_cast<HWND>(this->effectiveWinId());
+        if (!hwnd || !IsWindow(hwnd)) return;
+        const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        // 仅补充最小化与系统菜单样式位（不添加 WS_CAPTION / WS_THICKFRAME），
+        // 在保持透明圆角无边框外观的同时恢复任务栏图标点击与 Win+Down 最小化能力。
+        const LONG_PTR wanted = WS_MINIMIZEBOX | WS_SYSMENU;
+        if ((style & wanted) == wanted) return;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | wanted);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    QScreen *screenForMonitor(const MONITORINFO &info, QWindow *handle) const
+    {
+        QScreen *fallback = handle ? handle->screen() : nullptr;
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (screens.size() <= 1) return fallback ? fallback : QGuiApplication::primaryScreen();
+        const QPoint nativeCenter((info.rcWork.left + info.rcWork.right) / 2,
+                                  (info.rcWork.top + info.rcWork.bottom) / 2);
+        for (QScreen *screen : screens) {
+            if (!screen) continue;
+            const qreal dpr = screen->devicePixelRatio();
+            if (!qIsFinite(dpr) || dpr <= 0) continue;
+            const QRect geo = screen->geometry();
+            const QRect phys(qRound(geo.left() * dpr), qRound(geo.top() * dpr),
+                             qRound(geo.width() * dpr), qRound(geo.height() * dpr));
+            if (phys.contains(nativeCenter)) return screen;
+        }
+        return fallback ? fallback : QGuiApplication::primaryScreen();
+    }
+
     void scheduleWindowBounds()
     {
         if (m_boundsCorrectionPending || this->isMinimized() || this->isFullScreen()
@@ -210,6 +432,7 @@ private:
                     const QRect normal = m_normalGeometryBeforeCorrection;
                     m_normalGeometryBeforeCorrection = QRect();
                     this->setGeometry(normal);
+                    clampTitleBarIntoWorkArea();
                 }
             }
             m_boundsCorrectionPending = false;
@@ -242,17 +465,22 @@ private:
         const RECT wanted = {left, top, left + limits.ptMaxSize.x, top + limits.ptMaxSize.y};
         if (EqualRect(&bounds, &wanted)) return;
         QWindow *handle = this->windowHandle();
-        if (!handle || !handle->screen()) return;
-        const qreal scale = this->devicePixelRatioF();
+        QScreen *screen = screenForMonitor(info, handle);
+        if (!handle || !screen) return;
+        const qreal scale = screen->devicePixelRatio() > 0 ? screen->devicePixelRatio() : this->devicePixelRatioF();
         const QPoint offset(qRound(limits.ptMaxPosition.x / scale), qRound(limits.ptMaxPosition.y / scale));
         const QSize size(qRound(limits.ptMaxSize.x / scale), qRound(limits.ptMaxSize.y / scale));
         // QWindow geometry changes can overwrite Qt's restore geometry while maximized.
         if (!m_normalGeometryBeforeCorrection.isValid()) {
-            m_normalGeometryBeforeCorrection = this->normalGeometry();
-            if (!m_normalGeometryBeforeCorrection.isValid()) m_normalGeometryBeforeCorrection = this->geometry();
+            QRect candidate = this->normalGeometry();
+            if (!candidate.isValid()) candidate = this->geometry();
+            if (candidate.isValid()) {
+                candidate.moveTopLeft(clampedTopLeftForTitleBar(candidate));
+                m_normalGeometryBeforeCorrection = candidate;
+            }
         }
         // QWindow updates the layered backing store without clearing the widget's maximized state.
-        handle->setGeometry(QRect(handle->screen()->geometry().topLeft() + offset, size));
+        handle->setGeometry(QRect(screen->geometry().topLeft() + offset, size));
     }
 #endif
 
@@ -322,6 +550,7 @@ private:
     QToolButton *m_maximize = nullptr;
     QToolButton *m_close = nullptr;
     bool m_updatingFrame = false;
+    bool m_clampingBounds = false;
 #ifdef Q_OS_WIN
     bool m_boundsCorrectionPending = false;
     QRect m_normalGeometryBeforeCorrection;

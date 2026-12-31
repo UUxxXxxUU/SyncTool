@@ -850,7 +850,7 @@ MainWindow::~MainWindow()
 
 bool MainWindow::event(QEvent *event)
 {
-    const bool handled = QMainWindow::event(event);
+    const bool handled = RoundedMainWindow::event(event);
     if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide) {
         if (m_hostPasswordEdit) setPasswordVisible(false);
     }

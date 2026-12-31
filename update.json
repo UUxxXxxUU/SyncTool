@@ -1,17 +1,18 @@
 {
-  "version": "1.2.2",
-  "notes": "优化内存泄漏监控窗口关闭行为：监控进行中关闭窗口不再强制停止，直接隐藏至后台持续采集，随时重新打开即可无缝延续原状态。",
+  "version": "1.2.3",
+  "notes": "修复无边框主窗口偶发标题栏移出屏幕顶边导致无法最小化的问题，并补齐 Windows 任务栏图标点击与系统快捷键最小化支持。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.2",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.3",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.2/RemoteReleaseSync-1.2.2-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.3/RemoteReleaseSync-1.2.3-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "内存泄漏监控后台静默运行",
+      "title": "窗口最小化与标题栏防越界修复",
       "items": [
-        "监控运行中点击窗口右上角关闭按钮不再弹窗强制停止，改为直接隐藏窗口并在后台持续采集曲线、堆栈与计时；主窗口状态栏将轻提示后台运行状态，且「工具」菜单同步标注「内存泄漏监控（运行中）…」。",
-        "后台运行期间重新打开监控窗口不再重置目标主机下拉框与已选进程，立即延续当前监控界面；仅点击窗口内「■ 停止并出报告」或从托盘退出主程序时才停止探针并生成最终报告。"
+        "修复拖动标题栏或在焦点切换/最大化状态下按键状态残留时，窗口可能上移越出屏幕上边缘导致标题栏与最小化按钮不可见的问题；窗口移动、恢复及显示器变更时自动保证标题栏留在可用工作区内（兼容多屏拼接布局）。",
+        "为支持最小化的圆角无边框窗口补充原生 WS_MINIMIZEBOX 与 WS_SYSMENU 样式，恢复点击 Windows 任务栏图标、任务栏右键菜单及 Win + ↓ 快捷最小化能力，同时保持原有透明圆角无边框外观。",
+        "修复最大化状态下按住标题栏拖动还原时的异步几何回弹竞态，并改进多显示器环境下的最大化工作区匹配。"
       ]
     }
   ]
