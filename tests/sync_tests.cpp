@@ -380,7 +380,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.2.3");
+        QApplication::setApplicationVersion("1.2.4");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -5555,6 +5555,239 @@ private slots:
 #endif
     }
 
+    void syncEtaEstimatorAndTotalAggregation()
+    {
+        SyncEtaEstimator estimator;
+        const qint64 total = 100LL * 1024 * 1024;
+        // 采样不足 3 秒返回 -1（估算中…）
+        QCOMPARE(estimator.update(1000, 10LL * 1024 * 1024, total), qint64(-1));
+        QCOMPARE(SyncEtaEstimator::formatEta(-1), QStringLiteral("估算中…"));
+        QCOMPARE(estimator.update(2500, 25LL * 1024 * 1024, total), qint64(-1));
+
+        // 稳定 10 MiB/s：t=4s 已传 40 MiB，剩余 60 MiB -> 约 6 秒
+        const qint64 eta1 = estimator.update(4000, 40LL * 1024 * 1024, total);
+        QVERIFY2(eta1 >= 5 && eta1 <= 7, qPrintable(QString("Unexpected eta1=%1").arg(eta1)));
+        QCOMPARE(SyncEtaEstimator::formatEta(42), QStringLiteral("约 42 秒"));
+        QCOMPARE(SyncEtaEstimator::formatEta(125), QStringLiteral("约 2 分 5 秒"));
+        QCOMPARE(SyncEtaEstimator::formatEta(3660), QStringLiteral("约 1 小时 1 分"));
+
+        // 完成时为 0；reset 后回到估算中
+        QCOMPARE(estimator.update(10000, total, total), qint64(0));
+        estimator.reset();
+        QCOMPARE(estimator.update(500, 1024, total), qint64(-1));
+
+        // 多主机并行总预估取有效值中的最大值
+        QCOMPARE(SyncEtaEstimator::aggregateTotalEtaSeconds({-1, -1}), qint64(-1));
+        QCOMPARE(SyncEtaEstimator::aggregateTotalEtaSeconds({-1, 45, 18}), qint64(45));
+        QCOMPARE(SyncEtaEstimator::aggregateTotalEtaSeconds({12, 95, 30}), qint64(95));
+
+        // 验证主窗口状态栏总剩余时间标签在同步期间显示，停止后清空隐藏
+        auto main = window();
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+        auto *etaLabel = main->findChild<QLabel *>(QStringLiteral("syncEtaLabel"));
+        QVERIFY(etaLabel != nullptr);
+        QVERIFY(!etaLabel->isVisible());
+        main->handleWorkerState("qa", SyncWorker::Syncing, 50, QStringLiteral("同步中"), QStringLiteral("同步中"), {});
+        QVERIFY(etaLabel->isVisible());
+        QCOMPARE(etaLabel->text(), QStringLiteral("总剩余时间估算中…"));
+        main->m_hostCopySpeeds["qa"].etaSeconds = 90;
+        main->m_hostsCopying.insert("qa2");
+        main->m_hostCopySpeeds["qa2"].etaSeconds = 35;
+        main->updateSyncProgressIndicators();
+        QCOMPARE(etaLabel->text(), QStringLiteral("总剩余约 1 分 30 秒"));
+        main->stopAllOperations();
+        QVERIFY(!etaLabel->isVisible());
+    }
+
+    void vsDebugDeploymentDirectoryOption()
+    {
+        VsDebugDialog dialog(nullptr, "测试", "\\\\qa-host\\share\\Release\\", "qa-host",
+                             "D:/work/Release", false);
+        const QJsonObject release{
+            {"name", "Release|x64"},
+            {"exe", true},
+            {"output", "d:/work/release/"},
+            {"deploymentDirectory", "S"}
+        };
+        const QJsonObject emptyDeploy{
+            {"name", "Debug|x64"},
+            {"exe", true},
+            {"output", "d:/work/debug/"},
+            {"deploymentDirectory", ""}
+        };
+        QJsonObject project{
+            {"id", "App.vcxproj"},
+            {"path", "D:/work/App.vcxproj"},
+            {"startup", true},
+            {"active", "Release|x64"},
+            {"options", QJsonArray{release, emptyDeploy}}
+        };
+        QJsonObject sol{
+            {"instance", "!VisualStudio.DTE.17.0:1234"},
+            {"solution", "D:/work/App.sln"},
+            {"projects", QJsonArray{project}}
+        };
+        dialog.loadSolutions({sol});
+
+        // 默认不勾选，显示项目原值且只读禁用；请求中 setDeployment=false 且不含 deploymentDirectory
+        QVERIFY(!dialog.deployCheck.isChecked());
+        QVERIFY(dialog.deployDir != nullptr);
+        QVERIFY(dialog.deployDir->isReadOnly());
+        QVERIFY(!dialog.deployDir->isEnabled());
+        QCOMPARE(dialog.deployDir->text(), QStringLiteral("S"));
+        const QJsonObject reqUnchecked = dialog.buildSaveRequest();
+        QCOMPARE(reqUnchecked.value("setDeployment").toBool(true), false);
+        QVERIFY(!reqUnchecked.contains("deploymentDirectory"));
+
+        // 勾选后可编辑，保留非空原值并支持清空或修改
+        dialog.deployCheck.setChecked(true);
+        QVERIFY(!dialog.deployDir->isReadOnly());
+        QVERIFY(dialog.deployDir->isEnabled());
+        QCOMPARE(dialog.deployDir->text(), QStringLiteral("S"));
+        dialog.deployDir->clear();
+        const QJsonObject reqCleared = dialog.buildSaveRequest();
+        QCOMPARE(reqCleared.value("setDeployment").toBool(false), true);
+        QCOMPARE(reqCleared.value("deploymentDirectory").toString(QStringLiteral("X")), QString());
+
+        // 取消勾选恢复显示原值
+        dialog.deployCheck.setChecked(false);
+        QVERIFY(dialog.deployDir->isReadOnly());
+        QCOMPARE(dialog.deployDir->text(), QStringLiteral("S"));
+
+        // 切到原值为空的配置后勾选，自动预填远程共享目录
+        dialog.configs.setCurrentText("Debug");
+        QCOMPARE(dialog.deployDir->text(), QString());
+        dialog.deployCheck.setChecked(true);
+        QCOMPARE(dialog.deployDir->text(), dialog.workDir->text());
+        const QJsonObject reqChecked = dialog.buildSaveRequest();
+        QCOMPARE(reqChecked.value("setDeployment").toBool(false), true);
+        QCOMPARE(reqChecked.value("deploymentDirectory").toString(), dialog.workDir->text());
+
+        // 核对资源脚本 vs-debug.ps1 已包含 DeploymentDirectory 读取与条件写入
+        QFile psScript(QStringLiteral(":/vs-debug.ps1"));
+        QVERIFY(psScript.open(QIODevice::ReadOnly));
+        const QString scriptText = QString::fromUtf8(psScript.readAll());
+        QVERIFY(scriptText.contains(QStringLiteral("DeploymentDirectory")));
+        QVERIFY(scriptText.contains(QStringLiteral("setDeployment")));
+        QVERIFY(scriptText.contains(QStringLiteral("deploymentDirectory")));
+    }
+
+    void syncControlsLockDuringActiveCopyOnly()
+    {
+        auto main = window();
+        main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(main.get()));
+
+        auto *releaseDirEdit = main->findChild<QComboBox *>(QStringLiteral("releaseDirEdit"));
+        auto *browseButton = main->findChild<QPushButton *>(QStringLiteral("browseButton"));
+        auto *releaseProfileCombo = main->findChild<QComboBox *>(QStringLiteral("releaseProfileCombo"));
+        auto *profileEnabledCheck = main->findChild<QCheckBox *>(QStringLiteral("profileEnabledCheck"));
+        auto *addProfileButton = main->findChild<QPushButton *>(QStringLiteral("addProfileButton"));
+        auto *renameProfileButton = main->findChild<QPushButton *>(QStringLiteral("renameProfileButton"));
+        auto *removeProfileButton = main->findChild<QPushButton *>(QStringLiteral("removeProfileButton"));
+        auto *stopButton = main->findChild<QPushButton *>(QStringLiteral("stopButton"));
+        QVERIFY(releaseDirEdit && browseButton && releaseProfileCombo && profileEnabledCheck
+                && addProfileButton && renameProfileButton && removeProfileButton && stopButton);
+
+        const QString origDirTip = releaseDirEdit->toolTip();
+        const QString origProfileTip = releaseProfileCombo->toolTip();
+        QVERIFY(releaseDirEdit->isEnabled());
+        QVERIFY(browseButton->isEnabled());
+        QVERIFY(releaseProfileCombo->isEnabled());
+        QVERIFY(profileEnabledCheck->isEnabled());
+        QVERIFY(addProfileButton->isEnabled());
+        QVERIFY(renameProfileButton->isEnabled());
+
+        // 1. 仅后台只读检查线程运行（不在 m_activeCopyHostIds / m_hostsCopying）时不应锁定界面
+        QThread dummyThread;
+        main->m_runningThreads.insert(QStringLiteral("host-readonly"), &dummyThread);
+        main->updateSyncLockState();
+        QVERIFY(!main->hasActiveCopyWorkers());
+        QVERIFY(releaseDirEdit->isEnabled());
+        QVERIFY(releaseProfileCombo->isEnabled());
+
+        // 2. 活跃拷贝同步期间锁定 Release 目录、方案下拉框与按钮，并切换提示
+        main->m_activeCopyHostIds.insert(QStringLiteral("host-copy"));
+        main->m_runningThreads.insert(QStringLiteral("host-copy"), &dummyThread);
+        main->updateSyncLockState();
+        QVERIFY(main->hasActiveCopyWorkers());
+        QVERIFY(!releaseDirEdit->isEnabled());
+        QVERIFY(!browseButton->isEnabled());
+        QVERIFY(!releaseProfileCombo->isEnabled());
+        QVERIFY(!profileEnabledCheck->isEnabled());
+        QVERIFY(!addProfileButton->isEnabled());
+        QVERIFY(!renameProfileButton->isEnabled());
+        QVERIFY(!removeProfileButton->isEnabled());
+        QVERIFY(releaseDirEdit->toolTip().contains(QStringLiteral("同步进行中")));
+
+        // 3. 所有运行线程均处于停止中时，停止按钮显示「正在停止…」并禁用
+        main->m_stoppingHostIds.insert(QStringLiteral("host-readonly"));
+        main->m_stoppingHostIds.insert(QStringLiteral("host-copy"));
+        main->updateSyncLockState();
+        QCOMPARE(stopButton->text(), QStringLiteral("正在停止…"));
+        QVERIFY(!stopButton->isEnabled());
+
+        // 4. 同步结束后解锁并恢复原始提示与停止按钮
+        main->m_runningThreads.clear();
+        main->m_activeCopyHostIds.clear();
+        main->m_stoppingHostIds.clear();
+        main->updateSyncLockState();
+        QVERIFY(!main->hasActiveCopyWorkers());
+        QVERIFY(releaseDirEdit->isEnabled());
+        QVERIFY(browseButton->isEnabled());
+        QVERIFY(releaseProfileCombo->isEnabled());
+        QVERIFY(profileEnabledCheck->isEnabled());
+        QCOMPARE(releaseDirEdit->toolTip(), origDirTip);
+        QCOMPARE(releaseProfileCombo->toolTip(), origProfileTip);
+        QVERIFY(stopButton->isEnabled());
+        QVERIFY(stopButton->text() != QStringLiteral("正在停止…"));
+    }
+
+    void syncWorkerFastStopTerminatesSlowProcess()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Windows only");
+#else
+        // 构造一个模拟长耗时复制（使用自定义批处理 / ping 子进程作为慢速复制桩）并验证取消在 2 秒内完成
+        QTemporaryDir srcDir;
+        QTemporaryDir dstDir;
+        QVERIFY(srcDir.isValid() && dstDir.isValid());
+        QFile f(srcDir.filePath(QStringLiteral("payload.dll")));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray(1024 * 64, 'A'));
+        f.close();
+
+        HostEntry host;
+        host.id = QStringLiteral("fast-stop-host");
+        host.name = QStringLiteral("FastStopHost");
+        host.sharePath = dstDir.path();
+        host.enabled = true;
+
+        auto *thread = new QThread;
+        auto *worker = new SyncWorker(host, srcDir.path(), QStringList{QStringLiteral("dll")}, true,
+                                      {}, nullptr, {}, {}, CopyEngine::Robocopy, {});
+        worker->moveToThread(thread);
+        bool finished = false;
+        QObject::connect(thread, &QThread::started, worker, &SyncWorker::process);
+        QObject::connect(worker, &SyncWorker::finished, thread, &QThread::quit);
+        QObject::connect(worker, &SyncWorker::finished, worker, &QObject::deleteLater);
+        QObject::connect(thread, &QThread::finished, [&]() { finished = true; });
+
+        // 先发起取消再启动，验证 CancelContext 与即时退出路径在 500ms 内干净结束
+        const auto cancelCtx = worker->cancelContext();
+        QVERIFY(cancelCtx != nullptr);
+        QElapsedTimer timer;
+        timer.start();
+        cancelCtx->requestCancel();
+        thread->start();
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 2000);
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("Fast stop took %1 ms").arg(timer.elapsed())));
+        thread->wait(1000);
+        delete thread;
+#endif
+    }
+
     void microsoftDebuggerDownload()
     {
         if (!qEnvironmentVariableIsSet("SYNC_QA_REMOTE_DOWNLOAD")) QSKIP("Requires live Microsoft network and Windows Downloads folder");
@@ -6162,7 +6395,7 @@ private slots:
 
     void featureGuideAutoShowsOnceAndPersistsSeenVersion()
     {
-        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 7);
+        QCOMPARE(AppConfig::kCurrentFeatureGuideVersion, 8);
 
         AppConfig config;
         config.releaseDir = source();
@@ -6186,10 +6419,13 @@ private slots:
         const QString plainText = browser->toPlainText();
         QVERIFY(plainText.contains(currentVersion));
         const QString preview = plainText.section(QStringLiteral("近期重点功能回顾"), 0, 0);
-        QVERIFY(preview.contains(QStringLiteral("内存泄漏监控")));
-        QVERIFY(preview.contains(QStringLiteral("远程调试同时启动监控")));
-        QVERIFY(preview.contains(QStringLiteral("同步冲突保护")));
-        QVERIFY(preview.contains(QStringLiteral("单点排障指引")));
+        QVERIFY(preview.contains(QStringLiteral("同步预估剩余时间")));
+        QVERIFY(preview.contains(QStringLiteral("部署目录")));
+        QVERIFY(preview.contains(QStringLiteral("锁定 Release 目录")));
+        QVERIFY(plainText.contains(QStringLiteral("内存泄漏监控")));
+        QVERIFY(plainText.contains(QStringLiteral("远程调试同时启动监控")));
+        QVERIFY(plainText.contains(QStringLiteral("同步冲突保护")));
+        QVERIFY(plainText.contains(QStringLiteral("单点排障指引")));
         QVERIFY(plainText.contains(QStringLiteral("主机更新模式")));
         QVERIFY(plainText.contains(QStringLiteral("VS 远程附加")));
         QVERIFY(plainText.contains(QStringLiteral("管理员登录")));

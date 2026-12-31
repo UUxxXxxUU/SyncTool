@@ -99,6 +99,38 @@ public:
         connection.addItem("不带身份验证的远程访问", "RemoteWithoutAuthentication");
         connection.addItem("带 Windows 身份验证的远程访问", "RemoteWithAuthentication");
         params->addRow("连接", &connection);
+        auto *deployRow = new QWidget;
+        auto *deployLayout = new QHBoxLayout(deployRow);
+        deployLayout->setContentsMargins(0, 0, 0, 0);
+        deployLayout->setSpacing(8);
+        deployCheck.setObjectName("vsDeployCheck");
+        deployCheck.setChecked(false);
+        const QString deployTip = QStringLiteral(
+            "勾选后会改写 VS 项目的「部署目录」，VS 启动调试时会把生成文件复制到该目录，可能与同步工具的拷贝重复；"
+            "不勾选则保留项目原有设置（勾选后留空可清空误填的原值）。");
+        deployCheck.setToolTip(deployTip);
+        deployDir = new QLineEdit;
+        deployDir->setObjectName("vsDeployDir");
+        deployDir->setPlaceholderText(QStringLiteral("（项目未设置）"));
+        deployDir->setReadOnly(true);
+        deployDir->setEnabled(false);
+        deployDir->setToolTip(deployTip);
+        deployLayout->addWidget(&deployCheck);
+        deployLayout->addWidget(deployDir, 1);
+        params->addRow("部署目录", deployRow);
+        connect(&deployCheck, &QCheckBox::toggled, this, [this](bool checked) {
+            deployDir->setReadOnly(!checked);
+            deployDir->setEnabled(!busyState && checked);
+            if (checked) {
+                if (deployDir->text().trimmed().isEmpty()) {
+                    deployDir->setText(workDir->text());
+                }
+                deployDir->setFocus();
+                deployDir->selectAll();
+            } else {
+                deployDir->setText(originalDeployDir);
+            }
+        });
         detailsToggle.setCheckable(true);
         content->addWidget(&detailsToggle, 0, Qt::AlignLeft);
         details = new QWidget;
@@ -314,6 +346,11 @@ private:
         const QString dir = normalize(option.value("output").toString());
         output.setText(QDir::toNativeSeparators(dir));
         output.setToolTip(output.text());
+        originalDeployDir = option.value("deploymentDirectory").toString();
+        if (!deployCheck.isChecked()) {
+            deployDir->setText(originalDeployDir);
+            deployDir->setToolTip(originalDeployDir.isEmpty() ? deployCheck.toolTip() : originalDeployDir);
+        }
         const bool matches = !dir.isEmpty() && !dir.compare(localDir, Qt::CaseInsensitive);
         const bool debugRelease = configs.currentText().contains("Debug", Qt::CaseInsensitive)
                                && localDir.contains("Release", Qt::CaseInsensitive);
@@ -355,8 +392,11 @@ private:
 
     void setBusy(bool busy)
     {
+        busyState = busy;
         for (auto *box : {static_cast<QComboBox *>(&solutions), &projects, &configs, &platforms, &connection})
             box->setEnabled(!busy);
+        deployCheck.setEnabled(!busy);
+        if (deployDir) deployDir->setEnabled(!busy && deployCheck.isChecked());
         refresh.setEnabled(!busy);
         cancel->setEnabled(!writing);
         apply.setEnabled(false);
@@ -389,21 +429,31 @@ private:
         return true;
     }
 
+    QJsonObject buildSaveRequest() const
+    {
+        QJsonObject request = projects.currentData().toJsonObject();
+        request.remove("options");
+        const auto entry = solutions.currentData().toJsonObject();
+        request.insert("instance", entry.value("instance"));
+        request.insert("solution", entry.value("solution"));
+        request.insert("config", platforms.currentData().toJsonObject().value("name"));
+        request.insert("command", command->text());
+        request.insert("directory", workDir->text());
+        request.insert("server", machine->text());
+        request.insert("connection", connection.currentData().toString());
+        request.insert("setDeployment", deployCheck.isChecked());
+        if (deployCheck.isChecked() && deployDir) {
+            request.insert("deploymentDirectory", deployDir->text().trimmed());
+        }
+        return request;
+    }
+
     void run(bool save)
     {
         if (process.state() != QProcess::NotRunning || (save && !apply.isEnabled())) return;
         QJsonObject request;
         if (save) {
-            request = projects.currentData().toJsonObject();
-            request.remove("options");
-            const auto entry = solutions.currentData().toJsonObject();
-            request.insert("instance", entry.value("instance"));
-            request.insert("solution", entry.value("solution"));
-            request.insert("config", platforms.currentData().toJsonObject().value("name"));
-            request.insert("command", command->text());
-            request.insert("directory", workDir->text());
-            request.insert("server", machine->text());
-            request.insert("connection", connection.currentData().toString());
+            request = buildSaveRequest();
         }
         payload = QJsonDocument(request).toJson(QJsonDocument::Compact).toBase64() + '\n';
         writing = save;
@@ -431,6 +481,10 @@ private:
     QComboBox projects, configs, platforms, connection;
     QLineEdit solutionPath, output;
     QLineEdit *command, *workDir, *machine;
+    QCheckBox deployCheck{"设置部署目录"};
+    QLineEdit *deployDir = nullptr;
+    QString originalDeployDir;
+    bool busyState = false;
     QLabel status, pid;
     QWidget *details;
     QPushButton detailsToggle{"查看详细路径"};

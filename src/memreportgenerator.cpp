@@ -646,7 +646,7 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
 
     const QString toolVer = !ctx.toolVersion.trimmed().isEmpty()
         ? ctx.toolVersion.trimmed()
-        : (QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("1.2.3") : QCoreApplication::applicationVersion());
+        : (QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("1.2.4") : QCoreApplication::applicationVersion());
     const double totalDurSec = ctx.samples.size() >= 2
         ? std::max(0.0, ctx.samples.last().elapsedSec - ctx.samples.first().elapsedSec)
         : 0.0;

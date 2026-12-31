@@ -305,6 +305,12 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextBrowser:focus {
     border-color: #0966bf;
 }
 
+QLineEdit:disabled, QPlainTextEdit:disabled {
+    background-color: #edf1f6;
+    color: #60728a;
+    border-color: #d6e0eb;
+}
+
 QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit {
     background-color: #ffffff;
     color: #172b42;

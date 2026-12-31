@@ -914,7 +914,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             const auto *key = static_cast<QKeyEvent *>(event);
             const QModelIndex index = history->currentIndex();
             if (key->key() == Qt::Key_Delete && key->modifiers() == Qt::NoModifier && index.isValid()) {
-                removeReleaseDirHistory(index.data().toString());
+                if (!hasActiveCopyWorkers()) removeReleaseDirHistory(index.data().toString());
                 return true;
             }
         }
@@ -923,7 +923,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             const auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::RightButton) {
                 // 拦截右键事件，以免误选条目并切换同步目录。
-                if (event->type() == QEvent::MouseButtonRelease) {
+                if (event->type() == QEvent::MouseButtonRelease && !hasActiveCopyWorkers()) {
                     const QModelIndex index = history->indexAt(mouse->pos());
                     if (index.isValid()) {
                         const QString path = index.data().toString();
@@ -1047,7 +1047,14 @@ void MainWindow::requestWorkerToStop(const QString &hostId)
     }
 
     // 取消标记独立于工作对象存活，避免线程结束时跨线程访问已销毁的对象。
-    cancelled->store(true);
+    if (const auto cancelCtx = m_cancelContexts.value(hostId)) {
+        cancelCtx->requestCancel();
+    } else {
+        cancelled->store(true);
+    }
+    if (const auto worker = m_runningWorkers.value(hostId)) {
+        QMetaObject::invokeMethod(worker.data(), "cancel", Qt::QueuedConnection);
+    }
     m_stoppingHostIds.insert(hostId);
     if (m_hostsCopying.contains(hostId)) {
         updateCopyActivityForHostState(hostId, SyncWorker::Stopping);
@@ -1066,6 +1073,7 @@ void MainWindow::requestWorkerToStop(const QString &hostId)
         runtime.progressPercent = progress;
         updateHostRow(row, SyncWorker::Stopping, 0, runtime.statusText, runtime.detail, QString(), progress);
     }
+    updateSyncLockState();
 }
 
 void MainWindow::requestWorkersToStop()
@@ -1243,6 +1251,11 @@ void MainWindow::setupUi()
     releaseHistory->installEventFilter(this);
     releaseHistory->viewport()->installEventFilter(this);
     m_ui->stopButton->setIcon(style()->standardIcon(QStyle::SP_MediaStop));
+    m_stopButtonDefaultText = m_ui->stopButton->text();
+    m_syncEtaLabel = new QLabel(this);
+    m_syncEtaLabel->setObjectName(QStringLiteral("syncEtaLabel"));
+    m_syncEtaLabel->setVisible(false);
+    statusBar()->addPermanentWidget(m_syncEtaLabel);
     auto *hostHeader = m_hostTable->horizontalHeader();
     // 逻辑列追加到末尾，保持历史列宽和现有列索引不变。
     hostHeader->moveSection(kLinkColumn, 4);
@@ -3581,6 +3594,7 @@ void MainWindow::refreshReleaseProfilesUi()
     m_ui->removeProfileButton->setEnabled(m_config.releaseProfiles.size() > 1);
     m_ui->importHostsButton->setEnabled(hasOtherProfileHosts);
     m_isRefreshingProfiles = false;
+    updateSyncLockState();
 }
 
 void MainWindow::refreshCopySettingsUi()
@@ -4431,6 +4445,9 @@ void MainWindow::stopAllOperations()
     m_config.autoSync = false;
     updateSettingsSummary();
     requestWorkersToStop();
+    for (auto it = m_hostCopySpeeds.begin(); it != m_hostCopySpeeds.end(); ++it) {
+        it.value().etaSeconds = -1;
+    }
     if (!m_hostsCopying.isEmpty()) {
         m_hostsCopying.clear();
         updateSyncProgressIndicators();
@@ -4438,6 +4455,7 @@ void MainWindow::stopAllOperations()
             refreshReleaseProfilesUi();
         }
     }
+    updateSyncLockState();
     saveConfiguration();
     const QString status = hasRunningWorkers() ? QStringLiteral("正在停止所有后台任务...") : QStringLiteral("已停止，自动同步已关闭");
     statusBar()->showMessage(status);
@@ -4807,6 +4825,31 @@ void MainWindow::updateSyncProgressIndicators()
     const SyncProgressSummary summary = currentSyncProgressSummary();
     m_copyActivity.updateProgressState(summary.active, summary.averagePercent, m_config.showTaskbarSyncProgress);
 
+    if (m_syncEtaLabel != nullptr) {
+        if (summary.active) {
+            QVector<qint64> hostEtas;
+            hostEtas.reserve(m_hostsCopying.size());
+            for (const QString &hostId : m_hostsCopying) {
+                const auto speedIt = m_hostCopySpeeds.constFind(hostId);
+                hostEtas.append(speedIt != m_hostCopySpeeds.constEnd() ? speedIt->etaSeconds : -1);
+            }
+            const qint64 totalEta = SyncEtaEstimator::aggregateTotalEtaSeconds(hostEtas);
+            const QString etaText = totalEta >= 0
+                ? QStringLiteral("总剩余%1").arg(SyncEtaEstimator::formatEta(totalEta))
+                : QStringLiteral("总剩余时间估算中…");
+            const QString etaTip = totalEta >= 0
+                ? QStringLiteral("共 %1 台主机同步中，预计全部完成还需%2").arg(summary.copyingCount).arg(SyncEtaEstimator::formatEta(totalEta))
+                : QStringLiteral("共 %1 台主机同步中，正在采样计算预计剩余时间…").arg(summary.copyingCount);
+            m_syncEtaLabel->setText(etaText);
+            m_syncEtaLabel->setToolTip(etaTip);
+            m_syncEtaLabel->setVisible(true);
+        } else {
+            m_syncEtaLabel->clear();
+            m_syncEtaLabel->setToolTip(QString());
+            m_syncEtaLabel->setVisible(false);
+        }
+    }
+
     if (!m_ui || m_ui->syncProgressWidget == nullptr) {
         return;
     }
@@ -4840,6 +4883,7 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
             auto &speed = m_hostCopySpeeds[hostId];
             speed.activeBytesPerSecond = -1.0;
             speed.activeElapsedMs = 0;
+            speed.etaSeconds = -1;
         }
         m_hostsCopying.insert(hostId);
     } else {
@@ -4847,6 +4891,7 @@ void MainWindow::updateCopyActivityForHostState(const QString &hostId, int state
             auto &speed = m_hostCopySpeeds[hostId];
             speed.activeBytesPerSecond = -1.0;
             speed.activeElapsedMs = 0;
+            speed.etaSeconds = -1;
         }
         m_hostsCopying.remove(hostId);
     }
@@ -5321,6 +5366,13 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             }
             refreshHostLinks();
         });
+        connect(worker, &SyncWorker::copyEtaUpdated, this, [this, revision](const QString &hostId, qint64 etaSeconds) {
+            if (m_syncContextRevisions.value(hostId) != revision || m_stoppingHostIds.contains(hostId)) return;
+            m_hostCopySpeeds[hostId].etaSeconds = etaSeconds;
+            if (m_hostsCopying.contains(hostId)) {
+                updateSyncProgressIndicators();
+            }
+        });
         connect(worker, &SyncWorker::progressChanged, this, [this, revision, preserveChecking, display](const QString &hostId, int percent, const QString &detail) {
             if (m_syncContextRevisions.value(hostId) != revision) return;
             if (preserveChecking && !display->copying && !display->verifying) { display->pendingPercent = percent; display->pendingDetail = detail; return; }
@@ -5394,9 +5446,15 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
             if (--round->running == 0 && !m_isClosing && !m_backgroundTasksPaused && !round->deferred)
                 round->showResult(*m_syncCompletionToast, feedback && m_config.showShortcutFeedback);
             m_runningThreads.remove(host.id);
+            m_runningWorkers.remove(host.id);
             m_cancellationFlags.remove(host.id);
+            m_cancelContexts.remove(host.id);
             m_verificationYieldFlags.remove(host.id);
+            m_activeCopyHostIds.remove(host.id);
             m_strictRunningHostIds.remove(host.id);
+            if (auto speedIt = m_hostCopySpeeds.find(host.id); speedIt != m_hostCopySpeeds.end()) {
+                speedIt->etaSeconds = -1;
+            }
             if (m_stoppingHostIds.remove(host.id)) {
                 HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
                 runtime.hasState = true;
@@ -5413,6 +5471,7 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
                     updateHostRow(row, SyncWorker::Stopped, 0, runtime.statusText, runtime.detail, QString(), progress);
                 }
             }
+            updateSyncLockState();
             if (!hasRunningWorkers()) {
                 if (m_isClosing) {
                     finishExit();
@@ -5440,9 +5499,13 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
         });
 
         m_runningThreads.insert(host.id, thread);
+        m_runningWorkers.insert(host.id, worker);
         m_cancellationFlags.insert(host.id, worker->cancellationFlag());
+        m_cancelContexts.insert(host.id, worker->cancelContext());
         m_verificationYieldFlags.insert(host.id, worker->verificationYieldFlag());
+        if (performCopy) m_activeCopyHostIds.insert(host.id);
         if (strict) m_strictRunningHostIds.insert(host.id);
+        updateSyncLockState();
         if (!preserveChecking) {
             HostRuntimeState &runtime = m_hostRuntimeStates[host.id];
             runtime.hasState = true;
@@ -5467,6 +5530,70 @@ void MainWindow::startOperations(bool performCopy, bool backgroundPoll, bool fro
 bool MainWindow::hasRunningWorkers() const
 {
     return !m_runningThreads.isEmpty();
+}
+
+bool MainWindow::hasActiveCopyWorkers() const
+{
+    return !m_activeCopyHostIds.isEmpty() || !m_hostsCopying.isEmpty();
+}
+
+void MainWindow::updateSyncLockState()
+{
+    if (!m_ui) return;
+    const bool locked = hasActiveCopyWorkers();
+    const QString lockTip = QStringLiteral("同步进行中，停止后可修改");
+    const QVector<QWidget *> targets = {
+        m_ui->releaseDirEdit,
+        m_ui->browseButton,
+        m_ui->releaseProfileCombo,
+        m_ui->profileEnabledCheck,
+        m_ui->addProfileButton,
+        m_ui->renameProfileButton,
+        m_ui->removeProfileButton,
+    };
+
+    if (locked && !m_syncControlsLocked) {
+        m_savedSyncLockToolTips.clear();
+        for (QWidget *w : targets) {
+            if (!w) continue;
+            m_savedSyncLockToolTips.insert(w, w->toolTip());
+        }
+    }
+
+    for (QWidget *w : targets) {
+        if (!w) continue;
+        if (w == m_ui->removeProfileButton) {
+            w->setEnabled(!locked && m_config.releaseProfiles.size() > 1);
+        } else {
+            w->setEnabled(!locked);
+        }
+        if (locked) {
+            w->setToolTip(lockTip);
+        } else if (m_syncControlsLocked && m_savedSyncLockToolTips.contains(w)) {
+            w->setToolTip(m_savedSyncLockToolTips.value(w));
+        }
+    }
+    if (!locked && m_syncControlsLocked) {
+        m_savedSyncLockToolTips.clear();
+    }
+    m_syncControlsLocked = locked;
+
+    if (m_ui->stopButton) {
+        bool allStopping = !m_runningThreads.isEmpty();
+        for (auto it = m_runningThreads.constBegin(); it != m_runningThreads.constEnd(); ++it) {
+            if (!m_stoppingHostIds.contains(it.key())) {
+                allStopping = false;
+                break;
+            }
+        }
+        if (allStopping) {
+            m_ui->stopButton->setText(QStringLiteral("正在停止…"));
+            m_ui->stopButton->setEnabled(false);
+        } else {
+            m_ui->stopButton->setText(m_stopButtonDefaultText.isEmpty() ? QStringLiteral("停止") : m_stopButtonDefaultText);
+            m_ui->stopButton->setEnabled(true);
+        }
+    }
 }
 
 void MainWindow::updateTimerInterval()

@@ -513,6 +513,143 @@ void attachChildProcessToCopyJob(qint64 processId)
     CloseHandle(processHandle);
 }
 
+struct ScopedProcessJob
+{
+    ScopedProcessJob() = default;
+    ~ScopedProcessJob() { close(); }
+    ScopedProcessJob(const ScopedProcessJob &) = delete;
+    ScopedProcessJob &operator=(const ScopedProcessJob &) = delete;
+    ScopedProcessJob(ScopedProcessJob &&other) noexcept : handle(other.handle) { other.handle = nullptr; }
+    ScopedProcessJob &operator=(ScopedProcessJob &&other) noexcept
+    {
+        if (this != &other) {
+            close();
+            handle = other.handle;
+            other.handle = nullptr;
+        }
+        return *this;
+    }
+
+    bool attach(qint64 processId)
+    {
+        if (processId <= 0) return false;
+        if (!handle) {
+            HANDLE created = CreateJobObjectW(nullptr, nullptr);
+            if (!created) return false;
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+                CloseHandle(created);
+                return false;
+            }
+            handle = created;
+        }
+        HANDLE processHandle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(processId));
+        if (!processHandle) return false;
+        const bool ok = AssignProcessToJobObject(handle, processHandle) != FALSE;
+        CloseHandle(processHandle);
+        return ok;
+    }
+
+    void terminate()
+    {
+        if (handle) TerminateJobObject(handle, 1);
+    }
+
+    void close()
+    {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    }
+
+    HANDLE handle = nullptr;
+};
+
+struct ProcessReaper
+{
+    QThread thread;
+    QObject *worker = nullptr;
+
+    ProcessReaper()
+    {
+        worker = new QObject();
+        worker->moveToThread(&thread);
+        thread.start();
+    }
+
+    ~ProcessReaper()
+    {
+        thread.quit();
+        thread.wait(2000);
+        delete worker;
+    }
+};
+
+ProcessReaper &copyProcessReaper()
+{
+    static ProcessReaper reaper;
+    return reaper;
+}
+
+// 避免 QProcess 析构时在内核 SMB 写挂起期间额外阻塞 30 秒：
+// 先用独立 Job Object 结束整棵进程树并短等，若仍有残留内核态退出过程则交由后台回收线程异步收尾。
+void detachStuckProcessToReaper(std::unique_ptr<QProcess> &proc, ScopedProcessJob &job)
+{
+    if (!proc || proc->state() == QProcess::NotRunning) return;
+    proc->disconnect();
+    ProcessReaper &reaper = copyProcessReaper();
+    QProcess *raw = proc.release();
+    raw->moveToThread(&reaper.thread);
+    HANDLE rawJob = job.handle;
+    job.handle = nullptr;
+    QMetaObject::invokeMethod(reaper.worker, [raw, rawJob]() {
+        if (rawJob) TerminateJobObject(rawJob, 1);
+        if (raw->state() != QProcess::NotRunning) {
+            raw->kill();
+            raw->waitForFinished(10000);
+        }
+        delete raw;
+        if (rawJob) CloseHandle(rawJob);
+    }, Qt::QueuedConnection);
+}
+
+struct ScopedBlockingIoCancellation
+{
+    explicit ScopedBlockingIoCancellation(SyncCancelContext *ctx) : context(ctx)
+    {
+        if (!context) return;
+        HANDLE dup = nullptr;
+        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &dup,
+                            THREAD_TERMINATE | SYNCHRONIZE, FALSE, 0)) {
+            QMutexLocker locker(&context->ioMutex);
+            if (context->flag && context->flag->load()) {
+                CloseHandle(dup);
+                alreadyCancelled = true;
+            } else {
+                threadHandle = dup;
+                context->blockingThreadHandle = reinterpret_cast<quintptr>(dup);
+            }
+        }
+    }
+
+    ~ScopedBlockingIoCancellation()
+    {
+        if (context && threadHandle) {
+            QMutexLocker locker(&context->ioMutex);
+            if (context->blockingThreadHandle == reinterpret_cast<quintptr>(threadHandle)) {
+                context->blockingThreadHandle = 0;
+            }
+        }
+        if (threadHandle) CloseHandle(threadHandle);
+    }
+
+    SyncCancelContext *context = nullptr;
+    HANDLE threadHandle = nullptr;
+    bool alreadyCancelled = false;
+};
+
 bool isShareAccessible(const QString &rootPath)
 {
     const std::wstring path = (rootPath + "\\").toStdWString();
@@ -520,8 +657,11 @@ bool isShareAccessible(const QString &rootPath)
 }
 
 bool connectShare(const QString &fullPath, const QString &username, const QString &password, QString *error,
-                  const std::function<void()> &connecting)
+                  const std::function<void()> &connecting, SyncCancelContext *cancelCtx = nullptr)
 {
+    const auto isCancel = [&]() { return cancelCtx && cancelCtx->flag && cancelCtx->flag->load(); };
+    if (isCancel()) return false;
+
     const QString rootPath = uncShareRoot(fullPath);
     if (!rootPath.startsWith("\\\\")) {
         return true;
@@ -529,17 +669,20 @@ bool connectShare(const QString &fullPath, const QString &username, const QStrin
 
     // 未填写凭据时使用 Windows 当前会话，避免向已可访问的共享提交空密码。
     if (username.isEmpty() && password.isEmpty() && isShareAccessible(rootPath)) {
-        return true;
+        return !isCancel();
     }
+    if (isCancel()) return false;
 
     if (isCreatedShareConnection(rootPath)) {
-        if (isShareAccessible(rootPath)) return true;
+        if (isShareAccessible(rootPath)) return !isCancel();
         forgetCreatedShareConnection(rootPath);
     }
+    if (isCancel()) return false;
     if (isReusedShareConnection(rootPath)) {
-        if (isShareAccessible(rootPath)) return true;
+        if (isShareAccessible(rootPath)) return !isCancel();
         forgetReusedShareConnection(rootPath);
     }
+    if (isCancel()) return false;
 
     std::wstring remote = rootPath.toStdWString();
     NETRESOURCEW resource;
@@ -551,7 +694,10 @@ bool connectShare(const QString &fullPath, const QString &username, const QStrin
     const std::wstring passValue = password.toStdWString();
 
     auto tryConnect = [&]() -> DWORD {
+        if (isCancel()) return ERROR_CANCELLED;
         if (connecting) connecting();
+        ScopedBlockingIoCancellation guard(cancelCtx);
+        if (guard.alreadyCancelled || isCancel()) return ERROR_CANCELLED;
         return WNetAddConnection2W(&resource,
                                    password.isEmpty() ? (username.isEmpty() ? nullptr : L"") : passValue.c_str(),
                                    username.isEmpty() ? nullptr : userValue.c_str(),
@@ -677,11 +823,13 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         {
             registration.reset();
             if (handle) CloseHandle(handle);
+            detachStuckProcessToReaper(process, job);
         }
 
         int index;
         QSemaphoreReleaser extraSlot;
-        QProcess process;
+        std::unique_ptr<QProcess> process = std::make_unique<QProcess>();
+        ScopedProcessJob job;
         HANDLE handle = nullptr;
         std::unique_ptr<ProcessResourceMonitor::CopyProcessRegistration> registration;
         QString logPath;
@@ -693,6 +841,8 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
     QTimer checkpoint;
     checkpoint.setSingleShot(true);
     QObject::connect(&checkpoint, &QTimer::timeout, &batchEvent, &QEventLoop::quit);
+    QObject::connect(worker, &SyncWorker::cancelRequested, &batchEvent, &QEventLoop::quit);
+    SyncEtaEstimator etaEstimator;
     std::vector<std::unique_ptr<ActiveBatch>> active;
     const auto startBatch = [&](ActiveBatch &transfer) {
         const Batch &batch = batches.at(transfer.index);
@@ -751,7 +901,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
                 arguments << "/J";
         }
         if (worker->isCancelled()) { *error = "同步已被用户取消"; return false; }
-        QProcess &process = transfer.process;
+        QProcess &process = *transfer.process;
         process.setProcessChannelMode(QProcess::MergedChannels);
         process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
             args->flags |= CREATE_NO_WINDOW;
@@ -770,7 +920,9 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         }
         const qint64 processId = process.processId();
         if (processId > 0) {
-            attachChildProcessToCopyJob(processId);
+            if (!transfer.job.attach(processId)) {
+                attachChildProcessToCopyJob(processId);
+            }
             transfer.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId));
         }
         transfer.registration = std::make_unique<ProcessResourceMonitor::CopyProcessRegistration>(
@@ -781,7 +933,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
     const auto finishBatch = [&](ActiveBatch &transfer) {
         const Batch &batch = batches.at(transfer.index);
         const QString scope = QDir(localBase).relativeFilePath(batch.sourceDir);
-        const QProcess &process = transfer.process;
+        const QProcess &process = *transfer.process;
         QByteArray &output = transfer.output;
         const bool failed = process.exitStatus() != QProcess::NormalExit
             || (useFastCopy ? process.exitCode() != 0 : process.exitCode() >= 8);
@@ -822,14 +974,16 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
 
     const auto stopActive = [&](const QString &title) {
         for (const auto &transfer : active) {
-            if (transfer->process.state() != QProcess::NotRunning)
-                transfer->process.kill();
+            transfer->job.terminate();
+            if (transfer->process && transfer->process->state() != QProcess::NotRunning)
+                transfer->process->kill();
         }
         QElapsedTimer deadline;
         deadline.start();
         for (const auto &transfer : active) {
-            if (transfer->process.state() != QProcess::NotRunning)
-                transfer->process.waitForFinished(qMax(0, 3000 - int(deadline.elapsed())));
+            if (transfer->process && transfer->process->state() != QProcess::NotRunning)
+                transfer->process->waitForFinished(qMax(0, 800 - int(deadline.elapsed())));
+            detachStuckProcessToReaper(transfer->process, transfer->job);
         }
         worker->emitRecentFiles(processed, title.arg(processed.size()));
     };
@@ -866,9 +1020,9 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         qint64 inFlightBytes = 0;
         for (auto it = active.begin(); it != active.end();) {
             ActiveBatch &transfer = **it;
-            transfer.output.append(transfer.process.readAllStandardOutput());
+            transfer.output.append(transfer.process->readAllStandardOutput());
             if (transfer.output.size() > 65536) transfer.output = transfer.output.right(65536);
-            if (transfer.process.state() == QProcess::NotRunning) {
+            if (transfer.process->state() == QProcess::NotRunning) {
                 if (!finishBatch(transfer)) {
                     stopActive(QStringLiteral("本轮处理记录（同步失败，共 %1 个）"));
                     return false;
@@ -895,6 +1049,7 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
         const qint64 elapsedMs = elapsed.elapsed();
         const double speedBps = (transferred > 0 && elapsedMs >= 1000)
             ? (double(transferred) * 1000.0 / double(elapsedMs)) : -1.0;
+        const qint64 etaSeconds = etaEstimator.update(elapsedMs, transferred, totalBytes);
         const int percent = totalBytes > 0 ? int(transferred * 99 / totalBytes)
             : (next - int(active.size())) * 99 / batches.size();
         QString detail = QString("同步 %1（第 %2/%3 组），已复制 %4 / %5，已运行 %6 秒")
@@ -902,9 +1057,14 @@ bool runDirectoryCopy(SyncWorker *worker, const QString &localBase,
             .arg(formatBytes(transferred), formatBytes(totalBytes)).arg(elapsedMs / 1000);
         if (speedBps >= 0.0)
             detail += QStringLiteral("，约 %1").arg(formatNetworkRate(speedBps));
+        if (etaSeconds >= 0)
+            detail += QStringLiteral("，剩余%1").arg(SyncEtaEstimator::formatEta(etaSeconds));
+        else if (elapsedMs >= 1000)
+            detail += QStringLiteral("，剩余时间估算中…");
         if (elapsedMs >= nextSpeedEmitMs) {
             nextSpeedEmitMs = elapsedMs + 500;
             worker->emitCopySpeed(speedBps, elapsedMs);
+            worker->emitCopyEta(etaSeconds);
         }
         worker->emitProgress(qBound(0, percent, 99), detail);
         if (!finished && !worker->isCancelled()) {
@@ -1033,7 +1193,14 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
             QStringLiteral("--buffer-size=4Mi"), QStringLiteral("--multi-thread-streams=0"),
             QStringLiteral("--use-json-log"), QStringLiteral("--log-level=INFO"), QStringLiteral("--stats=1s")
         };
-        QProcess process;
+        auto processPtr = std::make_unique<QProcess>();
+        QProcess &process = *processPtr;
+        ScopedProcessJob job;
+        struct RcloneReapGuard {
+            std::unique_ptr<QProcess> &proc;
+            ScopedProcessJob &job;
+            ~RcloneReapGuard() { detachStuckProcessToReaper(proc, job); }
+        } reapGuard{processPtr, job};
         process.setProcessEnvironment(environment);
         process.setProcessChannelMode(QProcess::MergedChannels);
         process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
@@ -1048,7 +1215,9 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
         }
 
         const qint64 processId = process.processId();
-        attachChildProcessToCopyJob(processId);
+        if (!job.attach(processId)) {
+            attachChildProcessToCopyJob(processId);
+        }
         HANDLE handle = processId > 0
             ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId)) : nullptr;
         struct HandleCloser { HANDLE handle; ~HandleCloser() { if (handle) CloseHandle(handle); } } closer{handle};
@@ -1056,6 +1225,7 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
             resourceMonitor, reinterpret_cast<quintptr>(handle), smbServer);
         QByteArray output;
         QString lastError;
+        SyncEtaEstimator etaEstimator;
         qint64 written = 0;
         qint64 nextProgressMs = 0;
         const auto progress = [&]() {
@@ -1066,6 +1236,7 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
             const qint64 transferred = completedBytes + written;
             const double speedBps = (transferred > 0 && nowMs >= 1000)
                 ? (double(transferred) * 1000.0 / double(nowMs)) : -1.0;
+            const qint64 etaSeconds = etaEstimator.update(nowMs, transferred, totalBytes);
             const int percent = totalBytes > 0
                 ? int(transferred * 99 / totalBytes)
                 : i * 99 / batches.size();
@@ -1074,7 +1245,12 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
                 .arg(nowMs / 1000);
             if (speedBps >= 0.0)
                 detail += QStringLiteral("，约 %1").arg(formatNetworkRate(speedBps));
+            if (etaSeconds >= 0)
+                detail += QStringLiteral("，剩余%1").arg(SyncEtaEstimator::formatEta(etaSeconds));
+            else if (nowMs >= 1000)
+                detail += QStringLiteral("，剩余时间估算中…");
             worker->emitCopySpeed(speedBps, nowMs);
+            worker->emitCopyEta(etaSeconds);
             worker->emitProgress(qBound(0, percent, 99), detail);
         };
         const auto readOutput = [&](bool finished) {
@@ -1110,13 +1286,15 @@ bool runRclone(SyncWorker *worker, const QString &program, const QString &localR
         while (process.state() != QProcess::NotRunning) {
             worker->flushDiagnostics(false);
             if (worker->isCancelled()) {
+                job.terminate();
                 process.kill();
-                process.waitForFinished(3000);
-                readOutput(true);
+                process.waitForFinished(800);
+                readOutput(false);
+                detachStuckProcessToReaper(processPtr, job);
                 worker->emitRecentFiles(processed, QString("本轮处理记录（已取消，共 %1 个）").arg(processed.size()));
                 return false;
             }
-            process.waitForFinished(200);
+            process.waitForFinished(50);
             readOutput(false);
             progress();
         }
@@ -1307,6 +1485,7 @@ SyncWorker::SyncWorker(HostEntry host, QString releaseDir, QStringList fileTypes
     , m_parentAction(Diagnostics::lastUserAction())
     , m_performCopy(performCopy)
     , m_cancelled(std::make_shared<std::atomic<bool>>(false))
+    , m_cancelContext(std::make_shared<SyncCancelContext>(m_cancelled))
     , m_resourceMonitor(std::move(resourceMonitor))
     , m_copyEngine(copyEngine)
     , m_testCopyFileTypes(std::move(testCopyFileTypes))
@@ -1378,9 +1557,22 @@ void SyncWorker::releaseShareConnections()
 #endif
 }
 
+void SyncCancelContext::requestCancel()
+{
+    if (flag) flag->store(true);
+#ifdef Q_OS_WIN
+    QMutexLocker locker(&ioMutex);
+    if (blockingThreadHandle) {
+        CancelSynchronousIo(reinterpret_cast<HANDLE>(blockingThreadHandle));
+    }
+#endif
+}
+
 void SyncWorker::cancel()
 {
-    m_cancelled->store(true);
+    if (m_cancelContext) m_cancelContext->requestCancel();
+    else m_cancelled->store(true);
+    emit cancelRequested();
 }
 
 bool SyncWorker::isCancelled() const
@@ -1391,6 +1583,11 @@ bool SyncWorker::isCancelled() const
 std::shared_ptr<std::atomic<bool>> SyncWorker::cancellationFlag() const
 {
     return m_cancelled;
+}
+
+std::shared_ptr<SyncCancelContext> SyncWorker::cancelContext() const
+{
+    return m_cancelContext;
 }
 
 QByteArray SyncWorker::diagnosticContext() const
@@ -1435,6 +1632,11 @@ void SyncWorker::emitProgress(int percent, const QString &detail)
 void SyncWorker::emitCopySpeed(double bytesPerSecond, qint64 elapsedMs)
 {
     emit copySpeedUpdated(m_host.id, bytesPerSecond, elapsedMs);
+}
+
+void SyncWorker::emitCopyEta(qint64 etaSeconds)
+{
+    emit copyEtaUpdated(m_host.id, etaSeconds);
 }
 
 void SyncWorker::emitRecentFiles(const QStringList &files, const QString &title)
@@ -1580,7 +1782,7 @@ void SyncWorker::process()
         ++connectionAttempts;
         recordDiagnostic("sync.share_connecting", {{"share", remoteRoot}, {"attempt", connectionAttempts}});
         emitState(Checking, 0, "检查中", QString("%1：正在连接共享目录").arg(displayName));
-    })) {
+    }, m_cancelContext.get())) {
         finishWithError(Disconnected, "断线", QString("%1：%2").arg(displayName, connectionError));
         return;
     }
@@ -1666,6 +1868,7 @@ void SyncWorker::process()
                 {"bytes", double(bytes)}, {"threads", threads}});
             const QString detail = QStringLiteral("%1 准备同步 %2 个文件，最多 %3 路并发").arg(name).arg(files).arg(threads);
             emitState(Syncing, initialMismatch, "同步中", QStringLiteral("%1：%2").arg(displayName, detail));
+            emitCopyEta(-1);
             emitProgress(0, detail);
         };
 
@@ -1715,7 +1918,7 @@ void SyncWorker::process()
                     emitState(Syncing, initialMismatch, QStringLiteral("重连续传中"),
                               QStringLiteral("%1：SMB 连接中断，正在自动重连续传剩余文件…").arg(displayName));
                     QString reconnectError;
-                    if (connectShare(remoteRoot, m_host.username, m_host.password, &reconnectError, {}) && !isCancelled()) {
+                    if (connectShare(remoteRoot, m_host.username, m_host.password, &reconnectError, {}, m_cancelContext.get()) && !isCancelled()) {
                         QString resumePlanError;
                         const auto resumedRemote = SyncPlan::collect(remoteRoot, scopes, false, m_cancelled.get(), &resumePlanError);
                         if (!isCancelled() && resumePlanError.isEmpty()) {

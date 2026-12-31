@@ -31,10 +31,21 @@ function Get-VsOptions($project, $startup) {
         if ($output -and ![IO.Path]::IsPathRooted($output)) {
             $output = [IO.Path]::Combine([IO.Path]::GetDirectoryName($project.FullName), $output)
         }
+        $deployDir = ''
+        try {
+            $remoteRule = $config.Rules.Item('WindowsRemoteDebugger')
+            if ($remoteRule) {
+                $rawDeploy = $remoteRule.GetUnevaluatedPropertyValue('DeploymentDirectory')
+                if ($null -ne $rawDeploy) { $deployDir = [string]$rawDeploy }
+            }
+        } catch {
+            $deployDir = ''
+        }
         $options += @{
             name = $config.Name
             output = $output
             exe = ([int]$config.ConfigurationType -eq 1)
+            deploymentDirectory = $deployDir
         }
     }
     return @{
@@ -151,6 +162,9 @@ function Set-VsDebug($dte, $project, $request) {
         RemoteDebuggerServerName = $request.server
         RemoteDebuggerConnection = $request.connection
         DebuggerFlavor = 'WindowsRemoteDebugger'
+    }
+    if ($request.PSObject.Properties['setDeployment'] -and [bool]$request.setDeployment) {
+        $values['DeploymentDirectory'] = if ($null -ne $request.deploymentDirectory) { [string]$request.deploymentDirectory } else { '' }
     }
     $rules = @{}
     $original = @{}

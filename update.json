@@ -1,18 +1,24 @@
 {
-  "version": "1.2.3",
-  "notes": "修复无边框主窗口偶发标题栏移出屏幕顶边导致无法最小化的问题，并补齐 Windows 任务栏图标点击与系统快捷键最小化支持。",
+  "version": "1.2.4",
+  "notes": "新增同步预估剩余时间（单主机与状态栏总计）、右键 VS 远程调试「部署目录」可选配置、同步期间自动锁定 Release 路径与方案，并大幅加快同步中点击停止的响应速度。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.3",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.4",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.3/RemoteReleaseSync-1.2.3-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.4/RemoteReleaseSync-1.2.4-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "窗口最小化与标题栏防越界修复",
+      "title": "同步预估时间与界面防误改",
       "items": [
-        "修复拖动标题栏或在焦点切换/最大化状态下按键状态残留时，窗口可能上移越出屏幕上边缘导致标题栏与最小化按钮不可见的问题；窗口移动、恢复及显示器变更时自动保证标题栏留在可用工作区内（兼容多屏拼接布局）。",
-        "为支持最小化的圆角无边框窗口补充原生 WS_MINIMIZEBOX 与 WS_SYSMENU 样式，恢复点击 Windows 任务栏图标、任务栏右键菜单及 Win + ↓ 快捷最小化能力，同时保持原有透明圆角无边框外观。",
-        "修复最大化状态下按住标题栏拖动还原时的异步几何回弹竞态，并改进多显示器环境下的最大化工作区匹配。"
+        "同步过程中基于近 10 秒滑动平均速率与平滑滤波，在主表详情列实时展示每台主机的「剩余约 X 分 Y 秒」，并在状态栏进度区域汇总显示全部并行主机的总预估剩余时间。",
+        "主动发起或自动触发拷贝同步期间，自动锁定 Release 目录、同步方案下拉框、浏览、方案增删改与「参与同步」开关（后台只读状态巡检不误锁），避免同步中途误改路径，全部结束或停止后自动恢复。"
+      ]
+    },
+    {
+      "title": "VS 远程调试部署目录与快速停止优化",
+      "items": [
+        "右键「设置 VS 远程调试…」新增「部署目录」参数行：读取并展示项目原值，默认不勾选并保持原样不动；需要修改或清空时再勾选「设置部署目录」即可安全写入并支持失败回滚。",
+        "重构拷贝进程终止流程：每批次使用独立 Windows Job Object 终止整棵进程树、将停止等待缩短至 800 毫秒并异步回收滞留内核 I/O 进程（消除析构 30 秒卡顿）、即时唤醒等待循环并支持中断阻塞中的共享连接，点击停止按钮立即显示「正在停止…」。"
       ]
     }
   ]

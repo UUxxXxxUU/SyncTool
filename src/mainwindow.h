@@ -47,6 +47,7 @@ QT_END_NAMESPACE
 
 class ProcessResourceMonitor;
 class NetworkResourceMonitor;
+struct SyncCancelContext;
 class SyncWorker;
 namespace Dumps { class Monitor; }
 namespace MemMon { class MemMonitorDialog; }
@@ -240,6 +241,8 @@ private:
     void startOperations(bool performCopy, bool backgroundPoll = false, bool fromShortcut = false,
                          const QString &onlyProfileId = QString(), bool strict = false);
     bool hasRunningWorkers() const;
+    bool hasActiveCopyWorkers() const;
+    void updateSyncLockState();
     void requestWorkerToStop(const QString &hostId);
     void requestWorkersToStop();
     void finishExit();
@@ -339,16 +342,24 @@ private:
     struct CheckDisplay { quint64 revision = 0; QByteArray signature; };
     QHash<QString, CheckDisplay> m_checkDisplays;
     QHash<QString, QThread *> m_runningThreads;
+    QHash<QString, QPointer<SyncWorker>> m_runningWorkers;
     QHash<QString, std::shared_ptr<std::atomic<bool>>> m_cancellationFlags;
+    QHash<QString, std::shared_ptr<SyncCancelContext>> m_cancelContexts;
     QHash<QString, std::shared_ptr<std::atomic<bool>>> m_verificationYieldFlags;
+    QSet<QString> m_activeCopyHostIds;
     QSet<QString> m_strictRunningHostIds;
     QHash<QString, quint64> m_deferredCopies;
     QSet<QString> m_stoppingHostIds;
     QSet<QString> m_hostsCopying;
     QSet<QString> m_notifiedProxyConflictServers;
+    bool m_syncControlsLocked = false;
+    QHash<QWidget *, QString> m_savedSyncLockToolTips;
+    QString m_stopButtonDefaultText;
+    QLabel *m_syncEtaLabel = nullptr;
     struct HostCopySpeedState {
         double activeBytesPerSecond = -1.0;
         qint64 activeElapsedMs = 0;
+        qint64 etaSeconds = -1;
         double lastBytesPerSecond = -1.0;
         QDateTime lastUpdated;
     };
