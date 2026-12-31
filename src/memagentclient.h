@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QRect>
 #include <QString>
 #include <QVector>
 #include <functional>
@@ -21,8 +22,31 @@ QString findAgentExecutable();
 QString findHookDllPath();
 bool isCurrentProcessElevated();
 void setPreventSleep(bool enable);
-bool resolveProcessAtScreenPos(int screenX, int screenY, quint32 excludePid, TargetProcessInfo *out);
-bool resolveProcessAtCursor(quint32 excludePid, TargetProcessInfo *out);
+enum class CursorPickResult {
+    Found = 0,
+    FoundViaTaskbar,
+    SelfWindow,
+    TaskbarSurface,
+    TaskbarPinnedNotRunning,
+    DesktopSurface,
+    AccessDeniedOrNone
+};
+
+QString normalizeTaskbarButtonLabel(const QString &rawLabel);
+int scoreTaskbarLabelMatch(const QString &normalizedLabel,
+                           const QString &windowTitle,
+                           const QString &exeBaseName,
+                           const QString &fileDescription,
+                           const QString &productName);
+
+bool resolveProcessAtScreenPos(int screenX, int screenY, quint32 excludePid, TargetProcessInfo *out,
+                               QRect *outWindowPhysRect = nullptr,
+                               CursorPickResult *outResult = nullptr,
+                               QString *outFailReason = nullptr);
+bool resolveProcessAtCursor(quint32 excludePid, TargetProcessInfo *out,
+                            QRect *outWindowPhysRect = nullptr,
+                            CursorPickResult *outResult = nullptr,
+                            QString *outFailReason = nullptr);
 QVector<TargetProcessInfo> enumerateLocalProcesses(const QString &highlightDir = {});
 
 } // namespace LocalNative

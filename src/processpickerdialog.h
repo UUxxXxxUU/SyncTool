@@ -3,6 +3,7 @@
 #include "memmonitor.h"
 #include "roundedwindow.h"
 
+#include <QPointer>
 #include <QPushButton>
 #include <QVector>
 
@@ -13,13 +14,14 @@ class QTableWidget;
 
 namespace MemMon {
 
-// 本机模式拖动准星拾取窗口按钮（按住拖到目标应用窗口松开即可定位所属进程）。
+// 本机模式 Spy++ 风格拖动准星按钮（按住后自动隐藏本软件让开桌面 + 实时蓝框高亮目标窗口 + 松开选中）。
 class WindowCrosshairButton : public QPushButton
 {
     Q_OBJECT
 
 public:
     explicit WindowCrosshairButton(QWidget *parent = nullptr);
+    ~WindowCrosshairButton() override;
 
 signals:
     void processPicked(const MemMon::TargetProcessInfo &process);
@@ -27,12 +29,9 @@ signals:
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void keyPressEvent(QKeyEvent *event) override;
 
 private:
-    void endCapture();
-    bool m_picking = false;
+    QPointer<QWidget> m_captureOverlay;
 };
 
 // 通用目标进程搜索与多实例选择弹窗（支持本机与远端进程列表 + 手动输入等待启动进程名）。

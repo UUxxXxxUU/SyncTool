@@ -153,6 +153,7 @@ struct SegmentAnalysis
     LinearTrend user;
     LinearTrend gpuDedicated;
     LinearTrend gpuShared;
+    LinearTrend cpu;
     bool hasBaseline = false;
     LinearTrend baseline;
     QVector<WindowAnalysis> windows;
@@ -502,6 +503,21 @@ QString allocFunctionHistoryKey(const AllocFunctionSummary &fn);
 void recordFunctionCheckpointRound(QHash<QString, QVector<qint64>> &history, const LiveAllocProfile &profile);
 void compactFunctionCheckpoints(QHash<QString, QVector<qint64>> &history, int compactThreshold = 14);
 void annotateSustainedGrowth(LiveAllocProfile &profile, const QHash<QString, QVector<qint64>> &history);
+struct CpuUsageSummary
+{
+    bool valid = false;
+    bool normalized = false; // true=已按主机核数归一化为任务管理器 0~100% 口径；false=单核 100% 原始口径
+    double current = -1.0;
+    double avg = 0.0;
+    double max = 0.0;
+    int sampleCount = 0;
+};
+
+double normalizeCpuPercent(double rawCpuPercent, int hostCpuCores);
+int parseHostCpuCoresFromSummary(const QString &hostSystemSummary);
+CpuUsageSummary summarizeCpuUsage(const QVector<MemSample> &samples, int hostCpuCores);
+QString formatAllocKindZh(const QString &kind);
+QString formatAllocKindTip(const QString &kind);
 QString formatModuleVersionBrief(const AgentModuleEntry &mod);
 
 // CSV / JSONL / Manifest 持久化工具

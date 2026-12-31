@@ -318,6 +318,7 @@ MemVerdict analyzeSamples(const QVector<MemSample> &samples,
         sa.user = computeOptionalMetricTrend(steady, [](const MemSample &r) { return double(r.user); });
         sa.gpuDedicated = computeOptionalMetricTrend(steady, [](const MemSample &r) { return r.gpuDedicatedMB; });
         sa.gpuShared = computeOptionalMetricTrend(steady, [](const MemSample &r) { return r.gpuSharedMB; });
+        sa.cpu = computeOptionalMetricTrend(steady, [](const MemSample &r) { return r.cpuPercent; });
 
         sa.windows.append(computeSlidingWindow(steady, 15));
         sa.windows.append(computeSlidingWindow(steady, 60));
@@ -696,7 +697,7 @@ QStringList buildCrossDiagnosis(const MemVerdict &verdict,
             ? QStringLiteral("【%1 头号定位线索】")
             : QStringLiteral("【%1 初步定位线索】");
         out.append((leadTitle + QStringLiteral("%2!%3%4 [%5]%6 净增 %7（未释放 %8 块）。"))
-                       .arg(liveProfile->engine, top.module, top.function, loc, top.kind, trendTag,
+                       .arg(liveProfile->engine, top.module, top.function, loc, formatAllocKindZh(top.kind), trendTag,
                             formatSignedBytes(metric), QString::number(top.deltaCount > 0 ? top.deltaCount : top.liveCount)));
     }
     if (l1Diff.valid) {
@@ -1333,6 +1334,90 @@ QVector<ActiveMonitorInfo> findSyncConflictingMonitors(const QVector<ActiveMonit
         if (hit) conflicts.append(m);
     }
     return conflicts;
+}
+
+double normalizeCpuPercent(double rawCpuPercent, int hostCpuCores)
+{
+    if (rawCpuPercent < 0.0) return -1.0;
+    if (hostCpuCores > 0) {
+        return std::clamp(rawCpuPercent / double(hostCpuCores), 0.0, 100.0);
+    }
+    return rawCpuPercent;
+}
+
+int parseHostCpuCoresFromSummary(const QString &hostSystemSummary)
+{
+    const int idx = hostSystemSummary.indexOf(QStringLiteral("核 CPU"));
+    if (idx <= 0) return 0;
+    int end = idx - 1;
+    while (end >= 0 && hostSystemSummary[end].isSpace()) --end;
+    int start = end;
+    while (start >= 0 && hostSystemSummary[start].isDigit()) --start;
+    if (start == end) return 0;
+    bool ok = false;
+    const int cores = hostSystemSummary.mid(start + 1, end - start).toInt(&ok);
+    return (ok && cores > 0) ? cores : 0;
+}
+
+CpuUsageSummary summarizeCpuUsage(const QVector<MemSample> &samples, int hostCpuCores)
+{
+    CpuUsageSummary out;
+    out.normalized = (hostCpuCores > 0);
+    double sum = 0.0;
+    for (const auto &s : samples) {
+        const double v = normalizeCpuPercent(s.cpuPercent, hostCpuCores);
+        if (v < 0.0) continue;
+        if (!out.valid) {
+            out.valid = true;
+            out.max = v;
+        } else if (v > out.max) {
+            out.max = v;
+        }
+        out.current = v;
+        sum += v;
+        ++out.sampleCount;
+    }
+    if (out.sampleCount > 0) {
+        out.avg = sum / double(out.sampleCount);
+    }
+    return out;
+}
+
+QString formatAllocKindZh(const QString &kind)
+{
+    if (kind.compare(QStringLiteral("CRT"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("CRT（C/C++ 堆）");
+    }
+    if (kind.compare(QStringLiteral("Heap"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("Heap（系统堆）");
+    }
+    if (kind.compare(QStringLiteral("VirtualAlloc"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("VirtualAlloc（大块内存）");
+    }
+    if (kind.compare(QStringLiteral("CoTaskMem"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("CoTaskMem（COM 堆）");
+    }
+    if (kind.compare(QStringLiteral("Other"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("Other（其他）");
+    }
+    return kind;
+}
+
+QString formatAllocKindTip(const QString &kind)
+{
+    if (kind.compare(QStringLiteral("CRT"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("CRT（C/C++ 运行库堆）：代码里常规 new、malloc、calloc、std::vector 等分配的堆内存，业务泄漏最常见。");
+    }
+    if (kind.compare(QStringLiteral("Heap"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("Heap（Windows 系统堆）：直接调用 HeapAlloc / HeapReAlloc 分配的原生堆内存（常见于系统 DLL 或第三方 SDK）。");
+    }
+    if (kind.compare(QStringLiteral("VirtualAlloc"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("VirtualAlloc（大块虚拟内存）：直接向系统申请的大块内存（常见于大图、点云、相机或驱动缓冲）。");
+    }
+    if (kind.compare(QStringLiteral("CoTaskMem"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("CoTaskMem（COM 堆内存）：通过 Windows COM 接口 CoTaskMemAlloc 申请的内存（常见于文件对话框、DirectShow/WIC 图像组件）。");
+    }
+    return QStringLiteral("其他原生内存分配方式。");
 }
 
 } // namespace MemMon

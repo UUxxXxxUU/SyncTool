@@ -1,25 +1,21 @@
 {
-  "version": "1.2.0",
-  "notes": "新增纯 C++ 原生本机与远程内存泄漏监控与分析工作台（默认 64KB 泊松无偏精准定位 + 零侵入只读模式 + DbgHelp PDB），支持 VS 远程附加联动监控、历史报告筛选对比、同步拷贝冲突保护及单点排障指引。",
+  "version": "1.2.1",
+  "notes": "新增监控运行中「生成阶段报告」（不中断采集且生成期间冻结相关按钮防误点），修复悬浮提示串色裁切与表格列宽不可拖动问题，新增任务管理器口径 CPU 占用率展示并为分配类型补充中文说明。",
   "downloadUrl": "https://github.com/UUxxXxxUU/SyncTool/releases",
-  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.0",
+  "releaseUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/tag/v1.2.1",
   "installerUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-setup.exe",
-  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.0/RemoteReleaseSync-1.2.0-windows-x64-patch.zip",
+  "patchUrl": "https://github.com/UUxxXxxUU/SyncTool/releases/download/v1.2.1/RemoteReleaseSync-1.2.1-windows-x64-patch.zip",
   "minPatchBaseVersion": "1.1.16",
   "sections": [
     {
-      "title": "纯 C++ 原生本机与远程内存泄漏监控",
+      "title": "内存泄漏监控体验修复与 CPU 占用率展示",
       "items": [
-        "从「工具 → 内存泄漏监控…」或右键主机选择「远程内存泄漏监控… / 快速附加并监控内存」进入，零 .NET / WPR / TraceProcessor 外部依赖，仅靠轻量静态原生探针 RrsMemAgent.exe + RrsMemHook64.dll 即可实时定位泄漏函数与源码行号。",
-        "默认启用「精准定位（64KB 泊松无偏采样）」并支持 2 分钟自动设基准，同时精准覆盖小块堆（CRT/Heap）与大块 VirtualAlloc，本机免管理员提权、停止自动还原；另提供「精准全量（0 丢包）」与「零侵入只读（仅曲线与 Layer 1 虚拟内存演进，不注入）」，32 位进程或注入受限时自动平滑降级。",
-        "支持本机零配置直连（含高 DPI 精准准星拖窗选进程）与远端计划任务（支持自动探测、一键接管或远程停止运行中会话）/ 共享便携双通道，全平台一致采集 Private/WS/句柄/线程/GDI/USER/GPU 专用与共享显存，以及原生 DbgHelp 运行机优先 RSDS 严格匹配 PDB 解析。"
-      ]
-    },
-    {
-      "title": "可交互离线报告、历史筛选对比与同步冲突保护",
-      "items": [
-        "离线 HTML 报告内置悬停十字准星趋势图、Layer 1 大小块历史演进表、DLL 版本与 PDB 审计表、10 分钟谷值表及一键复制核心结论；历史报告弹窗支持切换任意目录、按进程/风险/关键词筛选、双击打开报告及 Ctrl 选两条前后复测对比。",
-        "监控期间同步同一主机自动提示跳过或先归档远端旧 PDB 再同步；远程部署/监控遇错时精准弹出单点排障指引。"
+        "修复风险徽章等悬浮提示继承底色与粗体导致末行文字被裁切的问题，并优化「实时泄漏函数与调用栈」顶部摘要布局，避免右侧操作按钮被挤压。",
+        "监控工作台的实时泄漏函数表、业务循环表、历史报告表及进程选择表全面开放全列宽自由拖动，方便展开查看模块名与长函数名。",
+        "新增进程 CPU 占用率展示（按主机核心数归一化为与 Windows 任务管理器一致的 0~100% 口径），覆盖实时 KPI 卡片、实时曲线右轴与悬停读数，以及离线 HTML 报告的 KPI、交互曲线与一键复制结论。",
+        "实时函数表与离线 HTML 报告的分配类型全面补充中文标识与悬停解释：CRT（C/C++ 堆）、Heap（系统堆）、VirtualAlloc（大块内存）、CoTaskMem（COM 堆），并同步中文化 Layer 1 虚拟内存演进表头。",
+        "监控运行中新增「生成阶段报告」按钮：不中断探针与持续采集，后台异步生成并打开当前阶段 HTML 报告（标注阶段快照），生成期间自动冻结相关操作按钮防止重复点击。",
+        "「拖到目标窗口」准星升级为 Spy++ 风格：按住左键自动隐藏本软件窗口让开桌面，拖拽时实时绘制蓝色高亮框并在顶部浮条预览进程名与 PID；支持直接拖到 Windows 任务栏应用图标上反查真实运行进程（含已最小化应用）及 UWP 应用识别，不再误判成 explorer.exe。"
       ]
     }
   ]

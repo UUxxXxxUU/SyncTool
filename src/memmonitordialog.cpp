@@ -25,7 +25,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QMetaObject>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QShowEvent>
@@ -34,6 +36,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
@@ -61,21 +64,26 @@ QFrame *makeKpiCard(const QString &title, const QString &toolTip, const QString 
     auto *card = new QFrame(parent);
     card->setObjectName(objName);
     card->setFrameShape(QFrame::StyledPanel);
+    const QString tObj = objName + QStringLiteral("Title");
+    const QString vObj = objName + QStringLiteral("Val");
+    const QString sObj = objName + QStringLiteral("Sub");
     card->setStyleSheet(QStringLiteral(
-        "QFrame{background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;}"
-        "QLabel{border:none;background:transparent;}"));
+        "QFrame#%1{background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;}").arg(objName));
     card->setToolTip(toolTip);
     auto *lay = new QVBoxLayout(card);
     lay->setContentsMargins(10, 8, 10, 8);
     lay->setSpacing(2);
     auto *t = new QLabel(title, card);
-    t->setStyleSheet(QStringLiteral("color:#64748B;font-size:11.5px;"));
+    t->setObjectName(tObj);
+    t->setStyleSheet(QStringLiteral("QLabel#%1{border:none;background:transparent;color:#64748B;font-size:11.5px;}").arg(tObj));
     t->setToolTip(toolTip);
     auto *v = new QLabel(QStringLiteral("—"), card);
-    v->setStyleSheet(QStringLiteral("color:#0F172A;font-size:16px;font-weight:700;"));
+    v->setObjectName(vObj);
+    v->setStyleSheet(QStringLiteral("QLabel#%1{border:none;background:transparent;color:#0F172A;font-size:16px;font-weight:700;}").arg(vObj));
     v->setToolTip(toolTip);
     auto *s = new QLabel(QStringLiteral("待采样"), card);
-    s->setStyleSheet(QStringLiteral("color:#64748B;font-size:11px;"));
+    s->setObjectName(sObj);
+    s->setStyleSheet(QStringLiteral("QLabel#%1{border:none;background:transparent;color:#64748B;font-size:11px;}").arg(sObj));
     s->setToolTip(toolTip);
     lay->addWidget(t);
     lay->addWidget(v);
@@ -369,6 +377,14 @@ void MemTrendChartWidget::setZeroBaseline(bool zeroBase)
     }
 }
 
+void MemTrendChartWidget::setHostCpuCores(int cores)
+{
+    if (m_hostCpuCores != cores) {
+        m_hostCpuCores = cores;
+        update();
+    }
+}
+
 void MemTrendChartWidget::clearData()
 {
     m_samples.clear();
@@ -441,6 +457,8 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
     double privMin = m_samples.first().privateMB, privMax = m_samples.first().privateMB;
     double wsMin = m_samples.first().wsMB, wsMax = m_samples.first().wsMB;
     double maxRes = 10.0;
+    bool hasCpu = false;
+    double cpuMax = 0.0;
     for (const auto &s : m_samples) {
         privMin = std::min(privMin, s.privateMB);
         privMax = std::max(privMax, s.privateMB);
@@ -450,7 +468,17 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
         if (s.gdi > 0) maxRes = std::max(maxRes, double(s.gdi));
         if (s.user > 0) maxRes = std::max(maxRes, double(s.user));
         if (s.threads > 0) maxRes = std::max(maxRes, double(s.threads));
+        const double nc = normalizeCpuPercent(s.cpuPercent, m_hostCpuCores);
+        if (nc >= 0.0) {
+            hasCpu = true;
+            cpuMax = std::max(cpuMax, nc);
+        }
     }
+    const double cpuAxisMax = hasCpu
+        ? (m_hostCpuCores > 0
+               ? std::clamp(std::ceil(std::max(10.0, cpuMax * 1.15) / 10.0) * 10.0, 20.0, 100.0)
+               : std::max(20.0, std::ceil(cpuMax * 1.15 / 10.0) * 10.0))
+        : 100.0;
 
     double pLo = 0.0, pHi = std::max(10.0, privMax * 1.12);
     double wLo = 0.0, wHi = std::max(10.0, wsMax * 1.12);
@@ -530,7 +558,7 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
     drawCurve(QColor(0x25, 0x63, 0xEB), 1.4, [](const MemSample &s) { return s.wsMB; },
               [&](double v) { return mapY1(v, wLo, wHi); });
 
-    // 下图：句柄/GDI/线程
+    // 下图：句柄/GDI/USER/线程（左轴）+ CPU 占用率（右轴）
     for (int g = 0; g <= 2; ++g) {
         const double y = y2Top + (y2Bot - y2Top) * g / 2.0;
         const double rv = maxRes * (1.0 - g / 2.0);
@@ -538,11 +566,25 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
         p.drawLine(QPointF(padL, y), QPointF(width() - padR, y));
         p.setPen(QColor(0x64, 0x74, 0x8B));
         p.drawText(QRectF(2, y - 7, padL - 6, 14), Qt::AlignRight | Qt::AlignVCenter, QString::number(int(rv)));
+        if (hasCpu) {
+            const double cv = cpuAxisMax * (1.0 - g / 2.0);
+            p.setPen(QColor(0xE1, 0x1D, 0x48));
+            p.drawText(QRectF(width() - padR + 4, y - 7, padR - 6, 14), Qt::AlignLeft | Qt::AlignVCenter,
+                       QStringLiteral("%1%").arg(cv, 0, 'f', 0));
+        }
     }
     drawCurve(QColor(0x16, 0xA3, 0x4A), 1.6, [](const MemSample &s) { return double(s.handles); }, mapY2);
     drawCurve(QColor(0x93, 0x33, 0xEA), 1.4, [](const MemSample &s) { return double(s.gdi); }, mapY2);
     drawCurve(QColor(0x08, 0x91, 0xB2), 1.4, [](const MemSample &s) { return double(s.user); }, mapY2);
     drawCurve(QColor(0xEA, 0x58, 0x0C), 1.4, [](const MemSample &s) { return double(s.threads); }, mapY2);
+    if (hasCpu) {
+        auto mapY2Cpu = [&](double v) {
+            return y2Top + (1.0 - std::clamp(v / std::max(1.0, cpuAxisMax), 0.0, 1.0)) * std::max(10, y2Bot - y2Top);
+        };
+        drawCurve(QColor(0xE1, 0x1D, 0x48), 1.5,
+                  [this](const MemSample &s) { return normalizeCpuPercent(s.cpuPercent, m_hostCpuCores); },
+                  mapY2Cpu);
+    }
 
     // 图例与起止时间
     p.setPen(QColor(0xDC, 0x26, 0x26));
@@ -557,6 +599,10 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
     p.drawText(padL + 108, y2Top - 3, QStringLiteral("■ USER"));
     p.setPen(QColor(0xEA, 0x58, 0x0C));
     p.drawText(padL + 168, y2Top - 3, QStringLiteral("■ 线程"));
+    if (hasCpu) {
+        p.setPen(QColor(0xE1, 0x1D, 0x48));
+        p.drawText(padL + 225, y2Top - 3, QStringLiteral("■ CPU%（右轴）"));
+    }
 
     p.setPen(QColor(0x64, 0x74, 0x8B));
     p.drawText(padL, height() - 5, m_samples.first().timestampText);
@@ -568,8 +614,10 @@ void MemTrendChartWidget::paintEvent(QPaintEvent *)
         const double hx = mapX(s.elapsedSec);
         p.setPen(QPen(QColor(0x94, 0xA3, 0xB8), 1.0, Qt::DotLine));
         p.drawLine(QPointF(hx, y1Top), QPointF(hx, y2Bot));
-        const QString tip = QStringLiteral("%1 | Private %2 MB | WS %3 MB | 句柄 %4 | 线程 %5 | GDI %6 | USER %7")
+        const double normCpu = normalizeCpuPercent(s.cpuPercent, m_hostCpuCores);
+        const QString tip = QStringLiteral("%1 | Private %2 MB | WS %3 MB | CPU %4 | 句柄 %5 | 线程 %6 | GDI %7 | USER %8")
             .arg(s.timestampText).arg(s.privateMB, 0, 'f', 2).arg(s.wsMB, 0, 'f', 2)
+            .arg(normCpu >= 0.0 ? QStringLiteral("%1%").arg(normCpu, 0, 'f', 1) : QStringLiteral("N/A"))
             .arg(s.handles >= 0 ? QString::number(s.handles) : QStringLiteral("N/A"))
             .arg(s.threads >= 0 ? QString::number(s.threads) : QStringLiteral("N/A"))
             .arg(s.gdi >= 0 ? QString::number(s.gdi) : QStringLiteral("N/A"))
@@ -644,6 +692,7 @@ MemMonitorDialog::MemMonitorDialog(QWidget *parent)
         m_chart->appendSample(s);
         updateKpiCards();
         updateElapsedLabel();
+        if (m_samples.size() == 1 && !m_generatingReport) updateControlStates();
         if (m_samples.size() % 4 == 1) refreshAnalysisTab();
     });
     connect(m_client, &MemAgentClient::layer1Received, this, [this](const Layer1Snapshot &snap, bool isBaseline) {
@@ -753,12 +802,12 @@ MemMonitorDialog::MemMonitorDialog(QWidget *parent)
         updateElapsedLabel();
         refreshAnalysisTab();
         refreshLiveStacksTab();
-        generateHtmlReport(false);
         saveCurrentManifest(true);
+        generateHtmlReport(false, false);
         updateControlStates();
         // 停止后自动切到「结果分析」或「实时泄漏函数」页签，让用户一眼看到结论与报告按钮
         m_tabs->setCurrentIndex(m_liveProfile.valid && !m_liveProfile.topFunctions.isEmpty() ? 1 : 0);
-        m_statusLabel->setText(QStringLiteral("监控已结束（%1）· 已生成离线 HTML 报告，可点击右侧「打开最新报告」查看。").arg(reason));
+        m_statusLabel->setText(QStringLiteral("监控已结束（%1）· 正在后台生成离线 HTML 报告，请稍候…").arg(reason));
         emit activeMonitorStateChanged();
     });
 
@@ -813,9 +862,9 @@ void MemMonitorDialog::setupUi()
     auto *row2 = new QHBoxLayout;
     row2->addWidget(new QLabel(QStringLiteral("被测进程："), this));
     m_processEdit = new QLineEdit(this);
-    m_processEdit->setPlaceholderText(QStringLiteral("点右侧「选择进程…」挑选，或直接输入软件名（如 VisionFormatWork.exe）"));
+    m_processEdit->setPlaceholderText(QStringLiteral("点右侧「选择进程…」挑选，或直接输入软件名（如 MyApp.exe）"));
     m_processEdit->setToolTip(QStringLiteral(
-        "填或选要监控的程序名称（例如 VisionFormatWork.exe）。\n"
+        "填或选要监控的程序名称（例如 MyApp.exe）。\n"
         "如果目标软件还没启动，也可以直接手输入程序名再点「开始监控」，等它启动后会自动接入。"));
     row2->addWidget(m_processEdit, 1);
     m_crosshairBtn = new WindowCrosshairButton(this);
@@ -824,6 +873,7 @@ void MemMonitorDialog::setupUi()
     m_pickProcessBtn->setToolTip(QStringLiteral("列出目标电脑上正在运行的全部软件，支持按名字、窗口标题搜索挑选。"));
     row2->addWidget(m_pickProcessBtn);
     m_startStopBtn = new QPushButton(QStringLiteral("▶ 开始监控"), this);
+    m_startStopBtn->setObjectName(QStringLiteral("memMonStartStopBtn"));
     m_startStopBtn->setMinimumWidth(116);
     m_startStopBtn->setToolTip(QStringLiteral("开始记录内存曲线与泄漏函数；再次点击可随时停止并自动生成可转发的离线 HTML 报告。"));
     row2->addWidget(m_startStopBtn);
@@ -918,7 +968,8 @@ void MemMonitorDialog::setupUi()
     // Row 3: 状态摘要与按阶段动态显现的快捷按钮（空闲时不摆一排灰色禁用按钮）
     auto *row4 = new QHBoxLayout;
     m_riskBadge = new QLabel(QStringLiteral("等待开始"), this);
-    m_riskBadge->setStyleSheet(QStringLiteral("background:#64748B;color:#fff;font-weight:700;padding:3px 10px;border-radius:10px;"));
+    m_riskBadge->setObjectName(QStringLiteral("memMonRiskBadge"));
+    m_riskBadge->setStyleSheet(QStringLiteral("QLabel#memMonRiskBadge{background:#64748B;color:#fff;font-weight:700;padding:3px 10px;border-radius:10px;}"));
     m_riskBadge->setToolTip(QStringLiteral(
         "自动诊断结论徽章（颜色代表风险高低）：\n"
         "• 灰色：等待开始或刚起步数据还少；\n"
@@ -930,12 +981,13 @@ void MemMonitorDialog::setupUi()
     m_elapsedLabel = new QLabel(this);
     m_elapsedLabel->setObjectName(QStringLiteral("memMonElapsedBadge"));
     m_elapsedLabel->setStyleSheet(QStringLiteral(
-        "background:#EFF6FF;color:#1E40AF;border:1px solid #BFDBFE;font-weight:600;padding:2px 9px;border-radius:10px;"));
+        "QLabel#memMonElapsedBadge{background:#EFF6FF;color:#1E40AF;border:1px solid #BFDBFE;font-weight:600;padding:2px 9px;border-radius:10px;}"));
     m_elapsedLabel->setToolTip(QStringLiteral("当前本次监控已连续记录的时长与样本条数（每秒自动刷新）。"));
     m_elapsedLabel->setVisible(false);
     row4->addWidget(m_elapsedLabel);
     m_statusLabel = new QLabel(this);
-    m_statusLabel->setStyleSheet(QStringLiteral("color:#334155;"));
+    m_statusLabel->setObjectName(QStringLiteral("memMonStatusLabel"));
+    m_statusLabel->setStyleSheet(QStringLiteral("QLabel#memMonStatusLabel{color:#334155;}"));
     row4->addWidget(m_statusLabel, 1);
     m_reconnectRemoteBtn = new QPushButton(QStringLiteral("接管该会话"), this);
     m_reconnectRemoteBtn->setToolTip(QStringLiteral("不中断远端正在运行的监控探针，直接接入实时拉取其已采集的曲线与泄漏堆栈。"));
@@ -956,14 +1008,20 @@ void MemMonitorDialog::setupUi()
         "非常实用的快速定位技巧：\n"
         "先让软件稳定运行，点一下这里把「之前已占用的内存」归零记为基准；\n"
         "接下来去操作几遍疑似漏内存的按钮，下方榜单就只会按「刚才新涨出来的内存」排第一名。"));
+    m_interimReportBtn = new QPushButton(QStringLiteral("生成阶段报告"), this);
+    m_interimReportBtn->setObjectName(QStringLiteral("memMonInterimReportBtn"));
+    m_interimReportBtn->setToolTip(QStringLiteral(
+        "不中断当前监控（不卸载探针、不重置基准），立即按截至目前的曲线与堆栈生成并打开一份阶段 HTML 报告；\n"
+        "后台生成报告期间，相关操作按钮会暂时冻结防止重复点击。"));
     m_openReportBtn = new QPushButton(QStringLiteral("打开最新报告"), this);
-    m_openReportBtn->setToolTip(QStringLiteral("用浏览器打开本次生成的离线 HTML 报告，单文件可直接微信/邮件发给同事查看。"));
+    m_openReportBtn->setToolTip(QStringLiteral("用浏览器打开本次生成的离线 HTML 报告，单文件离线保存，可直接分享查看。"));
     m_openDirBtn = new QPushButton(QStringLiteral("打开目录"), this);
     m_openDirBtn->setToolTip(QStringLiteral("在资源管理器中打开本次监控保存的原始 CSV、堆栈 JSON 与 HTML 报告文件夹。"));
     m_exportBundleBtn = new QPushButton(QStringLiteral("导出诊断包"), this);
     m_exportBundleBtn->setToolTip(QStringLiteral("把本次监控的报告和原始数据打包成 1 个 .zip 发给研发；研发拿到后可在自己电脑上导入并配 PDB 重新定位源码行。"));
     row4->addWidget(m_applyEngineBtn);
     row4->addWidget(m_baselineBtn);
+    row4->addWidget(m_interimReportBtn);
     row4->addWidget(m_openReportBtn);
     row4->addWidget(m_openDirBtn);
     row4->addWidget(m_exportBundleBtn);
@@ -993,6 +1051,13 @@ void MemMonitorDialog::setupUi()
         QStringLiteral("kpiCardWs"),
         &m_kpiWsVal, &m_kpiWsSub, this), 1);
     kpiRow->addWidget(makeKpiCard(
+        QStringLiteral("CPU 占用率"),
+        QStringLiteral("被测进程当前的处理器占用百分比（已按主机核数归一化，与 Windows 任务管理器 0~100% 口径一致）。\n"
+                       "• 干活时升高属正常现象；\n"
+                       "• 如果 CPU 已回落到 0% 空闲状态但左侧私有内存降不回去，就是实打实的内存泄漏。"),
+        QStringLiteral("kpiCardCpu"),
+        &m_kpiCpuVal, &m_kpiCpuSub, this), 1);
+    kpiRow->addWidget(makeKpiCard(
         QStringLiteral("句柄 / 线程 / GDI / USER"),
         QStringLiteral("软件向 Windows 借用的系统资源数量，任何一项只增不减都是资源泄漏：\n"
                        "• 句柄：文件、事件、内核对象等「通行证」，漏多了会拖慢甚至卡死；\n"
@@ -1013,7 +1078,8 @@ void MemMonitorDialog::setupUi()
     // Row 6: 自适应趋势图 + 从 0 起算勾选
     auto *chartHdr = new QHBoxLayout;
     auto *chartTitle = new QLabel(QStringLiteral("实时趋势曲线（默认自适应贴合范围放大显示爬坡趋势，悬停查看精确数值）"), this);
-    chartTitle->setStyleSheet(QStringLiteral("color:#334155;font-weight:600;"));
+    chartTitle->setObjectName(QStringLiteral("memMonChartTitle"));
+    chartTitle->setStyleSheet(QStringLiteral("QLabel#memMonChartTitle{color:#334155;font-weight:600;}"));
     chartHdr->addWidget(chartTitle);
     chartHdr->addStretch(1);
     m_zeroBaseCheck = new QCheckBox(QStringLiteral("Y 轴从 0 起算"), this);
@@ -1045,7 +1111,10 @@ void MemMonitorDialog::setupUi()
     stackLay->setContentsMargins(6, 6, 6, 6);
     auto *stTop = new QHBoxLayout;
     m_stackSummaryLabel = new QLabel(QStringLiteral("开启「精准定位（64KB 泊松采样）」或「精准全量」后，每 3 秒自动刷新未释放泄漏函数榜与源码行号。"), stackPage);
-    m_stackSummaryLabel->setStyleSheet(QStringLiteral("color:#334155;"));
+    m_stackSummaryLabel->setObjectName(QStringLiteral("memMonStackSummary"));
+    m_stackSummaryLabel->setStyleSheet(QStringLiteral("QLabel#memMonStackSummary{color:#334155;}"));
+    m_stackSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_stackSummaryLabel->setMinimumWidth(0);
     stTop->addWidget(m_stackSummaryLabel, 1);
     m_reparsePdbBtn = new QPushButton(QStringLiteral("更换本地 PDB 重解析…"), stackPage);
     m_reparsePdbBtn->setToolTip(QStringLiteral("如果下表只看到「模块+0x偏移」看不到函数名，点这里指向对应版本的 .pdb 文件夹即可 1 秒重新翻译出函数名与代码行号。"));
@@ -1064,7 +1133,11 @@ void MemMonitorDialog::setupUi()
     const QStringList funcHeaderTips = {
         QStringLiteral("最可能漏内存的业务函数名（已自动跳过系统底层库，直指你的业务代码）。"),
         QStringLiteral("这个函数属于哪个 .exe 或 .dll 文件。"),
-        QStringLiteral("内存是通过哪种方式申请的：\n• Heap：常规 C++/Qt new、malloc 等小中型堆内存；\n• VirtualAlloc：直接向系统要的大块内存（常见于大图、点云、相机驱动缓存）。"),
+        QStringLiteral("内存是通过哪种方式申请的：\n"
+                       "• CRT（C/C++ 堆）：常规 new / malloc / std::vector 等运行库堆内存（业务泄漏最常见）；\n"
+                       "• Heap（系统堆）：直接调 Windows HeapAlloc 的系统或第三方库原生堆；\n"
+                       "• VirtualAlloc（大块内存）：直接向系统要的大块虚拟内存（大图、点云、相机/驱动缓存）；\n"
+                       "• CoTaskMem（COM 堆）：Windows COM 组件分配的内存（对话框、DirectShow/WIC 等）。"),
         QStringLiteral("点过「设为对比基准」之后，这个函数新涨出来且还没释放的净增内存（重点看这一列！）。"),
         QStringLiteral("从启动捕获以来，这个函数累计申请且至今还没归还的总内存大小。"),
         QStringLiteral("至今还没释放的内存块数量；块数不断线性上涨说明每次调用都忘了释放。"),
@@ -1076,8 +1149,15 @@ void MemMonitorDialog::setupUi()
     m_funcTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_funcTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_funcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_funcTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_funcTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    m_funcTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    m_funcTable->horizontalHeader()->setStretchLastSection(true);
+    m_funcTable->setColumnWidth(0, 320);
+    m_funcTable->setColumnWidth(1, 165);
+    m_funcTable->setColumnWidth(2, 165);
+    m_funcTable->setColumnWidth(3, 105);
+    m_funcTable->setColumnWidth(4, 100);
+    m_funcTable->setColumnWidth(5, 82);
+    m_funcTable->setColumnWidth(6, 160);
 
     m_stackDetailEdit = new QPlainTextEdit(splitter);
     m_stackDetailEdit->setReadOnly(true);
@@ -1096,7 +1176,7 @@ void MemMonitorDialog::setupUi()
     auto *cycBar = new QHBoxLayout;
     cycBar->addWidget(new QLabel(QStringLiteral("业务动作名："), cycPage));
     m_cycleNameEdit = new QLineEdit(QStringLiteral("业务循环复测"), cycPage);
-    m_cycleNameEdit->setToolTip(QStringLiteral("给这组重复测试起个名字，例如「切换配方」「拍一次3D图」，最终会写进离线报告。"));
+    m_cycleNameEdit->setToolTip(QStringLiteral("给这组重复测试起个名字，例如「打开关闭窗口」「重复执行一次核心任务」，最终会写进离线报告。"));
     cycBar->addWidget(m_cycleNameEdit, 1);
     cycBar->addWidget(new QLabel(QStringLiteral("泄漏阈值(MB/轮)："), cycPage));
     m_cycleLimitSpin = new QDoubleSpinBox(cycPage);
@@ -1137,7 +1217,15 @@ void MemMonitorDialog::setupUi()
     for (int col = 0; col < cycHeaderTips.size(); ++col) {
         if (auto *hi = m_cycleTable->horizontalHeaderItem(col)) hi->setToolTip(cycHeaderTips[col]);
     }
-    m_cycleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_cycleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    m_cycleTable->horizontalHeader()->setStretchLastSection(true);
+    m_cycleTable->setColumnWidth(0, 66);
+    m_cycleTable->setColumnWidth(1, 146);
+    m_cycleTable->setColumnWidth(2, 118);
+    m_cycleTable->setColumnWidth(3, 110);
+    m_cycleTable->setColumnWidth(4, 104);
+    m_cycleTable->setColumnWidth(5, 104);
+    m_cycleTable->setColumnWidth(6, 210);
     m_cycleTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     cycLay->addWidget(m_cycleTable, 1);
     m_tabs->addTab(cycPage, QStringLiteral("业务循环分析"));
@@ -1188,6 +1276,7 @@ void MemMonitorDialog::setupUi()
     connect(m_applyEngineBtn, &QPushButton::clicked, this, &MemMonitorDialog::onApplyStackEngineClicked);
     connect(m_baselineBtn, &QPushButton::clicked, this, &MemMonitorDialog::onSetBaselineClicked);
     connect(m_reparsePdbBtn, &QPushButton::clicked, this, &MemMonitorDialog::onReparseWithCustomPdb);
+    connect(m_interimReportBtn, &QPushButton::clicked, this, &MemMonitorDialog::onInterimReportClicked);
     connect(m_openReportBtn, &QPushButton::clicked, this, &MemMonitorDialog::onOpenLatestReport);
     connect(m_openDirBtn, &QPushButton::clicked, this, &MemMonitorDialog::onOpenRunDir);
     connect(m_exportBundleBtn, &QPushButton::clicked, this, &MemMonitorDialog::onExportBundleClicked);
@@ -1667,6 +1756,7 @@ void MemMonitorDialog::onPickProcessClicked()
 
 void MemMonitorDialog::onStartOrStopClicked()
 {
+    if (m_generatingReport) return;
     if (isMonitoringActive()) {
         m_client->stopMonitoring(QStringLiteral("用户手动停止"));
         return;
@@ -1674,7 +1764,7 @@ void MemMonitorDialog::onStartOrStopClicked()
 
     MemRunConfig cfg = buildCurrentRunConfig();
     if (cfg.targetName.trimmed().isEmpty()) {
-        RoundedMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择被测进程或输入进程名（如 VisionFormatWork.exe）。"));
+        RoundedMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择被测进程或输入进程名（如 MyApp.exe）。"));
         return;
     }
     bool autoDowngradedX86 = false;
@@ -1726,6 +1816,8 @@ void MemMonitorDialog::onStartOrStopClicked()
     m_monitorStartedUtc = QDateTime::currentDateTimeUtc();
     m_finalElapsedSec = 0.0;
     m_baselineSetInRun = false;
+    m_pendingFinalReport = false;
+    m_pendingFinalOpenAfter = false;
     if (m_elapsedTimer) m_elapsedTimer->start();
     updateElapsedLabel();
     saveCurrentManifest(false);
@@ -1789,6 +1881,12 @@ void MemMonitorDialog::onReparseWithCustomPdb()
     refreshLiveStacksTab();
     refreshAnalysisTab();
     appendLogLine(QStringLiteral("已使用指定 PDB 目录重解析完成：%1（%2）").arg(pdbDir, m_liveProfile.symbolStatus));
+}
+
+void MemMonitorDialog::onInterimReportClicked()
+{
+    if (!isMonitoringActive() || m_generatingReport) return;
+    generateHtmlReport(true, true);
 }
 
 void MemMonitorDialog::onOpenLatestReport()
@@ -1861,7 +1959,8 @@ void MemMonitorDialog::onShowHistoryDialog()
     lay->addLayout(filterRow);
 
     auto *statusLbl = new QLabel(&dlg);
-    statusLbl->setStyleSheet(QStringLiteral("color:#475569;font-size:12px;"));
+    statusLbl->setObjectName(QStringLiteral("memMonHistoryStatus"));
+    statusLbl->setStyleSheet(QStringLiteral("QLabel#memMonHistoryStatus{color:#475569;font-size:12px;}"));
     lay->addWidget(statusLbl);
 
     auto *table = new QTableWidget(0, 8, &dlg);
@@ -1875,13 +1974,15 @@ void MemMonitorDialog::onShowHistoryDialog()
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setAlternatingRowColors(true);
     table->verticalHeader()->hide();
-    table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table->horizontalHeader()->setStretchLastSection(true);
     table->setColumnWidth(0, 146);
     table->setColumnWidth(1, 185);
     table->setColumnWidth(2, 82);
     table->setColumnWidth(3, 94);
     table->setColumnWidth(4, 92);
     table->setColumnWidth(5, 68);
+    table->setColumnWidth(6, 220);
     table->setColumnWidth(7, 74);
     lay->addWidget(table, 1);
 
@@ -2412,15 +2513,22 @@ void MemMonitorDialog::updateControlStates()
     m_intervalSpin->setEnabled(!running);
     m_durationCombo->setEnabled(!running);
     if (m_autoBaselineCheck) m_autoBaselineCheck->setEnabled(!running);
-    m_startStopBtn->setText(running ? QStringLiteral("■ 停止并出报告") : QStringLiteral("▶ 开始监控"));
+    const bool busyReport = m_generatingReport;
+    m_startStopBtn->setEnabled(!busyReport);
+    m_startStopBtn->setText(running
+        ? QStringLiteral("■ 停止并出报告")
+        : (busyReport ? QStringLiteral("生成报告中…") : QStringLiteral("▶ 开始监控")));
     m_startStopBtn->setStyleSheet(running
-        ? QStringLiteral("QPushButton{background:#DC2626;color:#FFFFFF;border:1px solid #B91C1C;border-radius:5px;padding:4px 12px;font-weight:600;}"
-                         "QPushButton:hover{background:#B91C1C;}")
-        : QStringLiteral("QPushButton{background:#2563EB;color:#FFFFFF;border:1px solid #1D4ED8;border-radius:5px;padding:4px 12px;font-weight:600;}"
-                         "QPushButton:hover{background:#1D4ED8;}"));
+        ? QStringLiteral("QPushButton#memMonStartStopBtn{background:#DC2626;color:#FFFFFF;border:1px solid #B91C1C;border-radius:5px;padding:4px 12px;font-weight:600;}"
+                         "QPushButton#memMonStartStopBtn:hover{background:#B91C1C;}"
+                         "QPushButton#memMonStartStopBtn:disabled{background:#94A3B8;border-color:#94A3B8;color:#F8FAFC;}")
+        : QStringLiteral("QPushButton#memMonStartStopBtn{background:#2563EB;color:#FFFFFF;border:1px solid #1D4ED8;border-radius:5px;padding:4px 12px;font-weight:600;}"
+                         "QPushButton#memMonStartStopBtn:hover{background:#1D4ED8;}"
+                         "QPushButton#memMonStartStopBtn:disabled{background:#94A3B8;border-color:#94A3B8;color:#F8FAFC;}"));
 
     const bool hasReport = !m_latestReportHtml.isEmpty() && QFileInfo::exists(m_latestReportHtml);
     const bool hasDir = !m_runDir.isEmpty() && QFileInfo(m_runDir).isDir();
+    const bool hasInterimData = !m_samples.isEmpty() || m_liveProfile.valid || m_layer1Latest.ok;
 
     bool engineChanged = false;
     if (running) {
@@ -2429,26 +2537,45 @@ void MemMonitorDialog::updateControlStates()
                         || (cur.stackEngine == StackEngineMode::DevPrecisionHook && cur.hookSampleBytes != m_activeConfig.hookSampleBytes);
     }
     m_applyEngineBtn->setVisible(running && (engineChanged || m_advancedPanel->isVisible()));
-    m_applyEngineBtn->setEnabled(running);
+    m_applyEngineBtn->setEnabled(running && !busyReport);
     m_baselineBtn->setVisible(running);
-    m_baselineBtn->setEnabled(running);
+    m_baselineBtn->setEnabled(running && !busyReport);
+    if (m_interimReportBtn) {
+        m_interimReportBtn->setVisible(running);
+        m_interimReportBtn->setEnabled(running && !busyReport && hasInterimData);
+        m_interimReportBtn->setText(busyReport ? QStringLiteral("生成报告中…") : QStringLiteral("生成阶段报告"));
+    }
     m_openReportBtn->setVisible(hasReport);
-    m_openReportBtn->setEnabled(hasReport);
+    m_openReportBtn->setEnabled(hasReport && !busyReport);
     m_openDirBtn->setVisible(hasDir && !running);
     m_openDirBtn->setEnabled(hasDir);
     m_exportBundleBtn->setVisible(hasDir && !running);
-    m_exportBundleBtn->setEnabled(hasDir);
+    m_exportBundleBtn->setEnabled(hasDir && !busyReport);
+    if (m_reparsePdbBtn) m_reparsePdbBtn->setEnabled(!busyReport);
 
     m_cycleStartBtn->setEnabled(running && !m_cycleActive);
     m_cycleRecordBtn->setEnabled(running && m_cycleActive);
     m_cycleEndBtn->setEnabled(running && m_cycleActive);
 }
 
+int MemMonitorDialog::resolvedHostCpuCores() const
+{
+    const int parsed = m_client ? parseHostCpuCoresFromSummary(m_client->hostSystemSummary()) : 0;
+    if (parsed > 0) return parsed;
+    if (m_activeConfig.mode == TargetMode::Local) {
+        const int n = QThread::idealThreadCount();
+        if (n > 0) return n;
+    }
+    return 0;
+}
+
 void MemMonitorDialog::updateKpiCards()
 {
     const QString col = riskBadgeColorHex(m_verdict.level);
     m_riskBadge->setText(m_verdict.title.isEmpty() ? QStringLiteral("等待采样") : m_verdict.title);
-    m_riskBadge->setStyleSheet(QStringLiteral("background:%1;color:#fff;font-weight:700;padding:3px 10px;border-radius:10px;").arg(col));
+    m_riskBadge->setStyleSheet(QStringLiteral("QLabel#memMonRiskBadge{background:%1;color:#fff;font-weight:700;padding:3px 10px;border-radius:10px;}").arg(col));
+    const int cpuCores = resolvedHostCpuCores();
+    if (m_chart) m_chart->setHostCpuCores(cpuCores);
 
     if (!m_samples.isEmpty()) {
         const auto &first = m_samples.first();
@@ -2468,7 +2595,24 @@ void MemMonitorDialog::updateKpiCards()
         }
 
         m_kpiWsVal->setText(QStringLiteral("%1 MB").arg(last.wsMB, 0, 'f', 2));
-        m_kpiWsSub->setText(QStringLiteral("PID %1 · CPU %2%").arg(last.pid).arg(last.cpuPercent >= 0 ? QString::number(last.cpuPercent, 'f', 1) : QStringLiteral("N/A")));
+        const double wsDelta = last.wsMB - first.wsMB;
+        m_kpiWsSub->setText(QStringLiteral("全程 %1%2 MB · PID %3")
+                                .arg(wsDelta >= 0 ? QStringLiteral("+") : QString())
+                                .arg(wsDelta, 0, 'f', 2)
+                                .arg(last.pid));
+
+        const CpuUsageSummary cpuSum = summarizeCpuUsage(m_samples, cpuCores);
+        if (m_kpiCpuVal && m_kpiCpuSub) {
+            if (cpuSum.valid) {
+                m_kpiCpuVal->setText(QStringLiteral("%1%").arg(cpuSum.current, 0, 'f', 1));
+                m_kpiCpuSub->setText(QStringLiteral("均值 %1% · 峰值 %2%")
+                                         .arg(cpuSum.avg, 0, 'f', 1)
+                                         .arg(cpuSum.max, 0, 'f', 1));
+            } else {
+                m_kpiCpuVal->setText(QStringLiteral("—"));
+                m_kpiCpuSub->setText(QStringLiteral("等待 CPU 采样"));
+            }
+        }
 
         m_kpiResVal->setText(QStringLiteral("%1 / %2 / %3 / %4")
                                  .arg(last.handles >= 0 ? QString::number(last.handles) : QStringLiteral("—"))
@@ -2591,11 +2735,13 @@ void MemMonitorDialog::refreshLiveStacksTab()
         ? QStringLiteral("PDB：匹配 %1 / 不匹配 %2 / 缺失 %3 / 无RSDS %4")
               .arg(pdbMatched).arg(pdbMismatch).arg(pdbMissing).arg(pdbNoRsds)
         : m_liveProfile.symbolStatus;
-    m_stackSummaryLabel->setText(QStringLiteral(
+    const QString summaryLine = QStringLiteral(
         "引擎：%1 | 采样时间：%2 | 分配/释放：%3/%4（丢包 %5） | 相对基准净增：%6 | %7")
         .arg(engLabel, m_liveProfile.timestampText)
         .arg(m_liveProfile.totalAllocEvents).arg(m_liveProfile.totalFreeEvents).arg(m_liveProfile.lostEvents)
-        .arg(formatSignedBytes(m_liveProfile.totalDeltaBytes), pdbAuditShort));
+        .arg(formatSignedBytes(m_liveProfile.totalDeltaBytes), pdbAuditShort);
+    m_stackSummaryLabel->setText(summaryLine);
+    m_stackSummaryLabel->setToolTip(summaryLine);
 
     const int prevRow = m_funcTable->currentRow();
     const int n = std::min(50, m_liveProfile.topFunctions.size());
@@ -2632,7 +2778,9 @@ void MemMonitorDialog::refreshLiveStacksTab()
         }
         m_funcTable->setItem(i, 0, fnItem);
         m_funcTable->setItem(i, 1, modItem);
-        m_funcTable->setItem(i, 2, new QTableWidgetItem(fn.kind));
+        auto *kindItem = new QTableWidgetItem(formatAllocKindZh(fn.kind));
+        kindItem->setToolTip(formatAllocKindTip(fn.kind));
+        m_funcTable->setItem(i, 2, kindItem);
         m_funcTable->setItem(i, 3, new QTableWidgetItem(formatSignedBytes(fn.deltaBytes)));
         m_funcTable->setItem(i, 4, new QTableWidgetItem(formatBytes(fn.liveBytes)));
         m_funcTable->setItem(i, 5, new QTableWidgetItem(QString::number(fn.liveCount)));
@@ -2765,11 +2913,29 @@ void MemMonitorDialog::saveCurrentManifest(bool completed)
     saveRunManifest(m_runDir, m);
 }
 
-void MemMonitorDialog::generateHtmlReport(bool openAfter)
+void MemMonitorDialog::generateHtmlReport(bool openAfter, bool interim)
 {
     if (m_runDir.isEmpty()) return;
+    if (m_generatingReport) {
+        if (!interim) {
+            m_pendingFinalReport = true;
+            m_pendingFinalOpenAfter = m_pendingFinalOpenAfter || openAfter;
+        }
+        return;
+    }
+    if (interim && m_samples.isEmpty() && !m_liveProfile.valid && !m_layer1Latest.ok) {
+        m_statusLabel->setText(QStringLiteral("尚未收到采样数据，请稍等几秒再生成阶段报告。"));
+        return;
+    }
+    if (interim && !m_samples.isEmpty()) {
+        m_verdict = analyzeSamples(m_samples, m_activeConfig.warmupMinutes, m_activeConfig.minSteadyHours,
+                                   m_activeConfig.sampleIntervalSec, true);
+        updateKpiCards();
+    }
+
     ReportContext ctx;
     ctx.runId = m_runId;
+    ctx.reportKind = interim ? QStringLiteral("Interim") : QStringLiteral("Final");
     ctx.toolVersion = QCoreApplication::applicationVersion();
     ctx.hostSystemSummary = m_client->hostSystemSummary();
     ctx.config = m_activeConfig;
@@ -2785,16 +2951,53 @@ void MemMonitorDialog::generateHtmlReport(bool openAfter)
     ctx.cycleGroups = m_cycleGroups;
 
     const QString safeProc = QFileInfo(m_activeConfig.targetName).completeBaseName();
-    const QString outHtml = QDir(m_runDir).filePath(QStringLiteral("MemoryReport_%1_%2.html").arg(safeProc, m_runId));
-    QString err;
-    if (writeHtmlReport(outHtml, ctx, &err)) {
-        m_latestReportHtml = outHtml;
-        appendLogLine(QStringLiteral("已生成离线 HTML 报告：%1").arg(QDir::toNativeSeparators(outHtml)));
-        updateControlStates();
-        if (openAfter) QDesktopServices::openUrl(QUrl::fromLocalFile(outHtml));
-    } else {
-        appendLogLine(QStringLiteral("生成 HTML 报告失败：%1").arg(err));
-    }
+    const QString outHtml = interim
+        ? QDir(m_runDir).filePath(QStringLiteral("MemoryReport_%1_%2_interim_%3.html")
+              .arg(safeProc, m_runId, QDateTime::currentDateTime().toString(QStringLiteral("HHmmss"))))
+        : QDir(m_runDir).filePath(QStringLiteral("MemoryReport_%1_%2.html").arg(safeProc, m_runId));
+
+    m_generatingReport = true;
+    updateControlStates();
+    appendLogLine(interim
+        ? QStringLiteral("正在后台生成阶段 HTML 报告（监控不中断），请稍候…")
+        : QStringLiteral("正在后台生成离线 HTML 报告，请稍候…"));
+
+    QPointer<MemMonitorDialog> self(this);
+    auto *worker = QThread::create([self, ctx = std::move(ctx), outHtml, openAfter, interim]() {
+        QString err;
+        const bool ok = writeHtmlReport(outHtml, ctx, &err);
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, ok, err, outHtml, openAfter, interim]() {
+            if (!self) return;
+            self->m_generatingReport = false;
+            if (ok) {
+                self->m_latestReportHtml = outHtml;
+                if (!interim) {
+                    self->saveCurrentManifest(true);
+                    if (!self->isMonitoringActive()) {
+                        self->m_statusLabel->setText(QStringLiteral("监控已结束 · 已生成离线 HTML 报告，可点击右侧「打开最新报告」查看。"));
+                    }
+                } else {
+                    self->m_statusLabel->setText(QStringLiteral("已生成阶段 HTML 报告（监控仍在后台持续采集），可随时点击「打开最新报告」查看。"));
+                }
+                self->appendLogLine(QStringLiteral("已生成%1：%2")
+                                        .arg(interim ? QStringLiteral("阶段 HTML 报告") : QStringLiteral("离线 HTML 报告"),
+                                             QDir::toNativeSeparators(outHtml)));
+                if (openAfter) QDesktopServices::openUrl(QUrl::fromLocalFile(outHtml));
+            } else {
+                self->appendLogLine(QStringLiteral("生成 HTML 报告失败：%1").arg(err));
+            }
+            self->updateControlStates();
+            if (self->m_pendingFinalReport) {
+                const bool openFinal = self->m_pendingFinalOpenAfter;
+                self->m_pendingFinalReport = false;
+                self->m_pendingFinalOpenAfter = false;
+                self->generateHtmlReport(openFinal, false);
+            }
+        }, Qt::QueuedConnection);
+    });
+    QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void MemMonitorDialog::openLocalSourceLine(const QString &sourceFile, int line)

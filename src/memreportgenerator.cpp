@@ -182,7 +182,9 @@ QString fmtSigned(double v, int prec = 2)
 }
 
 // 自适应 Y 轴缩放矢量 SVG 双趋势图：让 2883->2987 MB 这种高基线爬坡一目了然！
-QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<MemTimelineMarker> &markers)
+QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples,
+                               const QVector<MemTimelineMarker> &markers,
+                               int hostCpuCores = 0)
 {
     if (samples.size() < 2) {
         return QStringLiteral("<p style='color:#64748B;'>样本数不足 2 条，暂无法绘制趋势图。</p>");
@@ -199,6 +201,8 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
     double privMin = pts.first().privateMB, privMax = pts.first().privateMB;
     double wsMin = pts.first().wsMB, wsMax = pts.first().wsMB;
     double maxRes = 10.0;
+    bool hasCpu = false;
+    double cpuMax = 0.0;
     bool hasGpu = false;
     double gpuDedMax = 0.0, gpuShrMax = 0.0;
     for (const auto &s : pts) {
@@ -210,12 +214,23 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
         if (s.gdi > 0) maxRes = std::max(maxRes, double(s.gdi));
         if (s.user > 0) maxRes = std::max(maxRes, double(s.user));
         if (s.threads > 0) maxRes = std::max(maxRes, double(s.threads));
+        const double nc = normalizeCpuPercent(s.cpuPercent, hostCpuCores);
+        if (nc >= 0.0) {
+            hasCpu = true;
+            cpuMax = std::max(cpuMax, nc);
+        }
         if (s.gpuDedicatedMB > 0.0 || s.gpuSharedMB > 0.0) {
             hasGpu = true;
             if (s.gpuDedicatedMB > 0.0) gpuDedMax = std::max(gpuDedMax, s.gpuDedicatedMB);
             if (s.gpuSharedMB > 0.0) gpuShrMax = std::max(gpuShrMax, s.gpuSharedMB);
         }
     }
+
+    const double cpuAxisMax = hasCpu
+        ? (hostCpuCores > 0
+               ? std::clamp(std::ceil(std::max(10.0, cpuMax * 1.15) / 10.0) * 10.0, 20.0, 100.0)
+               : std::max(20.0, std::ceil(cpuMax * 1.15 / 10.0) * 10.0))
+        : 100.0;
 
     // 自适应 Private 轴范围（上下留 12% 边距，最小跨度 4 MB）
     const double pSpan = std::max(4.0, privMax - privMin);
@@ -301,6 +316,11 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
                    .arg(padL).arg(y, 0, 'f', 1).arg(W - padR);
         svg += QStringLiteral("<text x='%1' y='%2' font-size='10.5' fill='#64748B' text-anchor='end'>%3</text>")
                    .arg(padL - 6).arg(y + 4, 0, 'f', 1).arg(v, 0, 'f', 0);
+        if (hasCpu) {
+            const double cv = cpuAxisMax * (1.0 - g / 3.0);
+            svg += QStringLiteral("<text x='%1' y='%2' font-size='10.5' fill='#E11D48' text-anchor='start'>%3%</text>")
+                       .arg(W - padR + 6).arg(y + 4, 0, 'f', 1).arg(cv, 0, 'f', 0);
+        }
     }
     svg += QStringLiteral("<polyline fill='none' stroke='#16A34A' stroke-width='1.8' points='%1'/>")
                .arg(buildPoly([](const MemSample &s) { return double(s.handles); }, 0.0, maxRes, H2));
@@ -310,13 +330,26 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
                .arg(buildPoly([](const MemSample &s) { return double(s.user); }, 0.0, maxRes, H2));
     svg += QStringLiteral("<polyline fill='none' stroke='#EA580C' stroke-width='1.6' points='%1'/>")
                .arg(buildPoly([](const MemSample &s) { return double(s.threads); }, 0.0, maxRes, H2));
+    if (hasCpu) {
+        svg += QStringLiteral("<polyline fill='none' stroke='#E11D48' stroke-width='1.7' stroke-dasharray='5,2' points='%1'/>")
+                   .arg(buildPoly([hostCpuCores](const MemSample &s) { return normalizeCpuPercent(s.cpuPercent, hostCpuCores); }, 0.0, cpuAxisMax, H2));
+    }
     svg += QStringLiteral("<text x='%1' y='16' font-size='11' fill='#16A34A'>■ 句柄数</text>").arg(padL);
     svg += QStringLiteral("<text x='%1' y='16' font-size='11' fill='#9333EA'>■ GDI 对象</text>").arg(padL + 85);
     svg += QStringLiteral("<text x='%1' y='16' font-size='11' fill='#0891B2'>■ USER 对象</text>").arg(padL + 175);
     svg += QStringLiteral("<text x='%1' y='16' font-size='11' fill='#EA580C'>■ 线程数</text>").arg(padL + 275);
+    if (hasCpu) {
+        svg += QStringLiteral("<text x='%1' y='16' font-size='11' font-weight='600' fill='#E11D48' text-anchor='end'>■ CPU 占用（右轴%2，峰值 %3%）</text>")
+                   .arg(W - padR)
+                   .arg(hostCpuCores > 0 ? QStringLiteral(" · 整机%") : QStringLiteral(" · 单核%"))
+                   .arg(cpuMax, 0, 'f', 1);
+    }
     svg += QStringLiteral("<line class='rrs-vline' x1='0' y1='%1' x2='0' y2='%2' stroke='#475569' stroke-dasharray='3,3' stroke-width='1.1' visibility='hidden'/>")
                .arg(padT).arg(H2 - padB);
     svg += QStringLiteral("<circle class='rrs-dot-res' cx='0' cy='0' r='3.5' fill='#16A34A' stroke='#fff' stroke-width='1.5' visibility='hidden'/>");
+    if (hasCpu) {
+        svg += QStringLiteral("<circle class='rrs-dot-cpu' cx='0' cy='0' r='3.5' fill='#E11D48' stroke='#fff' stroke-width='1.5' visibility='hidden'/>");
+    }
     svg += QStringLiteral("</svg>");
 
     // Chart 3 (按需显示): GPU 专用显存 / 共享显存趋势（核显机台重点看共享显存！）
@@ -374,7 +407,8 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
         const auto &s = pts[i];
         if (i > 0) jsonPts += QLatin1Char(',');
         const double xn = (s.elapsedSec - tMin) / (tMax - tMin);
-        jsonPts += QStringLiteral("[%1,\"%2\",%3,%4,%5,%6,%7,%8,%9,%10,%11]")
+        const double nc = normalizeCpuPercent(s.cpuPercent, hostCpuCores);
+        jsonPts += QStringLiteral("[%1,\"%2\",%3,%4,%5,%6,%7,%8,%9,%10,%11,%12]")
                        .arg(xn, 0, 'f', 5)
                        .arg(jsonEscapeJs(s.timestampText))
                        .arg(s.privateMB, 0, 'f', 2)
@@ -385,7 +419,8 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
                        .arg(s.user)
                        .arg(s.gpuDedicatedMB, 0, 'f', 1)
                        .arg(s.gpuSharedMB, 0, 'f', 1)
-                       .arg(s.privateMB - basePriv, 0, 'f', 2);
+                       .arg(s.privateMB - basePriv, 0, 'f', 2)
+                       .arg(nc, 0, 'f', 1);
     }
     jsonPts += QLatin1Char(']');
 
@@ -406,7 +441,7 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
     svg += QStringLiteral(
         "<script>(function(){\n"
         "var P=%1,MK=%2;\n"
-        "var C={W:%3,pL:%4,pR:%5,pT:%6,pB:%7,H1:%8,H2:%9,H3:%10,pLo:%11,pHi:%12,wLo:%13,wHi:%14,zHi:%15,rMax:%16,gMax:%17,hasGpu:%18};\n"
+        "var C={W:%3,pL:%4,pR:%5,pT:%6,pB:%7,H1:%8,H2:%9,H3:%10,pLo:%11,pHi:%12,wLo:%13,wHi:%14,zHi:%15,rMax:%16,gMax:%17,hasGpu:%18,cMax:%19,hasCpu:%20};\n"
         "var zeroBase=false;\n"
         "var stage=document.getElementById('rrsChartStage'),tip=document.getElementById('rrsChartTip');\n"
         "if(!stage||!tip||!P.length)return;\n"
@@ -428,22 +463,24 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
         "function fmtS(v){return (v>=0?'+':'')+v.toFixed(2);}\n"
         "function escH(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n"
         "function findIdx(xn){var lo=0,hi=P.length-1;while(lo<hi){var m=(lo+hi)>>1;if(P[m][0]<xn)lo=m+1;else hi=m;}if(lo>0&&Math.abs(P[lo-1][0]-xn)<Math.abs(P[lo][0]-xn))lo--;return lo;}\n"
-        "function hideAll(){tip.style.display='none';for(var i=0;i<svgs.length;i++){var ls=svgs[i].querySelectorAll('.rrs-vline,.rrs-dot-priv,.rrs-dot-ws,.rrs-dot-res,.rrs-dot-gpu');for(var j=0;j<ls.length;j++)ls[j].setAttribute('visibility','hidden');}}\n"
+        "function hideAll(){tip.style.display='none';for(var i=0;i<svgs.length;i++){var ls=svgs[i].querySelectorAll('.rrs-vline,.rrs-dot-priv,.rrs-dot-ws,.rrs-dot-res,.rrs-dot-cpu,.rrs-dot-gpu');for(var j=0;j<ls.length;j++)ls[j].setAttribute('visibility','hidden');}}\n"
         "function showAt(idx,ev){\n"
         "  var d=P[idx],rg=curRange(),x=C.pL+d[0]*(C.W-C.pL-C.pR);\n"
         "  for(var i=0;i<svgs.length;i++){\n"
         "    var s=svgs[i],vl=s.querySelector('.rrs-vline');\n"
         "    if(vl){vl.setAttribute('x1',x.toFixed(1));vl.setAttribute('x2',x.toFixed(1));vl.setAttribute('visibility','visible');}\n"
-        "    var dp=s.querySelector('.rrs-dot-priv'),dw=s.querySelector('.rrs-dot-ws'),dr=s.querySelector('.rrs-dot-res'),dg=s.querySelector('.rrs-dot-gpu');\n"
+        "    var dp=s.querySelector('.rrs-dot-priv'),dw=s.querySelector('.rrs-dot-ws'),dr=s.querySelector('.rrs-dot-res'),dc=s.querySelector('.rrs-dot-cpu'),dg=s.querySelector('.rrs-dot-gpu');\n"
         "    if(dp){dp.setAttribute('cx',x.toFixed(1));dp.setAttribute('cy',mapY(d[2],rg.pLo,rg.pHi,C.H1).toFixed(1));dp.setAttribute('visibility','visible');}\n"
         "    if(dw){dw.setAttribute('cx',x.toFixed(1));dw.setAttribute('cy',mapY(d[3],rg.wLo,rg.wHi,C.H1).toFixed(1));dw.setAttribute('visibility','visible');}\n"
         "    if(dr&&d[4]>=0){dr.setAttribute('cx',x.toFixed(1));dr.setAttribute('cy',mapY(d[4],0,C.rMax,C.H2).toFixed(1));dr.setAttribute('visibility','visible');}\n"
+        "    if(dc&&d[11]>=0){dc.setAttribute('cx',x.toFixed(1));dc.setAttribute('cy',mapY(d[11],0,C.cMax,C.H2).toFixed(1));dc.setAttribute('visibility','visible');}\n"
         "    if(dg&&d[9]>=0){dg.setAttribute('cx',x.toFixed(1));dg.setAttribute('cy',mapY(d[9],0,C.gMax,C.H3).toFixed(1));dg.setAttribute('visibility','visible');}\n"
         "  }\n"
         "  var html='<div style=\"font-weight:700;margin-bottom:3px;color:#93C5FD;\">'+escH(d[1])+'</div>'\n"
         "    +'<div>私有内存 Private：<b>'+d[2].toFixed(2)+' MB</b>（相对起点 '+fmtS(d[10])+' MB）</div>'\n"
         "    +'<div>物理内存 WS：'+d[3].toFixed(2)+' MB</div>'\n"
         "    +'<div>句柄 / 线程 / GDI / USER：'+fmtI(d[4])+' / '+fmtI(d[5])+' / '+fmtI(d[6])+' / '+fmtI(d[7])+'</div>';\n"
+        "  if(C.hasCpu){html+='<div>CPU 占用率：<b>'+(d[11]>=0?d[11].toFixed(1)+'%':'N/A')+'</b></div>';}\n"
         "  if(C.hasGpu){html+='<div>GPU 显存（专用 / 共享）：'+(d[8]>=0?d[8].toFixed(1):'N/A')+' / '+(d[9]>=0?d[9].toFixed(1)+' MB':'N/A')+'</div>';}\n"
         "  for(var k=0;k<MK.length;k++){if(Math.abs(MK[k][0]-d[0])<=0.02){html+='<div style=\"color:#FDE047;margin-top:2px;\">事件 ['+escH(MK[k][2])+']：'+escH(MK[k][3])+'（'+escH(MK[k][1])+'）</div>';break;}}\n"
         "  tip.innerHTML=html;tip.style.display='block';\n"
@@ -469,7 +506,9 @@ QString buildAdaptiveSvgCharts(const QVector<MemSample> &samples, const QVector<
         .arg(wLo, 0, 'f', 3).arg(wHi, 0, 'f', 3)
         .arg(zeroBothMax, 0, 'f', 3)
         .arg(maxRes, 0, 'f', 2).arg(gpuMax, 0, 'f', 2)
-        .arg(hasGpu ? QStringLiteral("true") : QStringLiteral("false"));
+        .arg(hasGpu ? QStringLiteral("true") : QStringLiteral("false"))
+        .arg(cpuAxisMax, 0, 'f', 1)
+        .arg(hasCpu ? QStringLiteral("true") : QStringLiteral("false"));
     return svg;
 }
 
@@ -567,8 +606,10 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
         && ctx.verdict.mainSegmentIndex < ctx.verdict.segments.size())
         ? &ctx.verdict.segments[ctx.verdict.mainSegmentIndex] : nullptr;
 
+    const bool isInterimReport = (ctx.reportKind.compare(QStringLiteral("Interim"), Qt::CaseInsensitive) == 0);
     ts << "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\n"
-       << "<title>内存泄漏分析报告 - " << esc(ctx.config.targetName) << "</title>\n"
+       << "<title>" << (isInterimReport ? QStringLiteral("内存泄漏阶段报告 - ") : QStringLiteral("内存泄漏分析报告 - "))
+       << esc(ctx.config.targetName) << "</title>\n"
        << "<style>\n"
        << "body{font-family:'Microsoft YaHei','Segoe UI',sans-serif;background:#F5F7FA;margin:0;padding:24px;color:#1F2937;font-size:14px;line-height:1.6}\n"
        << ".wrap{max-width:1060px;margin:0 auto;background:#fff;padding:28px 34px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.06)}\n"
@@ -584,8 +625,8 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
        << "table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0 14px}\n"
        << "th,td{border:1px solid #E2E8F0;padding:6px 9px;text-align:left;vertical-align:top}\n"
        << "th{background:#F1F5F9;color:#1E293B;font-weight:600} td.num{text-align:right;font-variant-numeric:tabular-nums}\n"
-       << ".badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;font-weight:600;background:#E2E8F0;color:#1E293B}\n"
-       << ".badge-heap{background:#FEE2E2;color:#B91C1C} .badge-va{background:#EDE9FE;color:#6D28D9}\n"
+       << ".badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;font-weight:600;background:#E2E8F0;color:#1E293B;white-space:nowrap}\n"
+       << ".badge-heap{background:#FEE2E2;color:#B91C1C} .badge-va{background:#EDE9FE;color:#6D28D9} .badge-com{background:#E0F2FE;color:#0369A1}\n"
        << ".badge-ok{background:#DCFCE7;color:#166534} .badge-warn{background:#FEF3C7;color:#B45309}\n"
        << ".ver-sub{display:block;font-size:11px;color:#64748B;font-weight:400;margin-top:2px}\n"
        << ".chart-stage{position:relative}\n"
@@ -605,7 +646,7 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
 
     const QString toolVer = !ctx.toolVersion.trimmed().isEmpty()
         ? ctx.toolVersion.trimmed()
-        : (QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("1.2.0") : QCoreApplication::applicationVersion());
+        : (QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("1.2.1") : QCoreApplication::applicationVersion());
     const double totalDurSec = ctx.samples.size() >= 2
         ? std::max(0.0, ctx.samples.last().elapsedSec - ctx.samples.first().elapsedSec)
         : 0.0;
@@ -619,8 +660,10 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
     const QString hostHwText = !ctx.hostSystemSummary.trimmed().isEmpty()
         ? ctx.hostSystemSummary.trimmed()
         : (ctx.config.mode == TargetMode::Local ? localHostSystemFallback() : QString());
+    const int hostCpuCores = parseHostCpuCoresFromSummary(hostHwText);
+    const CpuUsageSummary cpuSum = summarizeCpuUsage(ctx.samples, hostCpuCores);
 
-    // 预组装「一键复制核心结论（贴禅道/发群）」纯文本摘要
+    // 预组装「一键复制核心结论」纯文本摘要
     QString mainExeVersionInfo = QStringLiteral("—");
     for (const auto &m : ctx.liveProfile.modules) {
         if (!ctx.config.targetName.isEmpty() && m.name.compare(ctx.config.targetName, Qt::CaseInsensitive) == 0) {
@@ -637,7 +680,9 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
     }
 
     QString summaryText;
-    summaryText += QStringLiteral("【内存泄漏监控摘要】%1（%2）\n").arg(ctx.config.targetName, hostDisplay);
+    summaryText += QStringLiteral("%1%2（%3）\n")
+                       .arg(isInterimReport ? QStringLiteral("【内存泄漏监控阶段报告（运行中）】") : QStringLiteral("【内存泄漏监控摘要】"),
+                            ctx.config.targetName, hostDisplay);
     if (!networkUncPath.isEmpty()) summaryText += QStringLiteral("网络路径：%1\n").arg(networkUncPath);
     if (mainExeVersionInfo != QStringLiteral("—")) summaryText += QStringLiteral("主程序版本：%1\n").arg(mainExeVersionInfo);
     summaryText += QStringLiteral("监控时段：%1\n").arg(monitorSpanText);
@@ -647,6 +692,11 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
         summaryText += QStringLiteral("私有内存：%1 MB（全程 %2 MB%3）\n")
                            .arg(fmtDbl(ctx.samples.last().privateMB), fmtSigned(totalDelta),
                                 mainSeg ? QStringLiteral("，稳态增速 %1 MB/h").arg(fmtSigned(mainSeg->priv.slope)) : QString());
+        if (cpuSum.valid) {
+            summaryText += QStringLiteral("CPU 占用：当前 %1% · 均值 %2% · 峰值 %3%（%4）\n")
+                               .arg(fmtDbl(cpuSum.current, 1), fmtDbl(cpuSum.avg, 1), fmtDbl(cpuSum.max, 1),
+                                    cpuSum.normalized ? QStringLiteral("任务管理器整机口径") : QStringLiteral("单核 100% 口径"));
+        }
     }
     if (ctx.liveProfile.valid && !ctx.liveProfile.topFunctions.isEmpty()) {
         const auto &top = ctx.liveProfile.topFunctions.first();
@@ -657,19 +707,22 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
             loc = QStringLiteral(" (调用方 %1:%2)").arg(QFileInfo(top.callerSourceFile).fileName()).arg(top.callerSourceLine);
         }
         summaryText += QStringLiteral("头号线索：%1!%2%3 [%4] 净增 %5（未释放 %6 块）\n")
-                           .arg(top.module, top.function, loc, top.kind, formatSignedBytes(top.deltaBytes))
+                           .arg(top.module, top.function, loc, formatAllocKindZh(top.kind), formatSignedBytes(top.deltaBytes))
                            .arg(top.liveCount);
     }
 
-    ts << "<div class=\"top-bar\"><div><h1>内存泄漏监控分析报告 — " << esc(ctx.config.targetName) << "</h1>\n"
+    ts << "<div class=\"top-bar\"><div><h1>内存泄漏监控分析报告 — " << esc(ctx.config.targetName)
+       << (isInterimReport ? QStringLiteral(" <span class=\"badge badge-warn\" style=\"vertical-align:middle;font-size:12px;\">阶段报告 · 监控运行中快照</span>") : QString())
+       << "</h1>\n"
        << "<div class=\"sub\">生成时间：" << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+       << "　|　报告类型：" << (isInterimReport ? QStringLiteral("阶段快照（监控运行中）") : QStringLiteral("最终报告"))
        << "　|　工具版本：RemoteReleaseSync v" << esc(toolVer)
        << "　|　监控时长：" << (totalDurSec > 0.0 ? esc(formatDurationHms(totalDurSec)) : QStringLiteral("—"))
        << "　|　会话 ID：" << esc(ctx.runId)
        << "　|　采集模式：" << esc(modeText)
        << "　|　堆栈引擎：" << esc(ctx.liveProfile.valid ? ctx.liveProfile.engine : QStringLiteral("未启用/无数据"))
        << "</div></div>"
-       << "<button type=\"button\" class=\"copy-btn\" id=\"rrsCopySummaryBtn\">一键复制核心结论（贴禅道/发群）</button></div>\n"
+       << "<button type=\"button\" class=\"copy-btn\" id=\"rrsCopySummaryBtn\">一键复制核心结论</button></div>\n"
        << "<textarea id=\"rrsSummaryData\" style=\"display:none\">" << esc(summaryText) << "</textarea>\n";
 
     ts << "<div class=\"hero\"><div style=\"font-size:12px;color:#64748B;\">综合风险判定（自适应多窗口 + 谷值基线 + 原生双引擎定位）</div>"
@@ -698,6 +751,14 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
            << "<div class=\"kpi\" title=\"软件自己独占的内存大小，是判断内存泄漏最核心的指标；只涨不落即高度怀疑泄漏。\"><div class=\"k\">私有内存 Private</div><div class=\"v\">" << fmtDbl(last.privateMB) << " MB</div><div class=\"k\">全程变化 " << fmtSigned(totalDelta) << " MB</div></div>"
            << "<div class=\"kpi\" title=\"剔除刚启动时的正常预热波动后，估算平均每小时多占多少内存（MB/h）；R² 越接近 1.00 说明涨势越规律。\"><div class=\"k\">稳态增速</div><div class=\"v\">" << (mainSeg ? fmtSigned(mainSeg->priv.slope) + QStringLiteral(" MB/h") : QStringLiteral("待判定")) << "</div><div class=\"k\">" << (mainSeg ? QStringLiteral("R² %1 · 单调性 %2%").arg(mainSeg->priv.r2, 0, 'f', 2).arg(mainSeg->priv.mono * 100.0, 0, 'f', 0) : QString()) << "</div></div>"
            << "<div class=\"kpi\" title=\"软件当前真正占在物理内存条（RAM）中的大小，易受系统回收影响，查泄漏以私有内存 Private 为准。\"><div class=\"k\">物理内存 WS</div><div class=\"v\">" << fmtDbl(last.wsMB) << " MB</div><div class=\"k\">全程变化 " << fmtSigned(last.wsMB - first.wsMB) << " MB</div></div>"
+           << "<div class=\"kpi\" title=\"" << (cpuSum.normalized
+                  ? QStringLiteral("进程 CPU 占用率（已按 %1 核归一化，与 Windows 任务管理器 0~100% 口径一致）；若 CPU 已回落空闲但内存不降，说明存在真实泄漏。").arg(hostCpuCores)
+                  : QStringLiteral("进程 CPU 占用率（未获取主机核数，按单核 100% 原始口径显示）；可对照内存曲线判断是否处于高负载干活状态。"))
+           << "\"><div class=\"k\">CPU 占用率</div><div class=\"v\">"
+           << (cpuSum.valid ? fmtDbl(cpuSum.avg, 1) + QStringLiteral("%") : QStringLiteral("N/A"))
+           << "</div><div class=\"k\">"
+           << (cpuSum.valid ? QStringLiteral("当前 %1% · 峰值 %2%").arg(fmtDbl(cpuSum.current, 1), fmtDbl(cpuSum.max, 1)) : QStringLiteral("暂无 CPU 采样"))
+           << "</div></div>"
            << "<div class=\"kpi\" title=\"句柄（系统对象通行证）、线程（后台干活工人）、GDI（界面绘图对象）、USER（窗口/菜单对象）及 GPU 显卡显存；任何一项持续只增不减都属于资源泄漏。\"><div class=\"k\">句柄 / 线程 / GDI / USER</div><div class=\"v\">"
            << (last.handles >= 0 ? QString::number(last.handles) : QStringLiteral("N/A")) << " / "
            << (last.threads >= 0 ? QString::number(last.threads) : QStringLiteral("N/A")) << " / "
@@ -758,7 +819,7 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
 
     // 自适应趋势图
     ts << "<h2>" << nextSection("内存与资源趋势图（自适应缩放）") << "</h2>\n"
-       << buildAdaptiveSvgCharts(ctx.samples, ctx.markers) << "\n";
+       << buildAdaptiveSvgCharts(ctx.samples, ctx.markers, hostCpuCores) << "\n";
 
     // 跨层交叉诊断
     ts << "<h2>" << nextSection("跨层交叉诊断与处置建议") << "</h2>\n<ul>";
@@ -810,20 +871,24 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
             const int maxFn = std::min(30, ctx.liveProfile.topFunctions.size());
             ts << "<h3>未释放泄漏函数 Top 排行（持续增长优先 · 按基准净增降序）</h3>"
                << "<div class='filter-bar'>"
-               << "<input type='text' id='rrsFuncFilter' placeholder='按函数名 / 模块名 / 源码筛选（如 VisionModule）...'>"
+               << "<input type='text' id='rrsFuncFilter' placeholder='按函数名 / 模块名 / 源码筛选（如 CoreModule）...'>"
                << "<label style='cursor:pointer;'><input type='checkbox' id='rrsOnlySustained' style='vertical-align:middle;margin-right:4px;'>仅看「持续增长」</label>"
                << "<span id='rrsFuncCount' style='color:#64748B;'>显示 " << maxFn << " / " << maxFn << " 条</span>"
                << "</div>"
                << "<table id='rrsFuncTable'><tr><th title=\"最可能漏内存的业务函数名（已自动跳过系统底层库）\">函数</th>"
                << "<th title=\"该函数所属的 .exe 或 .dll 模块及版本号/修改时间\">模块与版本</th>"
-               << "<th title=\"Heap 为常规 new/malloc 堆内存；VirtualAlloc 为直接向系统申请的大块内存（大图/点云/驱动缓冲）\">类型</th>"
+               << "<th title=\"CRT=C/C++ 运行库堆(new/malloc)；Heap=Windows 系统堆(HeapAlloc)；VirtualAlloc=大块虚拟内存(大图/点云/驱动)；CoTaskMem=COM 组件堆\">类型</th>"
                << "<th class='num' title=\"设基准之后新涨出来且未释放的净增内存（重点关注这一列）\">相对基准净增</th>"
                << "<th class='num' title=\"从启动捕获以来累计申请且至今未释放的总内存\">当前未释放</th>"
                << "<th class='num' title=\"至今尚未释放的内存块数量\">未释放块数</th>"
                << "<th title=\"对应的源代码文件名和行号（需匹配同版本 PDB）\">源码位置</th></tr>";
             for (int i = 0; i < maxFn; ++i) {
                 const auto &fn = ctx.liveProfile.topFunctions[i];
-                const QString badgeCls = (fn.kind == QStringLiteral("VirtualAlloc")) ? QStringLiteral("badge badge-va") : QStringLiteral("badge badge-heap");
+                const bool isVa = (fn.kind.compare(QStringLiteral("VirtualAlloc"), Qt::CaseInsensitive) == 0);
+                const bool isCom = (fn.kind.compare(QStringLiteral("CoTaskMem"), Qt::CaseInsensitive) == 0);
+                const QString badgeCls = isVa ? QStringLiteral("badge badge-va")
+                    : (isCom ? QStringLiteral("badge badge-com") : QStringLiteral("badge badge-heap"));
+                const QString kindTip = formatAllocKindTip(fn.kind);
                 QString srcLocHtml;
                 if (fn.sourceLine > 0 && !fn.sourceFile.isEmpty()) {
                     srcLocHtml = esc(QStringLiteral("%1:%2").arg(QFileInfo(fn.sourceFile).fileName()).arg(fn.sourceLine));
@@ -847,7 +912,7 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
                     ? (QStringLiteral("<span class='ver-sub'>") + esc(fn.moduleVersion) + QStringLiteral("</span>"))
                     : QString();
                 ts << "<tr class='rrs-fn-row' data-sustained='" << (fn.sustainedGrowth ? "1" : "0") << "'><td>" << sustainedHtml << "<b>" << esc(fn.function) << "</b></td><td>" << esc(fn.module) << verSub
-                   << "</td><td><span class='" << badgeCls << "'>" << esc(fn.kind) << "</span></td>"
+                   << "</td><td><span class='" << badgeCls << "' title='" << esc(kindTip) << "'>" << esc(formatAllocKindZh(fn.kind)) << "</span></td>"
                    << "<td class='num'><b>" << esc(formatSignedBytes(fn.deltaBytes)) << "</b></td>"
                    << "<td class='num'>" << esc(formatBytes(fn.liveBytes)) << "</td>"
                    << "<td class='num'>" << fn.liveCount << "</td>"
@@ -981,10 +1046,10 @@ bool writeHtmlReport(const QString &outputHtmlPath, const ReportContext &ctx, QS
             ts << "<h3>虚拟内存大小块演进记录（共 " << totalL1 << " 次快照"
                << (pickIdx.size() < totalL1 ? QStringLiteral("，均匀抽样展示 %1 行").arg(pickIdx.size()) : QString())
                << "）</h3>"
-               << "<table><tr><th class='num'>#</th><th>时间</th><th class='num'>Private Total (Δ)</th>"
-               << "<th class='num' title=\"<1MB 小块私有内存，对应常规 C++/Qt new/malloc 堆；业务停机后仍锁死不回落即小块堆泄漏特征\">Private Small (Δ)</th>"
-               << "<th class='num' title=\"≥1MB 大块私有内存，对应 VirtualAlloc / 图像点云 / 驱动缓冲\">Private Large (Δ)</th>"
-               << "<th class='num'>Mapped (Δ)</th><th class='num'>大块数</th><th class='num'>线程</th></tr>";
+               << "<table><tr><th class='num'>#</th><th>时间</th><th class='num'>私有总计 Private Total (Δ)</th>"
+               << "<th class='num' title=\"<1MB 小块私有内存，对应常规 C++/Qt new/malloc 堆；业务停机后仍锁死不回落即小块堆泄漏特征\">小块堆 Private Small (Δ)</th>"
+               << "<th class='num' title=\"≥1MB 大块私有内存，对应 VirtualAlloc / 图像点云 / 驱动缓冲\">大块内存 Private Large (Δ)</th>"
+               << "<th class='num'>文件映射 Mapped (Δ)</th><th class='num'>大块数</th><th class='num'>线程</th></tr>";
             auto fmtMbDelta = [&](double val, double baseVal, bool highlightRise) -> QString {
                 const double d = val - baseVal;
                 const QString dStr = fmtSigned(d, 1);

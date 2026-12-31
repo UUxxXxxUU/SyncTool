@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -21,9 +22,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <oleacc.h>
+#include <oleauto.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <winnetwk.h>
+#pragma comment(lib, "OleAut32.lib")
+#pragma comment(lib, "Version.lib")
 #endif
 
 namespace MemMon {
@@ -172,25 +177,187 @@ void setPreventSleep(bool enable)
 #endif
 }
 
-bool resolveProcessAtScreenPos(int screenX, int screenY, quint32 excludePid, TargetProcessInfo *out)
+QString normalizeTaskbarButtonLabel(const QString &rawLabel)
 {
+    QString s = rawLabel.trimmed();
+    if (s.isEmpty()) return s;
+    // 剥离 Windows 任务栏自动附加的窗口计数/状态后缀，例如 "Visual Studio 2022 - 1 个运行窗口" / "Chrome - 2 running windows"
+    const int dashIdx = s.lastIndexOf(QStringLiteral(" - "));
+    if (dashIdx > 0) {
+        const QString tail = s.mid(dashIdx + 3).trimmed();
+        if (tail.contains(QStringLiteral("个运行窗口"))
+            || tail.contains(QStringLiteral("个正在运行的窗口"))
+            || tail.contains(QStringLiteral("running window"), Qt::CaseInsensitive)
+            || tail.compare(QStringLiteral("已固定"), Qt::CaseInsensitive) == 0
+            || tail.compare(QStringLiteral("Pinned"), Qt::CaseInsensitive) == 0) {
+            s = s.left(dashIdx).trimmed();
+        }
+    }
+    for (const QString &suf : {QStringLiteral("（正在运行）"), QStringLiteral("(正在运行)"),
+                               QStringLiteral("（已固定）"), QStringLiteral("(已固定)"),
+                               QStringLiteral(" (Running)"), QStringLiteral(" (Pinned)")}) {
+        if (s.endsWith(suf, Qt::CaseInsensitive)) {
+            s = s.left(s.size() - suf.size()).trimmed();
+        }
+    }
+    return s;
+}
+
+int scoreTaskbarLabelMatch(const QString &normalizedLabel,
+                           const QString &windowTitle,
+                           const QString &exeBaseName,
+                           const QString &fileDescription,
+                           const QString &productName)
+{
+    const QString lbl = normalizedLabel.trimmed();
+    if (lbl.isEmpty()) return 0;
+    const QString title = windowTitle.trimmed();
+    const QString exe = exeBaseName.trimmed();
+    const QString desc = fileDescription.trimmed();
+    const QString prod = productName.trimmed();
+
+    if (!title.isEmpty() && title.compare(lbl, Qt::CaseInsensitive) == 0) return 100;
+    if (!exe.isEmpty() && exe.compare(lbl, Qt::CaseInsensitive) == 0) return 95;
+    if (!desc.isEmpty() && desc.compare(lbl, Qt::CaseInsensitive) == 0) return 90;
+    if (!prod.isEmpty() && prod.compare(lbl, Qt::CaseInsensitive) == 0) return 90;
+
+    if (!title.isEmpty() && lbl.size() >= 2) {
+        if (title.endsWith(QStringLiteral(" - ") + lbl, Qt::CaseInsensitive)
+            || title.endsWith(QStringLiteral(" — ") + lbl, Qt::CaseInsensitive)) {
+            return 85;
+        }
+        if (title.contains(lbl, Qt::CaseInsensitive)) return 78;
+    }
+    if (!title.isEmpty() && title.size() >= 2 && lbl.contains(title, Qt::CaseInsensitive)) return 74;
+    if (!desc.isEmpty() && desc.size() >= 2 && (desc.contains(lbl, Qt::CaseInsensitive) || lbl.contains(desc, Qt::CaseInsensitive))) return 70;
+    if (!prod.isEmpty() && prod.size() >= 2 && (prod.contains(lbl, Qt::CaseInsensitive) || lbl.contains(prod, Qt::CaseInsensitive))) return 68;
+    if (!exe.isEmpty() && exe.size() >= 3 && lbl.size() >= 3
+        && (lbl.contains(exe, Qt::CaseInsensitive) || exe.contains(lbl, Qt::CaseInsensitive))) {
+        return 60;
+    }
+    return 0;
+}
+
 #ifdef Q_OS_WIN
-    if (!out) return false;
-    POINT pt{screenX, screenY};
-    HWND hwnd = WindowFromPoint(pt);
-    if (!hwnd) return false;
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    if (root) hwnd = root;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == 0 || pid == excludePid) return false;
+namespace {
 
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (!h) h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) return false;
+bool isTaskbarChromeName(const QString &label)
+{
+    static const QStringList kChrome = {
+        QStringLiteral("开始"), QStringLiteral("Start"),
+        QStringLiteral("搜索"), QStringLiteral("Search"), QStringLiteral("在此键入进行搜索"),
+        QStringLiteral("任务视图"), QStringLiteral("Task View"),
+        QStringLiteral("运行中的应用程序"), QStringLiteral("Running applications"),
+        QStringLiteral("用户提示通知区域"), QStringLiteral("任务栏输入指示"),
+        QStringLiteral("显示桌面"), QStringLiteral("Show desktop"),
+        QStringLiteral("通知中心"), QStringLiteral("操作中心"), QStringLiteral("Notification Chevron")
+    };
+    if (label.isEmpty() || label.startsWith(QStringLiteral("系统时钟"))) return true;
+    for (const QString &c : kChrome) {
+        if (label.compare(c, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
+}
 
+bool isShellOrDesktopClass(const QString &clsName)
+{
+    return clsName.compare(QStringLiteral("Shell_TrayWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("Shell_SecondaryTrayWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TaskListThumbnailWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("NotifyIconOverflowWindow"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TopLevelWindowForOverflowXamlIsland"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TrayNotifyWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("Progman"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("WorkerW"), Qt::CaseInsensitive) == 0;
+}
+
+DWORD unwrapUwpRealPid(HWND hwnd, DWORD hostPid, DWORD excludePid)
+{
+    wchar_t clsBuf[128]{};
+    const int clen = GetClassNameW(hwnd, clsBuf, 127);
+    const QString clsName = (clen > 0) ? QString::fromWCharArray(clsBuf, clen) : QString();
+    if (clsName.compare(QStringLiteral("ApplicationFrameWindow"), Qt::CaseInsensitive) != 0) {
+        return hostPid;
+    }
+    struct UwpCtx { DWORD hostPid; DWORD excludePid; DWORD realPid; };
+    UwpCtx uctx{hostPid, excludePid, 0};
+    EnumChildWindows(hwnd, [](HWND child, LPARAM lp) -> BOOL {
+        auto *c = reinterpret_cast<UwpCtx *>(lp);
+        DWORD cpid = 0;
+        GetWindowThreadProcessId(child, &cpid);
+        if (cpid != 0 && cpid != c->hostPid && cpid != c->excludePid) {
+            c->realPid = cpid;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&uctx));
+    return (uctx.realPid != 0) ? uctx.realPid : hostPid;
+}
+
+struct PeDescCacheEntry { QString fileDesc; QString prodName; };
+
+PeDescCacheEntry queryPeDescriptionsCached(const QString &exePath)
+{
+    static QHash<QString, PeDescCacheEntry> s_cache;
+    const QString key = exePath.toLower();
+    auto it = s_cache.constFind(key);
+    if (it != s_cache.constEnd()) return it.value();
+    if (s_cache.size() > 512) s_cache.clear();
+
+    PeDescCacheEntry res;
+    const std::wstring wpath = QDir::toNativeSeparators(exePath).toStdWString();
+    DWORD dummy = 0;
+    const DWORD verSize = GetFileVersionInfoSizeW(wpath.c_str(), &dummy);
+    if (verSize > 0 && verSize < 2 * 1024 * 1024) {
+        QByteArray buf(int(verSize), '\0');
+        if (GetFileVersionInfoW(wpath.c_str(), 0, verSize, buf.data())) {
+            struct LangCp { WORD lang; WORD cp; };
+            LangCp *trans = nullptr;
+            UINT transLen = 0;
+            QVector<QString> prefixes;
+            if (VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<LPVOID *>(&trans), &transLen)
+                && trans && transLen >= sizeof(LangCp)) {
+                const int cnt = int(transLen / sizeof(LangCp));
+                for (int i = 0; i < cnt && i < 4; ++i) {
+                    prefixes.append(QStringLiteral("%1%2")
+                                        .arg(trans[i].lang, 4, 16, QLatin1Char('0'))
+                                        .arg(trans[i].cp, 4, 16, QLatin1Char('0')));
+                }
+            }
+            prefixes.append(QStringLiteral("080404b0"));
+            prefixes.append(QStringLiteral("040904b0"));
+            auto queryStr = [&](const QString &field) -> QString {
+                for (const QString &pref : prefixes) {
+                    const std::wstring q = (QStringLiteral("\\StringFileInfo\\") + pref + QLatin1Char('\\') + field).toStdWString();
+                    LPVOID val = nullptr;
+                    UINT valLen = 0;
+                    if (VerQueryValueW(buf.data(), q.c_str(), &val, &valLen) && val && valLen > 0) {
+                        const QString s = QString::fromWCharArray(reinterpret_cast<const wchar_t *>(val)).trimmed();
+                        if (!s.isEmpty()) return s;
+                    }
+                }
+                return {};
+            };
+            res.fileDesc = queryStr(QStringLiteral("FileDescription"));
+            res.prodName = queryStr(QStringLiteral("ProductName"));
+        }
+    }
+    s_cache.insert(key, res);
+    return res;
+}
+
+bool fillTargetProcessInfo(DWORD targetPid, HWND titleHwnd, TargetProcessInfo *out, QString *failReason)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, targetPid);
+    if (!h) h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, targetPid);
+    if (!h) {
+        if (failReason) {
+            *failReason = QStringLiteral("目标窗口所属进程（PID %1）权限更高，无法读取进程信息（可尝试以管理员身份运行本工具）。").arg(targetPid);
+        }
+        return false;
+    }
     TargetProcessInfo info;
-    info.pid = pid;
+    info.pid = targetPid;
     wchar_t pathBuf[MAX_PATH * 4]{};
     DWORD sz = static_cast<DWORD>(std::size(pathBuf));
     if (QueryFullProcessImageNameW(h, 0, pathBuf, &sz)) {
@@ -212,27 +379,243 @@ bool resolveProcessAtScreenPos(int screenX, int screenY, quint32 excludePid, Tar
         info.privateMB = double(pmc.PrivateUsage) / (1024.0 * 1024.0);
         info.wsMB = double(pmc.WorkingSetSize) / (1024.0 * 1024.0);
     }
-    wchar_t titleBuf[256]{};
-    int tlen = GetWindowTextW(hwnd, titleBuf, 255);
-    if (tlen > 0) info.windowTitle = QString::fromWCharArray(titleBuf, tlen);
+    if (titleHwnd) {
+        wchar_t titleBuf[256]{};
+        const int tlen = GetWindowTextW(titleHwnd, titleBuf, 255);
+        if (tlen > 0) info.windowTitle = QString::fromWCharArray(titleBuf, tlen);
+    }
     CloseHandle(h);
-    if (info.name.isEmpty()) return false;
+    if (info.name.isEmpty()) {
+        if (failReason) *failReason = QStringLiteral("未能读取目标窗口对应的可执行文件名。");
+        return false;
+    }
     *out = info;
+    return true;
+}
+
+// 通过 Windows MSAA (oleacc.dll AccessibleObjectFromPoint) 读取任务栏图标名称与矩形，并反查运行中（含已最小化）应用进程。
+bool resolveProcessFromTaskbarPoint(POINT pt, quint32 excludePid, TargetProcessInfo *out,
+                                    QRect *outBtnPhysRect, CursorPickResult *outResult, QString *outFailReason)
+{
+    using FnAccFromPt = HRESULT (WINAPI *)(POINT, IAccessible **, VARIANT *);
+    static HMODULE hOleAcc = LoadLibraryW(L"oleacc.dll");
+    static FnAccFromPt fnAccFromPt = hOleAcc ? reinterpret_cast<FnAccFromPt>(GetProcAddress(hOleAcc, "AccessibleObjectFromPoint")) : nullptr;
+    if (!fnAccFromPt) {
+        if (outResult) *outResult = CursorPickResult::TaskbarSurface;
+        if (outFailReason) *outFailReason = QStringLiteral("系统未提供任务栏无障碍接口，请拖到目标软件窗口上或点「选择进程…」。");
+        return false;
+    }
+
+    IAccessible *pAcc = nullptr;
+    VARIANT varChild;
+    VariantInit(&varChild);
+    const HRESULT hr = fnAccFromPt(pt, &pAcc, &varChild);
+    if (FAILED(hr) || !pAcc) {
+        VariantClear(&varChild);
+        if (outResult) *outResult = CursorPickResult::TaskbarSurface;
+        if (outFailReason) *outFailReason = QStringLiteral("准星落在了任务栏空白区，请移到具体应用图标或软件窗口上。");
+        return false;
+    }
+
+    QString rawName;
+    BSTR bName = nullptr;
+    if (SUCCEEDED(pAcc->get_accName(varChild, &bName)) && bName) {
+        rawName = QString::fromWCharArray(bName);
+        SysFreeString(bName);
+    }
+    QRect btnRect;
+    long bl = 0, bt = 0, bw = 0, bh = 0;
+    if (SUCCEEDED(pAcc->accLocation(&bl, &bt, &bw, &bh, varChild)) && bw > 0 && bh > 0 && bw < 400 && bh < 200) {
+        btnRect = QRect(int(bl), int(bt), int(bw), int(bh));
+    }
+    VariantClear(&varChild);
+    pAcc->Release();
+
+    const QString label = normalizeTaskbarButtonLabel(rawName);
+    if (isTaskbarChromeName(label)) {
+        if (outResult) *outResult = CursorPickResult::TaskbarSurface;
+        if (outFailReason) *outFailReason = QStringLiteral("准星落在了任务栏系统/空白区域，请移到具体应用图标或软件窗口上。");
+        return false;
+    }
+
+    struct MatchCtx {
+        QString label;
+        DWORD excludePid;
+        int bestScore = 0;
+        DWORD bestPid = 0;
+        HWND bestHwnd = nullptr;
+    } mctx{label, excludePid, 0, 0, nullptr};
+
+    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+        auto *ctx = reinterpret_cast<MatchCtx *>(lp);
+        if (!IsWindowVisible(w)) return TRUE;
+        const LONG_PTR exStyle = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
+        if (GetWindow(w, GW_OWNER) != nullptr && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
+
+        wchar_t clsBuf[128]{};
+        const int clen = GetClassNameW(w, clsBuf, 127);
+        const QString clsName = (clen > 0) ? QString::fromWCharArray(clsBuf, clen) : QString();
+        if (isShellOrDesktopClass(clsName)) return TRUE;
+
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == 0 || pid == ctx->excludePid) return TRUE;
+        const DWORD realPid = unwrapUwpRealPid(w, pid, ctx->excludePid);
+        if (realPid == 0 || realPid == ctx->excludePid) return TRUE;
+
+        wchar_t titleBuf[256]{};
+        const int tlen = GetWindowTextW(w, titleBuf, 255);
+        const QString title = (tlen > 0) ? QString::fromWCharArray(titleBuf, tlen) : QString();
+
+        QString exePath, exeBase;
+        HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, realPid);
+        if (hp) {
+            wchar_t pb[MAX_PATH * 4]{};
+            DWORD psz = static_cast<DWORD>(std::size(pb));
+            if (QueryFullProcessImageNameW(hp, 0, pb, &psz)) {
+                exePath = QString::fromWCharArray(pb, int(psz));
+                exeBase = QFileInfo(exePath).completeBaseName();
+            }
+            CloseHandle(hp);
+        }
+        if (exePath.isEmpty()) return TRUE;
+
+        const PeDescCacheEntry pe = queryPeDescriptionsCached(exePath);
+        int score = scoreTaskbarLabelMatch(ctx->label, title, exeBase, pe.fileDesc, pe.prodName);
+        // 文件资源管理器文件夹窗口优先匹配「文件资源管理器」任务栏按钮
+        if (score == 0 && clsName.compare(QStringLiteral("CabinetWClass"), Qt::CaseInsensitive) == 0
+            && (ctx->label.contains(QStringLiteral("文件资源管理器")) || ctx->label.contains(QStringLiteral("File Explorer"), Qt::CaseInsensitive))) {
+            score = 92;
+        }
+        if (score > ctx->bestScore) {
+            ctx->bestScore = score;
+            ctx->bestPid = realPid;
+            ctx->bestHwnd = w;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&mctx));
+
+    if (mctx.bestScore >= 60 && mctx.bestPid != 0) {
+        QString ferr;
+        if (fillTargetProcessInfo(mctx.bestPid, mctx.bestHwnd, out, &ferr)) {
+            if (outBtnPhysRect && btnRect.isValid()) *outBtnPhysRect = btnRect;
+            if (outResult) *outResult = CursorPickResult::FoundViaTaskbar;
+            if (outFailReason) outFailReason->clear();
+            return true;
+        }
+        if (outResult) *outResult = CursorPickResult::AccessDeniedOrNone;
+        if (outFailReason) *outFailReason = ferr;
+        return false;
+    }
+
+    if (outResult) *outResult = CursorPickResult::TaskbarPinnedNotRunning;
+    if (outFailReason) {
+        *outFailReason = QStringLiteral("任务栏图标「%1」未找到对应的运行中窗口（可能尚未启动，或窗口标题与图标名称不同）。\n"
+                                        "请先启动该软件或将其窗口切到前台后再拖选，也可点「选择进程…」挑选。").arg(label);
+    }
+    return false;
+}
+
+} // namespace
+#endif
+
+bool resolveProcessAtScreenPos(int screenX, int screenY, quint32 excludePid, TargetProcessInfo *out,
+                               QRect *outWindowPhysRect,
+                               CursorPickResult *outResult,
+                               QString *outFailReason)
+{
+    auto setRes = [&](CursorPickResult r, const QString &msg) {
+        if (outResult) *outResult = r;
+        if (outFailReason) *outFailReason = msg;
+    };
+#ifdef Q_OS_WIN
+    if (!out) return false;
+    POINT pt{screenX, screenY};
+    HWND hwnd = WindowFromPoint(pt);
+    if (!hwnd) {
+        setRes(CursorPickResult::AccessDeniedOrNone, QStringLiteral("未检测到光标下的有效窗口。"));
+        return false;
+    }
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == excludePid) {
+        setRes(CursorPickResult::SelfWindow, QStringLiteral("已排除本监控工具自身窗口，请拖到目标软件窗口上。"));
+        return false;
+    }
+
+    wchar_t clsBuf[128]{};
+    const int clen = GetClassNameW(hwnd, clsBuf, 127);
+    const QString clsName = (clen > 0) ? QString::fromWCharArray(clsBuf, clen) : QString();
+    // 命中 Windows 任务栏或任务栏缩略图时，通过 MSAA 反查具体应用图标对应的运行中进程（支持已最小化应用）
+    if (clsName.compare(QStringLiteral("Shell_TrayWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("Shell_SecondaryTrayWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TaskListThumbnailWnd"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("NotifyIconOverflowWindow"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TopLevelWindowForOverflowXamlIsland"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("TrayNotifyWnd"), Qt::CaseInsensitive) == 0) {
+        return resolveProcessFromTaskbarPoint(pt, excludePid, out, outWindowPhysRect, outResult, outFailReason);
+    }
+    if (clsName.compare(QStringLiteral("Progman"), Qt::CaseInsensitive) == 0
+        || clsName.compare(QStringLiteral("WorkerW"), Qt::CaseInsensitive) == 0) {
+        setRes(CursorPickResult::DesktopSurface,
+               QStringLiteral("准星落在了系统桌面空白区，请拖到要监控的目标软件窗口或任务栏应用图标上再松开。"));
+        return false;
+    }
+
+    const DWORD targetPid = unwrapUwpRealPid(hwnd, pid, excludePid);
+    if (outWindowPhysRect) {
+        RECT wr{};
+        bool gotRect = false;
+        if (HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll")) {
+            using FnDwmGetAttr = HRESULT (WINAPI *)(HWND, DWORD, PVOID, DWORD);
+            if (auto fn = reinterpret_cast<FnDwmGetAttr>(GetProcAddress(hDwm, "DwmGetWindowAttribute"))) {
+                if (SUCCEEDED(fn(hwnd, 9, &wr, sizeof(wr))) && wr.right > wr.left && wr.bottom > wr.top) {
+                    gotRect = true;
+                }
+            }
+        }
+        if (!gotRect && GetWindowRect(hwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+            gotRect = true;
+        }
+        if (gotRect) {
+            *outWindowPhysRect = QRect(wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
+        }
+    }
+
+    QString ferr;
+    if (!fillTargetProcessInfo(targetPid, hwnd, out, &ferr)) {
+        setRes(CursorPickResult::AccessDeniedOrNone, ferr);
+        return false;
+    }
+    setRes(CursorPickResult::Found, QString());
     return true;
 #else
     Q_UNUSED(screenX); Q_UNUSED(screenY); Q_UNUSED(excludePid); Q_UNUSED(out);
+    Q_UNUSED(outWindowPhysRect);
+    setRes(CursorPickResult::AccessDeniedOrNone, QStringLiteral("窗口拾取仅支持 Windows 本机模式。"));
     return false;
 #endif
 }
 
-bool resolveProcessAtCursor(quint32 excludePid, TargetProcessInfo *out)
+bool resolveProcessAtCursor(quint32 excludePid, TargetProcessInfo *out,
+                            QRect *outWindowPhysRect,
+                            CursorPickResult *outResult,
+                            QString *outFailReason)
 {
 #ifdef Q_OS_WIN
     POINT pt{};
-    if (!GetCursorPos(&pt)) return false;
-    return resolveProcessAtScreenPos(pt.x, pt.y, excludePid, out);
+    if (!GetCursorPos(&pt)) {
+        if (outResult) *outResult = CursorPickResult::AccessDeniedOrNone;
+        return false;
+    }
+    return resolveProcessAtScreenPos(pt.x, pt.y, excludePid, out, outWindowPhysRect, outResult, outFailReason);
 #else
-    Q_UNUSED(excludePid); Q_UNUSED(out);
+    Q_UNUSED(excludePid); Q_UNUSED(out); Q_UNUSED(outWindowPhysRect);
+    if (outResult) *outResult = CursorPickResult::AccessDeniedOrNone;
+    if (outFailReason) *outFailReason = QStringLiteral("窗口拾取仅支持 Windows 本机模式。");
     return false;
 #endif
 }
@@ -364,7 +747,7 @@ void MemAgentClient::requestProcessList(const MemRunConfig &target)
         RemoteTroubleshoot::Context ctx;
         ctx.server = target.server;
         ctx.phase = QStringLiteral("共享便携通道");
-        ctx.rawMessage = QStringLiteral("共享便携通道不连接远端任务计划，请直接输入目标进程名（如 VisionFormatWork.exe）或勾选等待启动。");
+        ctx.rawMessage = QStringLiteral("共享便携通道不连接远端任务计划，请直接输入目标进程名（如 MyApp.exe）或勾选等待启动。");
         emit processListFailed(ctx.rawMessage, ctx);
         return;
     }

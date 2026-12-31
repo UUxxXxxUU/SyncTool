@@ -42,6 +42,7 @@ public:
     void appendSample(const MemSample &sample);
     void setMarkers(const QVector<MemTimelineMarker> &markers);
     void setZeroBaseline(bool zeroBase);
+    void setHostCpuCores(int cores);
     void clearData();
 
 protected:
@@ -53,6 +54,7 @@ private:
     QVector<MemSample> m_samples;
     QVector<MemTimelineMarker> m_markers;
     bool m_zeroBaseline = false;
+    int m_hostCpuCores = 0;
     int m_hoverIndex = -1;
 };
 
@@ -102,6 +104,7 @@ private:
     void updateControlStates();
     void updateIdleSummaryText();
     void updateElapsedLabel();
+    int resolvedHostCpuCores() const;
     void updateKpiCards();
     void refreshAnalysisTab();
     void refreshLiveStacksTab();
@@ -109,7 +112,7 @@ private:
     void refreshCycleTable();
     void appendLogLine(const QString &line);
     void saveCurrentManifest(bool completed);
-    void generateHtmlReport(bool openAfter);
+    void generateHtmlReport(bool openAfter, bool interim = false);
 
     MemRunConfig buildCurrentRunConfig() const;
     void onTargetChanged();
@@ -118,6 +121,7 @@ private:
     void onApplyStackEngineClicked();
     void onSetBaselineClicked();
     void onReparseWithCustomPdb();
+    void onInterimReportClicked();
     void onOpenLatestReport();
     void onOpenRunDir();
     void onExportBundleClicked();
@@ -149,6 +153,9 @@ private:
     QDateTime m_monitorStartedUtc;
     double m_finalElapsedSec = 0.0;
     bool m_baselineSetInRun = false;
+    bool m_generatingReport = false;
+    bool m_pendingFinalReport = false;
+    bool m_pendingFinalOpenAfter = false;
     QTimer *m_elapsedTimer = nullptr;
     MemRunConfig m_activeConfig;
     QVector<MemSample> m_samples;
@@ -197,6 +204,7 @@ private:
     QPushButton *m_troubleshootBtn = nullptr;
     QPushButton *m_baselineBtn = nullptr;
     QPushButton *m_applyEngineBtn = nullptr;
+    QPushButton *m_interimReportBtn = nullptr;
     QPushButton *m_openReportBtn = nullptr;
     QPushButton *m_openDirBtn = nullptr;
     QPushButton *m_exportBundleBtn = nullptr;
@@ -208,6 +216,8 @@ private:
     QLabel *m_kpiSlopeSub = nullptr;
     QLabel *m_kpiWsVal = nullptr;
     QLabel *m_kpiWsSub = nullptr;
+    QLabel *m_kpiCpuVal = nullptr;
+    QLabel *m_kpiCpuSub = nullptr;
     QLabel *m_kpiResVal = nullptr;
     QLabel *m_kpiResSub = nullptr;
     QLabel *m_kpiStackVal = nullptr;

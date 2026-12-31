@@ -380,7 +380,7 @@ private slots:
             QApplication::setFont(QFont("Microsoft YaHei", 10));
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_32.png"));
-        QApplication::setApplicationVersion("1.2.0");
+        QApplication::setApplicationVersion("1.2.1");
         QSettings settings(startupKey, QSettings::NativeFormat);
         m_hadStartup = settings.contains("RemoteReleaseSync");
         m_originalStartup = settings.value("RemoteReleaseSync").toString();
@@ -2611,7 +2611,7 @@ private slots:
         QVERIFY(writeFile(source() + "/../Lang2/edited.qm"));
         auto main = window();
         auto &config = main->m_config;
-        config.hosts[0].sharePath = "//qa-host/share/lhj/Release";
+        config.hosts[0].sharePath = "//qa-host/share/qa/Release";
         config.hosts[0].setSyncMode(HostSyncMode::Always);
         HostEntry other;
         other.id = "qa-root";
@@ -7813,7 +7813,7 @@ private slots:
                 "modules": [
                     {"name":"dxcore.dll","path":"C:\\Windows\\System32\\dxcore.dll","base":140700000000000,"size":1048576,"pdb":"","guid_age":""},
                     {"name":"ig9icd64.dll","path":"C:\\Windows\\System32\\ig9icd64.dll","base":140700010000000,"size":1048576,"pdb":"","guid_age":""},
-                    {"name":"VisionModule.dll","path":"D:\\App\\VisionModule.dll","base":5368709120,"size":4194304,"pdb":"","guid_age":""}
+                    {"name":"AppModule.dll","path":"D:\\App\\AppModule.dll","base":5368709120,"size":4194304,"pdb":"","guid_age":""}
                 ],
                 "stacks": [{
                     "kind": "VirtualAlloc",
@@ -7830,7 +7830,7 @@ private slots:
             MemRunConfig cfg;
             symbolizeLiveProfileBlocking(prof, cfg);
             QCOMPARE(prof.topFunctions.size(), 1);
-            QCOMPARE(prof.topFunctions.first().module, QStringLiteral("VisionModule.dll"));
+            QCOMPARE(prof.topFunctions.first().module, QStringLiteral("AppModule.dll"));
         }
 
         // 6. P1-4 sustained growth classification + P1-7 module-level summary + P1-5 ETW small-heap blindspot hint
@@ -7933,17 +7933,17 @@ private slots:
                 return s;
             };
             prof.stacks = {
-                mkStack(QStringLiteral("TSV.dll"), QStringLiteral("TSV.dll+0x21A27F"), 27LL * 1024 * 1024),
+                mkStack(QStringLiteral("ThirdParty.dll"), QStringLiteral("ThirdParty.dll+0x21A27F"), 27LL * 1024 * 1024),
                 mkStack(QStringLiteral("Cache.dll"), QStringLiteral("oneTimeWarmup"), 27LL * 1024 * 1024),
                 mkStack(QStringLiteral("Buf.dll"), QStringLiteral("oscBuffer"), 40LL * 1024 * 1024)
             };
             rebuildFunctionSummaries(prof);
 
             QHash<QString, QVector<qint64>> hist;
-            const QString kLeak = allocFunctionHistoryKey(prof.topFunctions[1]); // TSV.dll (27M) or find by name
+            const QString kLeak = allocFunctionHistoryKey(prof.topFunctions[1]); // ThirdParty.dll (27M) or find by name
             QString keyTsv, keyWarm, keyOsc;
             for (const auto &fn : prof.topFunctions) {
-                if (fn.module == QStringLiteral("TSV.dll")) keyTsv = allocFunctionHistoryKey(fn);
+                if (fn.module == QStringLiteral("ThirdParty.dll")) keyTsv = allocFunctionHistoryKey(fn);
                 else if (fn.module == QStringLiteral("Cache.dll")) keyWarm = allocFunctionHistoryKey(fn);
                 else if (fn.module == QStringLiteral("Buf.dll")) keyOsc = allocFunctionHistoryKey(fn);
             }
@@ -7971,7 +7971,7 @@ private slots:
 
             bool tsvSustained = false, warmSustained = true, oscSustained = true;
             for (const auto &fn : prof.topFunctions) {
-                if (fn.module == QStringLiteral("TSV.dll")) tsvSustained = fn.sustainedGrowth;
+                if (fn.module == QStringLiteral("ThirdParty.dll")) tsvSustained = fn.sustainedGrowth;
                 else if (fn.module == QStringLiteral("Cache.dll")) warmSustained = fn.sustainedGrowth;
                 else if (fn.module == QStringLiteral("Buf.dll")) oscSustained = fn.sustainedGrowth;
             }
@@ -7988,7 +7988,7 @@ private slots:
             prof.engine = QStringLiteral("Hook");
             AllocStackRecord realLeak;
             realLeak.kind = QStringLiteral("Heap");
-            realLeak.ownerModule = QStringLiteral("VisionCore.dll");
+            realLeak.ownerModule = QStringLiteral("CoreModule.dll");
             realLeak.ownerFunction = QStringLiteral("leakFrame");
             realLeak.liveBytes = 12LL * 1024 * 1024;
             realLeak.deltaBytes = 12LL * 1024 * 1024;
@@ -7997,7 +7997,7 @@ private slots:
 
             AllocStackRecord shrunkStartupCache;
             shrunkStartupCache.kind = QStringLiteral("Heap");
-            shrunkStartupCache.ownerModule = QStringLiteral("VisionCore.dll");
+            shrunkStartupCache.ownerModule = QStringLiteral("CoreModule.dll");
             shrunkStartupCache.ownerFunction = QStringLiteral("releaseInitCache");
             shrunkStartupCache.liveBytes = 1LL * 1024 * 1024;
             shrunkStartupCache.deltaBytes = -180LL * 1024 * 1024;
@@ -8041,17 +8041,17 @@ private slots:
         using namespace MemMon;
         // 1. Safe reconnect
         {
-            TargetProcessInfo a; a.pid = 100; a.name = QStringLiteral("Vision.exe"); a.imagePath = QStringLiteral("C:\\A\\Vision.exe");
-            TargetProcessInfo b; b.pid = 200; b.name = QStringLiteral("Vision.exe"); b.imagePath = QStringLiteral("C:\\B\\Vision.exe");
-            QCOMPARE(resolveReconnectTarget({a, b}, QStringLiteral("Vision.exe"), QStringLiteral("C:\\B\\Vision.exe")).matched.pid, 200u);
-            QCOMPARE(resolveReconnectTarget({a, b}, QStringLiteral("Vision.exe"), QString()).decision, ReconnectDecision::Ambiguous);
+            TargetProcessInfo a; a.pid = 100; a.name = QStringLiteral("SampleApp.exe"); a.imagePath = QStringLiteral("C:\\A\\SampleApp.exe");
+            TargetProcessInfo b; b.pid = 200; b.name = QStringLiteral("SampleApp.exe"); b.imagePath = QStringLiteral("C:\\B\\SampleApp.exe");
+            QCOMPARE(resolveReconnectTarget({a, b}, QStringLiteral("SampleApp.exe"), QStringLiteral("C:\\B\\SampleApp.exe")).matched.pid, 200u);
+            QCOMPARE(resolveReconnectTarget({a, b}, QStringLiteral("SampleApp.exe"), QString()).decision, ReconnectDecision::Ambiguous);
         }
 
         // 2. Sync conflict detection (outbound sync to remote host never overwrites local monitored process;
         //    local target folder or loopback UNC sync DOES conflict)
         {
-            ActiveMonitorInfo mRemote; mRemote.hostId = QStringLiteral("h1"); mRemote.server = QStringLiteral("Windows-2021ZFE"); mRemote.processName = QStringLiteral("Vision.exe");
-            ActiveMonitorInfo mLocal; mLocal.hostId = QStringLiteral("__local__"); mLocal.processName = QStringLiteral("Vision.exe"); mLocal.processPath = QStringLiteral("D:\\Build\\Release\\Vision.exe"); mLocal.isLocal = true;
+            ActiveMonitorInfo mRemote; mRemote.hostId = QStringLiteral("h1"); mRemote.server = QStringLiteral("QA-HOST-02"); mRemote.processName = QStringLiteral("SampleApp.exe");
+            ActiveMonitorInfo mLocal; mLocal.hostId = QStringLiteral("__local__"); mLocal.processName = QStringLiteral("SampleApp.exe"); mLocal.processPath = QStringLiteral("D:\\Build\\Release\\SampleApp.exe"); mLocal.isLocal = true;
             HostEntry h1; h1.id = QStringLiteral("h1"); h1.sharePath = QStringLiteral("\\\\WINDOWS-2021ZFE\\share\\Release");
             HostEntry h2; h2.id = QStringLiteral("h2"); h2.sharePath = QStringLiteral("\\\\OTHER-HOST\\share\\Release");
             HostEntry hLocalDir; hLocalDir.id = QStringLiteral("h3"); hLocalDir.sharePath = QStringLiteral("D:\\Build\\Release");
@@ -8084,17 +8084,17 @@ private slots:
                 {QStringLiteral("rootD"), QStringLiteral("D:\\")},
                 {QStringLiteral("share"), QStringLiteral("D:\\share")},
             };
-            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("Windows-2021KFT"),
-                                            QStringLiteral("D:\\share\\hjb\\Ruz2.3\\Release\\VisionFormatWork.exe"),
+            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("QA-HOST-01"),
+                                            QStringLiteral("D:\\share\\team\\App2.0\\Release\\SampleApp.exe"),
                                             shares),
-                     QStringLiteral("\\\\Windows-2021KFT\\share\\hjb\\Ruz2.3\\Release\\VisionFormatWork.exe"));
+                     QStringLiteral("\\\\QA-HOST-01\\share\\team\\App2.0\\Release\\SampleApp.exe"));
             // Must not falsely match D:\share2 to D:\share
-            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("Windows-2021KFT"),
+            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("QA-HOST-01"),
                                             QStringLiteral("D:\\share2\\App.exe"),
                                             shares),
-                     QStringLiteral("\\\\Windows-2021KFT\\rootD\\share2\\App.exe"));
+                     QStringLiteral("\\\\QA-HOST-01\\rootD\\share2\\App.exe"));
             // Unshared drive -> empty
-            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("Windows-2021KFT"),
+            QCOMPARE(mapLocalPathToShareUnc(QStringLiteral("QA-HOST-01"),
                                             QStringLiteral("C:\\Windows\\notepad.exe"),
                                             shares),
                      QString());
@@ -8108,11 +8108,11 @@ private slots:
             ctx.toolVersion = QStringLiteral("1.2.0");
             ctx.hostSystemSummary = QStringLiteral("Windows 10 Pro (Build 19045) · 16.0 GB RAM · 8 核 CPU");
             ctx.config.targetName = QStringLiteral("TestTarget.exe");
-            ctx.config.targetPath = QStringLiteral("D:\\share\\hjb\\Ruz2.3\\Release\\TestTarget.exe");
+            ctx.config.targetPath = QStringLiteral("D:\\share\\team\\App2.0\\Release\\TestTarget.exe");
             ctx.config.mode = TargetMode::RemoteScheduledTask;
             ctx.config.hostName = QStringLiteral("测试机台");
-            ctx.config.server = QStringLiteral("Windows-2021KFT");
-            ctx.config.sharePath = QStringLiteral("\\\\Windows-2021KFT\\share\\hjb\\Ruz2.3\\Release");
+            ctx.config.server = QStringLiteral("QA-HOST-01");
+            ctx.config.sharePath = QStringLiteral("\\\\QA-HOST-01\\share\\team\\App2.0\\Release");
             for (int i = 0; i <= 60; ++i) {
                 MemSample s; s.idx = i; s.elapsedSec = i * 60.0;
                 s.timestampUtcMs = 1798500000000LL + qint64(i) * 60000LL;
@@ -8120,6 +8120,7 @@ private slots:
                 s.pid = 5555; s.processKey = QStringLiteral("p5555");
                 s.privateMB = 2880.0 + i * 1.5; s.wsMB = 450.0 + i * 1.0; s.handles = 300 + i * 5; s.threads = 12;
                 s.gdi = 40; s.user = 80 + i * 2;
+                s.cpuPercent = 40.0 + (i % 5) * 16.0;
                 s.gpuDedicatedMB = 0.0; s.gpuSharedMB = 281.5;
                 ctx.samples.append(s);
             }
@@ -8137,7 +8138,7 @@ private slots:
             ctx.layer1Base.privateSmallMB = 600.0;
             ctx.layer1Base.privateLargeMB = 2280.0;
             ctx.layer1Base.totalThreads = 12;
-            ctx.layer1Base.threadsByModule = {{QStringLiteral("VisionCore.dll"), 4}, {QStringLiteral("ntdll.dll"), 8}};
+            ctx.layer1Base.threadsByModule = {{QStringLiteral("CoreModule.dll"), 4}, {QStringLiteral("ntdll.dll"), 8}};
             ctx.layer1Base.topMappedFiles = {{QStringLiteral("C:\\Windows\\System32\\locale.nls"), 4.0, 1}};
 
             ctx.layer1Latest = ctx.layer1Base;
@@ -8147,7 +8148,7 @@ private slots:
             ctx.layer1Latest.privateLargeMB = 2350.0;
             ctx.layer1Latest.privateLargeCount = 2;
             ctx.layer1Latest.totalThreads = 15;
-            ctx.layer1Latest.threadsByModule = {{QStringLiteral("VisionCore.dll"), 7}, {QStringLiteral("ntdll.dll"), 8}};
+            ctx.layer1Latest.threadsByModule = {{QStringLiteral("CoreModule.dll"), 7}, {QStringLiteral("ntdll.dll"), 8}};
             ctx.layer1Latest.topLargePrivate = {{QStringLiteral("0x000001A000000000"), 128.0, QStringLiteral("RW")}};
             ctx.layer1Latest.topMappedFiles = {{QStringLiteral("C:\\Windows\\System32\\locale.nls"), 4.0, 1},
                                                {QStringLiteral("D:\\Data\\map.bin"), 32.5, 2}};
@@ -8180,19 +8181,19 @@ private slots:
             modExe.resolvedPdbMtime = QStringLiteral("2026-12-28 16:40:20");
 
             AgentModuleEntry modDll;
-            modDll.name = QStringLiteral("VisionCore.dll");
+            modDll.name = QStringLiteral("CoreModule.dll");
             modDll.fileVersion = QStringLiteral("2.3.1.45");
             modDll.fileMtime = QStringLiteral("2026-12-29 10:15:00");
-            modDll.pdbName = QStringLiteral("VisionCore.pdb");
+            modDll.pdbName = QStringLiteral("CoreModule.pdb");
             modDll.guidAge = QStringLiteral("AABBCCDD1122334455667788990011221");
             modDll.usedInStacks = true;
             modDll.pdbMatchStatus = QStringLiteral("matched");
             modDll.pdbMatchDetail = QStringLiteral("RSDS GUID+Age 严格匹配");
-            modDll.resolvedPdbPath = QStringLiteral("D:\\PDB\\VisionCore.pdb");
+            modDll.resolvedPdbPath = QStringLiteral("D:\\PDB\\CoreModule.pdb");
             modDll.resolvedPdbMtime = QStringLiteral("2026-12-29 10:14:58");
 
             AgentModuleEntry modNoRsds;
-            modNoRsds.name = QStringLiteral("TSV.dll");
+            modNoRsds.name = QStringLiteral("ThirdParty.dll");
             modNoRsds.fileMtime = QStringLiteral("2025-08-01 09:00:00");
             modNoRsds.usedInStacks = true;
             modNoRsds.pdbMatchStatus = QStringLiteral("no_rsds");
@@ -8201,7 +8202,7 @@ private slots:
 
             AllocStackRecord st;
             st.kind = QStringLiteral("Heap");
-            st.ownerModule = QStringLiteral("VisionCore.dll");
+            st.ownerModule = QStringLiteral("CoreModule.dll");
             st.ownerFunction = QStringLiteral("leakWorker");
             st.ownerSourceFile = QStringLiteral("D:\\src\\worker.cpp");
             st.ownerSourceLine = 42;
@@ -8210,24 +8211,24 @@ private slots:
             st.liveCount = 128;
             st.deltaCount = 128;
 
-            // Unsigned 3rd-party frame (TSV.dll+0x21A27F) calling from business source VisionWidget_Events.cpp:669
+            // Unsigned 3rd-party frame (ThirdParty.dll+0x21A27F) calling from business source MainWidget_Events.cpp:669
             AllocStackRecord stThirdParty;
             stThirdParty.kind = QStringLiteral("Heap");
             stThirdParty.ownerFrameIndex = 0;
-            stThirdParty.ownerModule = QStringLiteral("TSV.dll");
-            stThirdParty.ownerFunction = QStringLiteral("TSV.dll+0x21A27F");
+            stThirdParty.ownerModule = QStringLiteral("ThirdParty.dll");
+            stThirdParty.ownerFunction = QStringLiteral("ThirdParty.dll+0x21A27F");
             stThirdParty.liveBytes = 4LL * 1024 * 1024;
             stThirdParty.deltaBytes = 4LL * 1024 * 1024;
             stThirdParty.liveCount = 64;
             stThirdParty.deltaCount = 64;
             ResolvedFrame f0;
-            f0.moduleName = QStringLiteral("TSV.dll");
-            f0.functionName = QStringLiteral("TSV.dll+0x21A27F");
+            f0.moduleName = QStringLiteral("ThirdParty.dll");
+            f0.functionName = QStringLiteral("ThirdParty.dll+0x21A27F");
             f0.rva = 0x21A27F;
             ResolvedFrame f1;
-            f1.moduleName = QStringLiteral("VisionModule.dll");
-            f1.functionName = QStringLiteral("VisionWidget::DispBufferImageUpdate");
-            f1.sourceFile = QStringLiteral("D:\\src\\VisionWidget_Events.cpp");
+            f1.moduleName = QStringLiteral("AppModule.dll");
+            f1.functionName = QStringLiteral("MainWidget::UpdateFrameBuffer");
+            f1.sourceFile = QStringLiteral("D:\\src\\MainWidget_Events.cpp");
             f1.sourceLine = 669;
             f1.hasSymbol = true;
             stThirdParty.frames = {f0, f1};
@@ -8252,7 +8253,7 @@ private slots:
             QVERIFY(html.contains(QStringLiteral("<h2>一、测试概况与数据质量</h2>")));
             QVERIFY(html.contains(QStringLiteral("多时间窗口覆盖与斜率审计")));
             QVERIFY(html.contains(QStringLiteral("网络共享路径")));
-            QVERIFY(html.contains(QStringLiteral("\\\\Windows-2021KFT\\share\\hjb\\Ruz2.3\\Release\\TestTarget.exe")));
+            QVERIFY(html.contains(QStringLiteral("\\\\QA-HOST-01\\share\\team\\App2.0\\Release\\TestTarget.exe")));
             QVERIFY(html.contains(QStringLiteral("<h2>二、内存与资源趋势图（自适应缩放）</h2>")));
             QVERIFY(html.contains(QStringLiteral("USER 对象")));
             QVERIFY(html.contains(QStringLiteral("<h2>三、跨层交叉诊断与处置建议</h2>")));
@@ -8272,15 +8273,15 @@ private slots:
             QVERIFY(html.contains(QStringLiteral("GPU 共享显存（峰值 281.5 MB）")));
             QVERIFY(html.contains(QStringLiteral("64 KB 泊松无偏统计估算")));
             QVERIFY(html.contains(QStringLiteral("按模块净增汇总")));
-            QVERIFY(html.contains(QStringLiteral("VisionCore.dll")));
+            QVERIFY(html.contains(QStringLiteral("CoreModule.dll")));
             QVERIFY(html.contains(QStringLiteral("v2.3.1.45")));
             QVERIFY(html.contains(QStringLiteral("主程序版本 / 指纹")));
             QVERIFY(html.contains(QStringLiteral("v2.3.0.12")));
             QVERIFY(html.contains(QStringLiteral("涉及模块版本与 PDB 符号审计")));
             QVERIFY(html.contains(QStringLiteral("已严格匹配")));
-            QVERIFY(html.contains(QStringLiteral("D:\\PDB\\VisionCore.pdb")));
-            QVERIFY(html.contains(QStringLiteral("TSV.dll")));
-            QVERIFY(html.contains(QStringLiteral("调用方：VisionWidget_Events.cpp:669")));
+            QVERIFY(html.contains(QStringLiteral("D:\\PDB\\CoreModule.pdb")));
+            QVERIFY(html.contains(QStringLiteral("ThirdParty.dll")));
+            QVERIFY(html.contains(QStringLiteral("调用方：MainWidget_Events.cpp:669")));
             QVERIFY(html.contains(QStringLiteral("id='rrsChartStage'")));
             QVERIFY(html.contains(QStringLiteral("id='rrsChartTip'")));
             QVERIFY(html.contains(QStringLiteral("id='rrsZeroBaseToggle'")));
@@ -8298,6 +8299,11 @@ private slots:
             QVERIFY(!html.contains(QStringLiteral("+-")));
             QVERIFY(html.contains(QStringLiteral("title=\"软件自己独占的内存大小")));
             QVERIFY(html.contains(QStringLiteral("title=\"每 10 分钟内软件回落到的最低内存值")));
+            QVERIFY(html.contains(QStringLiteral("CPU 占用率")));
+            QVERIFY(html.contains(QStringLiteral("Heap（系统堆）")));
+            QVERIFY(html.contains(QStringLiteral("小块堆 Private Small (Δ)")));
+            QVERIFY(html.contains(QStringLiteral("大块内存 Private Large (Δ)")));
+            QVERIFY(html.contains(QStringLiteral("文件映射 Mapped (Δ)")));
             QVERIFY(html.contains(QStringLiteral("<svg")));
             QVERIFY(!html.contains(QChar(0xFFFD)));
             const QRegularExpression latin1Mojibake(QStringLiteral("[\\x{0080}-\\x{00FF}]{2,}"));
@@ -8311,9 +8317,84 @@ private slots:
             QVERIFY(helpHtml.contains(QStringLiteral("内存泄漏监控")));
             QVERIFY(!helpHtml.contains(QChar(0xFFFD)));
 
+            // CPU 归一化与分配类型中文标签回归验证
+            QCOMPARE(parseHostCpuCoresFromSummary(QStringLiteral("Windows 10 · 32.0 GB RAM · 8 核 CPU")), 8);
+            QCOMPARE(parseHostCpuCoresFromSummary(QStringLiteral("Unknown")), 0);
+            QVERIFY(qAbs(normalizeCpuPercent(160.0, 8) - 20.0) < 0.01);
+            QVERIFY(qAbs(normalizeCpuPercent(160.0, 0) - 160.0) < 0.01);
+            QCOMPARE(formatAllocKindZh(QStringLiteral("CRT")), QStringLiteral("CRT（C/C++ 堆）"));
+            QCOMPARE(formatAllocKindZh(QStringLiteral("Heap")), QStringLiteral("Heap（系统堆）"));
+            QCOMPARE(formatAllocKindZh(QStringLiteral("VirtualAlloc")), QStringLiteral("VirtualAlloc（大块内存）"));
+            QCOMPARE(formatAllocKindZh(QStringLiteral("CoTaskMem")), QStringLiteral("CoTaskMem（COM 堆）"));
+            QVERIFY(formatAllocKindTip(QStringLiteral("CRT")).contains(QStringLiteral("new")));
+            const CpuUsageSummary cpuSum = summarizeCpuUsage(ctx.samples, 8);
+            QVERIFY(cpuSum.valid && cpuSum.normalized);
+            QVERIFY(cpuSum.avg >= 0.0 && cpuSum.max <= 100.0);
+
             MemMonitorDialog dlg;
             dlg.setHosts({}, td.path(), -1);
             QVERIFY(dlg.activeMonitors().isEmpty());
+            // 阶段报告（Interim）标识验证
+            ctx.reportKind = QStringLiteral("Interim");
+            const QString interimHtmlPath = td.filePath(QStringLiteral("report_interim.html"));
+            QVERIFY2(writeHtmlReport(interimHtmlPath, ctx, &err), qPrintable(err));
+            QFile irf(interimHtmlPath);
+            QVERIFY(irf.open(QIODevice::ReadOnly));
+            const QString interimHtml = QString::fromUtf8(irf.readAll());
+            QVERIFY(interimHtml.contains(QStringLiteral("阶段报告 · 监控运行中快照")));
+            QVERIFY(interimHtml.contains(QStringLiteral("阶段快照（监控运行中）")));
+            QVERIFY(interimHtml.contains(QStringLiteral("【内存泄漏监控阶段报告（运行中）】")));
+
+            auto *riskBadge = dlg.findChild<QLabel *>(QStringLiteral("memMonRiskBadge"));
+            QVERIFY(riskBadge != nullptr);
+            QVERIFY(riskBadge->styleSheet().contains(QStringLiteral("QLabel#memMonRiskBadge")));
+            auto *interimBtn = dlg.findChild<QPushButton *>(QStringLiteral("memMonInterimReportBtn"));
+            QVERIFY(interimBtn != nullptr);
+            QVERIFY(!interimBtn->isVisible());
+            const auto tables = dlg.findChildren<QTableWidget *>();
+            QVERIFY(tables.size() >= 2);
+            for (QTableWidget *tbl : tables) {
+                for (int c = 0; c < tbl->columnCount(); ++c) {
+                    QCOMPARE(tbl->horizontalHeader()->sectionResizeMode(c), QHeaderView::Interactive);
+                }
+            }
+
+            // ProcessPickerDialog 列宽自由拖动与任务栏按钮名称解析/匹配回归测试
+            {
+                ProcessPickerDialog picker({}, true, QStringLiteral("MyApp.exe"));
+                auto *ptbl = picker.findChild<QTableWidget *>();
+                QVERIFY(ptbl != nullptr);
+                for (int c = 0; c < ptbl->columnCount(); ++c) {
+                    QCOMPARE(ptbl->horizontalHeader()->sectionResizeMode(c), QHeaderView::Interactive);
+                }
+                QCOMPARE(LocalNative::normalizeTaskbarButtonLabel(QStringLiteral("Visual Studio 2022 - 1 个运行窗口")),
+                         QStringLiteral("Visual Studio 2022"));
+                QCOMPARE(LocalNative::normalizeTaskbarButtonLabel(QStringLiteral("Google Chrome - 2 running windows")),
+                         QStringLiteral("Google Chrome"));
+                QCOMPARE(LocalNative::normalizeTaskbarButtonLabel(QStringLiteral("notepad++（已固定）")),
+                         QStringLiteral("notepad++"));
+                QCOMPARE(LocalNative::normalizeTaskbarButtonLabel(QStringLiteral("MyApp (Running)")),
+                         QStringLiteral("MyApp"));
+                QCOMPARE(LocalNative::scoreTaskbarLabelMatch(QStringLiteral("MyApp"), QStringLiteral("MyApp"), {}, {}, {}), 100);
+                QCOMPARE(LocalNative::scoreTaskbarLabelMatch(QStringLiteral("notepad++"), QStringLiteral("a.txt - Notepad++"), QStringLiteral("notepad++"), {}, {}), 95);
+                QCOMPARE(LocalNative::scoreTaskbarLabelMatch(QStringLiteral("Google Chrome"), QStringLiteral("New Tab"), QStringLiteral("chrome"), QStringLiteral("Google Chrome"), {}), 90);
+                QVERIFY(LocalNative::scoreTaskbarLabelMatch(QStringLiteral("Visual Studio 2022"), QStringLiteral("SyncTool - Visual Studio 2022"), QStringLiteral("devenv"), {}, {}) >= 78);
+                QCOMPARE(LocalNative::scoreTaskbarLabelMatch(QStringLiteral("Calculator"), QStringLiteral("Notepad"), QStringLiteral("notepad"), QStringLiteral("Notepad"), {}), 0);
+#ifdef Q_OS_WIN
+                if (HWND hTray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+                    RECT tr{};
+                    if (GetWindowRect(hTray, &tr) && tr.right > tr.left + 20 && tr.bottom > tr.top + 10) {
+                        TargetProcessInfo tinfo;
+                        LocalNative::CursorPickResult tres = LocalNative::CursorPickResult::Found;
+                        QString treason;
+                        const bool hitStart = LocalNative::resolveProcessAtScreenPos(
+                            tr.left + 8, (tr.top + tr.bottom) / 2, GetCurrentProcessId(), &tinfo, nullptr, &tres, &treason);
+                        QVERIFY(!hitStart);
+                        QVERIFY(tinfo.name.compare(QStringLiteral("explorer.exe"), Qt::CaseInsensitive) != 0);
+                    }
+                }
+#endif
+            }
             auto *elapsedBadge = dlg.findChild<QLabel *>(QStringLiteral("memMonElapsedBadge"));
             QVERIFY(elapsedBadge != nullptr);
             QVERIFY(!elapsedBadge->isVisible());
@@ -8342,23 +8423,23 @@ private slots:
             // Verify scanHistoryRuns discovers standalone MemoryReport_*.html reports while ignoring unrelated .html files
             QTemporaryDir standaloneDir;
             QVERIFY(standaloneDir.isValid());
-            const QString standaloneHtml = standaloneDir.filePath(QStringLiteral("MemoryReport_VisionFormatWork_20261229_205502.html"));
+            const QString standaloneHtml = standaloneDir.filePath(QStringLiteral("MemoryReport_SampleApp_20261229_205502.html"));
             QVERIFY(writeFile(standaloneHtml, "<html><body>test</body></html>"));
             QVERIFY(writeFile(standaloneDir.filePath(QStringLiteral("readme_doc.html")), "<html><body>not a report</body></html>"));
             const auto scannedStandalone = scanHistoryRuns(standaloneDir.path());
             QCOMPARE(scannedStandalone.size(), 1);
-            QCOMPARE(scannedStandalone.first().processName, QStringLiteral("VisionFormatWork"));
+            QCOMPARE(scannedStandalone.first().processName, QStringLiteral("SampleApp"));
             QCOMPARE(QFileInfo(scannedStandalone.first().finalReportHtml).canonicalFilePath(),
                      QFileInfo(standaloneHtml).canonicalFilePath());
 
             // 5. Before/After run comparison HTML (DLL version upgrade + slope drop + unified runtime/driver module skip)
             const QString stA = td.filePath(QStringLiteral("stacks_old.json"));
             const QString stB = td.filePath(QStringLiteral("stacks_new.json"));
-            writeFile(stA, R"({"engine":"Hook","pid":1,"time":"2026-12-28 10:00:00","sample_bytes":65536,"modules":[{"name":"dxcore.dll","path":"C:\\Windows\\System32\\dxcore.dll","base":500,"size":4096},{"name":"VisionModule.dll","path":"D:\\VisionModule.dll","base":10000,"size":4096,"pdb":"VisionModule.pdb","guid_age":"AAAABBBBCCCCDDDD11112222333344441","file_version":"2.3.0.1","file_mtime":"2026-12-28 09:00:00"}],"stacks":[{"kind":"Heap","live_bytes":10485760,"live_count":100,"delta_bytes":10485760,"delta_count":100,"age_sec":60,"frames":[[0,128],[1,256]]}]})");
-            writeFile(stB, R"({"engine":"Hook","pid":2,"time":"2026-12-29 10:00:00","sample_bytes":65536,"modules":[{"name":"dxcore.dll","path":"C:\\Windows\\System32\\dxcore.dll","base":500,"size":4096},{"name":"VisionModule.dll","path":"D:\\VisionModule.dll","base":10000,"size":4096,"pdb":"VisionModule.pdb","guid_age":"1111222233334444AAAABBBBCCCCDDDD2","file_version":"2.3.1.0","file_mtime":"2026-12-29 09:00:00"}],"stacks":[{"kind":"Heap","live_bytes":65536,"live_count":2,"delta_bytes":65536,"delta_count":2,"age_sec":60,"frames":[[0,128],[1,256]]}]})");
+            writeFile(stA, R"({"engine":"Hook","pid":1,"time":"2026-12-28 10:00:00","sample_bytes":65536,"modules":[{"name":"dxcore.dll","path":"C:\\Windows\\System32\\dxcore.dll","base":500,"size":4096},{"name":"AppModule.dll","path":"D:\\AppModule.dll","base":10000,"size":4096,"pdb":"AppModule.pdb","guid_age":"AAAABBBBCCCCDDDD11112222333344441","file_version":"2.3.0.1","file_mtime":"2026-12-28 09:00:00"}],"stacks":[{"kind":"Heap","live_bytes":10485760,"live_count":100,"delta_bytes":10485760,"delta_count":100,"age_sec":60,"frames":[[0,128],[1,256]]}]})");
+            writeFile(stB, R"({"engine":"Hook","pid":2,"time":"2026-12-29 10:00:00","sample_bytes":65536,"modules":[{"name":"dxcore.dll","path":"C:\\Windows\\System32\\dxcore.dll","base":500,"size":4096},{"name":"AppModule.dll","path":"D:\\AppModule.dll","base":10000,"size":4096,"pdb":"AppModule.pdb","guid_age":"1111222233334444AAAABBBBCCCCDDDD2","file_version":"2.3.1.0","file_mtime":"2026-12-29 09:00:00"}],"stacks":[{"kind":"Heap","live_bytes":65536,"live_count":2,"delta_bytes":65536,"delta_count":2,"age_sec":60,"frames":[[0,128],[1,256]]}]})");
             MemRunManifest runOld, runNew;
             runOld.startedAt = QStringLiteral("2026-12-28 10:00:00");
-            runOld.processName = QStringLiteral("VisionFormatWork.exe");
+            runOld.processName = QStringLiteral("SampleApp.exe");
             runOld.processVersion = QStringLiteral("v2.3.0.1");
             runOld.durationHours = 1.0;
             runOld.privSlopeMBh = 24.5;
@@ -8376,7 +8457,7 @@ private slots:
             QVERIFY(cmpHtml.contains(QStringLiteral("核心指标前后复测对照")));
             QVERIFY(cmpHtml.contains(QStringLiteral("DLL / 模块版本变更核对")));
             QVERIFY(cmpHtml.contains(QStringLiteral("已更新")));
-            QVERIFY(cmpHtml.contains(QStringLiteral("VisionModule.dll")));
+            QVERIFY(cmpHtml.contains(QStringLiteral("AppModule.dll")));
             QVERIFY(cmpHtml.contains(QStringLiteral("v2.3.0.1")));
             QVERIFY(cmpHtml.contains(QStringLiteral("v2.3.1.0")));
             QVERIFY(cmpHtml.contains(QStringLiteral("各模块未释放净增变化对比")));
@@ -8780,8 +8861,8 @@ private slots:
         // 4. Archive remote PDBs into local PdbCache before sync overwrite
         const QString fakeRemoteDir = td.filePath(QStringLiteral("remote_release"));
         QDir().mkpath(fakeRemoteDir);
-        QVERIFY(writeFile(QDir(fakeRemoteDir).filePath(QStringLiteral("VisionCore.pdb")), "fake-pdb-payload-1"));
-        QVERIFY(writeFile(QDir(fakeRemoteDir).filePath(QStringLiteral("VisionCore.dll")), "not-a-pdb"));
+        QVERIFY(writeFile(QDir(fakeRemoteDir).filePath(QStringLiteral("CoreModule.pdb")), "fake-pdb-payload-1"));
+        QVERIFY(writeFile(QDir(fakeRemoteDir).filePath(QStringLiteral("CoreModule.dll")), "not-a-pdb"));
         QStringList archived;
         const int archivedCount = archiveRemotePdbsForHost(fakeRemoteDir, QStringLiteral("qa_archive_test"), &archived);
         QCOMPARE(archivedCount, 1);
@@ -8824,9 +8905,9 @@ private slots:
 
         // 2. ProcessPickerDialog inherits RoundedDialog and filters rows cleanly
         {
-            TargetProcessInfo p1; p1.pid = 111; p1.name = QStringLiteral("VisionFormatWork.exe"); p1.arch = QStringLiteral("x64"); p1.privateMB = 512.0; p1.windowTitle = QStringLiteral("主窗口");
+            TargetProcessInfo p1; p1.pid = 111; p1.name = QStringLiteral("SampleApp.exe"); p1.arch = QStringLiteral("x64"); p1.privateMB = 512.0; p1.windowTitle = QStringLiteral("主窗口");
             TargetProcessInfo p2; p2.pid = 222; p2.name = QStringLiteral("notepad.exe"); p2.arch = QStringLiteral("x64"); p2.privateMB = 12.0;
-            ProcessPickerDialog picker({p1, p2}, true, QStringLiteral("VisionFormatWork.exe"));
+            ProcessPickerDialog picker({p1, p2}, true, QStringLiteral("SampleApp.exe"));
             QVERIFY(dynamic_cast<RoundedDialog *>(&picker) != nullptr);
             auto *table = picker.findChild<QTableWidget *>();
             QVERIFY(table != nullptr);
@@ -8855,13 +8936,13 @@ private slots:
             HostEntry h;
             h.id = QStringLiteral("host-win-test");
             h.name = QStringLiteral("3D机台");
-            h.sharePath = QStringLiteral("\\\\Windows-2021ZFE\\share\\Release");
+            h.sharePath = QStringLiteral("\\\\QA-HOST-02\\share\\Release");
             MemMonitorDialog dlg;
             QVERIFY(dynamic_cast<RoundedDialog *>(&dlg) != nullptr);
             dlg.setHosts({h}, td.path(), 0);
             QVERIFY(!dlg.isMonitoringActive());
             QVERIFY(dlg.activeMonitors().isEmpty());
-            dlg.recordExternalMarker(h.id, QStringLiteral("Windows-2021ZFE"), QStringLiteral("Sync"), QStringLiteral("同步触发"));
+            dlg.recordExternalMarker(h.id, QStringLiteral("QA-HOST-02"), QStringLiteral("Sync"), QStringLiteral("同步触发"));
             dlg.show();
             QCoreApplication::processEvents();
 
@@ -9005,7 +9086,7 @@ private slots:
         // 6. VS remote attach dialog supports linked memory monitor toggle & engine choice
         {
 #ifdef Q_OS_WIN
-            VsAttachDialog linkedDlg(nullptr, QStringLiteral("测试机台"), QStringLiteral("Windows-2021KFT"),
+            VsAttachDialog linkedDlg(nullptr, QStringLiteral("测试机台"), QStringLiteral("QA-HOST-01"),
                                      QStringLiteral("D:\\Release"), true, false, true);
             QCOMPARE(linkedDlg.windowTitle(), QStringLiteral("快速附加并监控内存"));
             QVERIFY(linkedDlg.shouldStartMemMonitor());
@@ -9020,7 +9101,7 @@ private slots:
             QVERIFY(!linkedDlg.shouldStartMemMonitor());
             QVERIFY(!eng->isEnabled());
 
-            VsAttachDialog plainDlg(nullptr, QStringLiteral("测试机台"), QStringLiteral("Windows-2021KFT"),
+            VsAttachDialog plainDlg(nullptr, QStringLiteral("测试机台"), QStringLiteral("QA-HOST-01"),
                                     QStringLiteral("D:\\Release"), false, false, false);
             QVERIFY(!plainDlg.shouldStartMemMonitor());
 #endif

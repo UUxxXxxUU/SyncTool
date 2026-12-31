@@ -748,7 +748,7 @@ bool symbolizeLiveProfileBlocking(LiveAllocProfile &profile,
             st.ownerSourceFile = own.sourceFile;
             st.ownerSourceLine = own.sourceLine;
             st.ownerHasSymbol = own.hasSymbol;
-            // 无符号第三方库帧（如 TSV.dll+0x...）时，向上找最近的业务调用方源码行用于摘要表直显
+            // 无符号第三方库帧（如 ThirdParty.dll+0x...）时，向上找最近的业务调用方源码行用于摘要表直显
             if (st.ownerSourceLine <= 0) {
                 for (int fi = st.ownerFrameIndex + 1; fi < st.frames.size(); ++fi) {
                     const ResolvedFrame &cf = st.frames[fi];
